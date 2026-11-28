@@ -182,7 +182,27 @@ def test_real_owner_revisions_and_controlled_output(dsn):
     assert len(inspect(dsn,user,instance))==2
     assert prepare(dsn,user,instance,"Explain snow.")[1].approach_projection is None
     assert prepare(dsn,user,instance,"Explain rain in detail.")[1].approach_projection is None
-    assert prepare(dsn,user,instance,max_chars=512)[1].approach_projection is None
+    # A small total budget does not necessarily mean insufficient remaining
+    # room. Check the actual contract: no displacement or budget overflow.
+    bounded_source,bounded=prepare(dsn,user,instance,max_chars=512)
+    assert bounded.messages[-1].role=="user"
+    assert bounded.messages[-1].content==REQUEST
+    assert sum(len(message.content) for message in bounded.messages)<=512
+    if bounded.approach_projection is not None:
+        assert bounded.approach_projection.text in bounded.messages[0].content
+        assert bounded.approach_projection.revision_id==v2["revision_id"]
+
+    # Exercise the optional contribution's remaining-room boundary directly
+    # on the same eligible request. A larger allowance must still work;
+    # otherwise the abstention assertion could pass on missing evidence.
+    from psycopg.rows import dict_row
+    from persona_agent.approach_suitability import prepare_approach_projection
+    with psycopg.connect(dsn,row_factory=dict_row) as conn, conn.cursor() as cur:
+        allowed=prepare_approach_projection(
+            cur,user,instance,bounded_source.turn_id,REQUEST,max_chars=360)
+        assert allowed is not None and allowed.revision_id==v2["revision_id"]
+        assert prepare_approach_projection(
+            cur,user,instance,bounded_source.turn_id,REQUEST,max_chars=219) is None
 
 
 @pytest.mark.parametrize("report,request_text,texts,choice",[
