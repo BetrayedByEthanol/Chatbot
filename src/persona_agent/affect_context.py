@@ -7,7 +7,7 @@ is promoted into relationship authority by this view.
 
 from datetime import datetime,timezone
 
-from .emotion_state import _decay,effective_emotion_projection,current_user_affect,appraise_emotional_cue
+from .emotion_state import _decay,effective_emotion_projection,current_user_affect,appraise_emotional_cue,affect_correction_label,contextual_reaction
 from .affect_lineage import FOREGROUND_APPRAISAL_LIMIT,fence_with_expiry
 from .memory_read_policy import capture_historical_read_fence
 from .communication_preference_rules import parse_explicit_sentence_limit
@@ -15,6 +15,10 @@ from .communication_preference_rules import parse_explicit_sentence_limit
 
 def immediate_reaction_context(current_text: str, max_chars: int) -> str:
     """Current-turn expression only; no observer, inference or state write."""
+    if affect_correction_label(current_text) is not None:
+        text = ("Current-turn affect correction: accept the user's correction; "
+                "do not infer a replacement feeling or defend the older estimate.\n")
+        return text if len(text) <= max_chars else ""
     decision = appraise_emotional_cue(current_text)
     if decision is None:
         return ""
@@ -187,12 +191,14 @@ def tentative_reaction_hint(*,completed:bool,mismatch:bool,offer_support:bool)->
     Tentative pattern formation does not license strong expectation-based
     surprise or negative judgments. The current report remains a report.
     """
-    if not mismatch and not offer_support:
+    reaction=contextual_reaction(classification="UNEXPECTED" if mismatch else "EXPECTED",
+                                 completed=completed)
+    if reaction is None and not offer_support:
         return ""
     text="Optional subjective presentation (tentative; user report, not verified): "
-    if mismatch:
-        text+=("Acknowledge this reported success warmly, without implying prior doubt. "
-               if completed else
+    if reaction is not None:
+        text+=("Acknowledge this reported success warmly; gentle positive surprise is optional, without implying prior doubt. "
+               if reaction.label=="POSITIVE_SURPRISE" else
                "Acknowledge the reported setback without blame or disappointment. ")
     if offer_support:
         text+="If useful, offer one small practical adjustment, without pressure. "

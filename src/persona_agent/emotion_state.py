@@ -49,7 +49,8 @@ class UserAffectCue:
 @dataclass(frozen=True)
 class PersonaReaction:
     """Turn-local expressive intent, not persistent persona mood."""
-    label: Literal["WARMTH", "CONCERN", "ENTHUSIASM", "APPRECIATION", "REPAIR"]
+    label: Literal["WARMTH", "CONCERN", "ENTHUSIASM", "APPRECIATION", "REPAIR",
+                   "POSITIVE_SURPRISE", "SUPPORTIVE_REAPPRAISAL"]
 
 
 @dataclass(frozen=True)
@@ -101,6 +102,83 @@ _SIGNALS={
     "that was helpful":AffectSignal("HELPFUL_FEEDBACK",None,0.98,0.08,0.00,0.00),
     "that was not helpful":AffectSignal("UNHELPFUL_FEEDBACK",None,0.98,-0.08,0.00,0.00),
 }
+
+
+def affect_correction_label(text: str) -> str | None:
+    """Exact present-tense self-negation; never infer the opposite feeling.
+
+    A correction withdraws the usefulness of an older matching current
+    estimate, not the historical fact that a report occurred.
+    """
+    if not 2 <= len(text) <= 120 or "\n" in text or "\r" in text:
+        return None
+    phrase = text.strip().replace("’", "'").casefold().rstrip("!.").strip()
+    for prefix in ("actually, ", "no, "):
+        if phrase.startswith(prefix):
+            phrase = phrase[len(prefix):]
+            break
+    for prefix in ("i am not ", "i'm not ", "i do not feel ", "i don't feel ",
+                   "i am no longer ", "i'm no longer ", "i no longer feel "):
+        if phrase.startswith(prefix):
+            label = phrase[len(prefix):].upper()
+            return label if label in ("HAPPY", "SAD", "EXCITED", "FRUSTRATED") else None
+    return None
+
+
+def record_affect_correction(cur, *, user_id, instance_id, conversation_id,
+                             turn_id, event_id, text):
+    """Emotion-owned ingress read barrier; no mood or affect assertion.
+
+    Exact authenticated input, scoped foreign keys and deferred historical
+    revision trigger make this effective before an observer can catch up.
+    """
+    label = affect_correction_label(text)
+    if label is None:
+        return
+    cur.execute("""INSERT INTO emotion_affect_corrections(
+                       source_turn_id,user_id,instance_id,conversation_id,source_event_id,denied_label)
+                   VALUES (%s,%s,%s,%s,%s,%s)
+                   ON CONFLICT(source_turn_id) DO NOTHING""",
+                (turn_id,user_id,instance_id,conversation_id,event_id,label))
+
+
+def contextual_reaction(*, classification: str, completed: bool) -> PersonaReaction | None:
+    """Tentative mismatch, never a judgment of the person or a mood delta."""
+    if classification != "UNEXPECTED":
+        return None
+    return PersonaReaction("POSITIVE_SURPRISE" if completed else "SUPPORTIVE_REAPPRAISAL")
+
+
+def stage_contextual_reappraisal(cur, *, user_id, instance_id, comparison_id):
+    """Record an Emotion appraisal of a newly staged Cognitive comparison.
+
+    Called only on a successful new comparison insert, inside its optional
+    savepoint before shared late validation. A stale prediction, revoked
+    learning control or failed owner/lease check rolls this event back too.
+    This is historical appraisal evidence, not live mood, expressed speech
+    or independent corroboration. No new subscriber or cross-domain update.
+    """
+    cur.execute("""SELECT expectation_revision_id,outcome_turn_id,classification,completed
+                   FROM cognitive_expectation_comparisons
+                   WHERE comparison_id=%s AND user_id=%s AND instance_id=%s""",
+                (comparison_id,user_id,instance_id))
+    row = cur.fetchone()
+    if row is None:
+        raise ValueError("contextual appraisal outside comparison scope")
+    reaction = contextual_reaction(classification=row["classification"],
+                                   completed=row["completed"])
+    if reaction is None:
+        return
+    write_domain_event(
+        cur,user_id=user_id,instance_id=instance_id,domain="emotion",
+        event_type="emotion.contextual_reappraisal.recorded.v1",
+        source_id="emotion.contextual_reappraisal",trust_level="TRUSTED_PLATFORM",
+        payload={"comparison_id":str(comparison_id),
+                 "expectation_revision_id":str(row["expectation_revision_id"]),
+                 "outcome_turn_id":str(row["outcome_turn_id"]),
+                 "reaction":reaction.label,"mood_contributed":False,
+                 "epistemic_status":"TENTATIVE"},
+    )
 
 
 def classify_emotional_cue(text:str) -> AffectSignal|None:
@@ -213,10 +291,21 @@ def current_user_affect(cur,user_id,instance_id,now):
         (user_id,instance_id,now),
     )
     cue=cur.fetchone()
-    if cue is not None and source_current(cur,user_id,instance_id,
+    if cue is None or not source_current(cur,user_id,instance_id,
             cue["conversation_id"],cue["source_turn_id"]):
-        return cue
-    return None
+        return None
+    # Candidate-first: suppress the latest matching estimate, never fall
+    # back to older feelings. An invalidated correction cannot resurrect
+    # the very estimate it previously made unsafe to use.
+    cur.execute("""SELECT EXISTS(
+                   SELECT 1 FROM emotion_affect_corrections c
+                   JOIN conversation_turns t ON t.turn_id=c.source_turn_id
+                     AND t.user_id=c.user_id AND t.instance_id=c.instance_id
+                     AND t.conversation_id=c.conversation_id
+                   WHERE c.user_id=%s AND c.instance_id=%s AND c.denied_label=%s
+                     AND t.created_at>=%s AND t.created_at<=%s) AS corrected""",
+                (user_id,instance_id,cue["user_affect_label"],cue["source_turn_at"],now))
+    return None if cur.fetchone()["corrected"] else cue
 
 
 def observe_emotion_input(cur,event,source:dict) -> bool:

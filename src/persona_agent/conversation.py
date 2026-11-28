@@ -278,6 +278,12 @@ def ingest_text(connection: Connection, actor: TrustedActor,
                 "WHERE turn_id=%s AND user_id=%s",
                 (event_id,temporal.model_dump_json(),turn_id,actor.user_id),
             )
+            from .emotion_state import record_affect_correction
+            record_affect_correction(
+                cursor,user_id=actor.user_id,instance_id=command.instance_id,
+                conversation_id=command.conversation_id,turn_id=turn_id,
+                event_id=event_id,text=command.text,
+            )
             predictive_report_admitted=False
             if provenance is None:
                 from .learning_control import stamp_learning_input

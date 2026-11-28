@@ -464,6 +464,10 @@ def stage_prediction_batch(cur,work):
             admitted["comparisons"].append(str(cid))
             from .subjective_context import stage_support_intention
             stage_support_intention(cur,work,cid,p)
+            if r.classification=="UNEXPECTED":
+                from .emotion_state import stage_contextual_reappraisal
+                stage_contextual_reappraisal(cur,user_id=work.user_id,
+                    instance_id=work.instance_id,comparison_id=cid)
     for p in sorted(batch.resolutions,key=lambda item:item.prediction_id):
         cur.execute("""INSERT INTO cognitive_prediction_resolutions(
               prediction_id,user_id,instance_id,operation_id,control_version,
