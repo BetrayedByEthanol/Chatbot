@@ -317,7 +317,7 @@ I/P/M counts below are copied from the merged matrix; neither a story's primary 
 
 ## 8. Maintenance
 
-At each merged development PR update the affected matrix rows and milestone evidence, not historical counts. Replan only on reproduced defects, dependency changes, explicit proposal adoption or user direction. Keep the seven phases and MVP exclusions unchanged unless the architecture is explicitly amended. Preserve private review artifacts outside the public repository. This document records planning, not execution; no new runtime tests or benchmarks were performed to create it.
+At each merged development PR update the affected matrix rows and milestone evidence, recomputing current counts without overwriting historical snapshots. Run `python -m pytest -q tests/test_documentation_consistency.py`. Replan only on reproduced defects, dependency changes, explicit proposal adoption or user direction. Keep the seven phases and MVP exclusions unchanged unless the architecture is explicitly amended. Preserve private review artifacts outside the public repository. This document records planning, not execution; no new runtime tests or benchmarks were performed to create it.
 
 ## 9. Capability gap review register
 
