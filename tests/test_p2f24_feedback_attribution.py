@@ -250,3 +250,33 @@ def test_late_fence_failure_rolls_back_record_event_and_consumer_ack(dsn,monkeyp
     assert tick(dsn,consumers).retry_pending==0
     assert read(dsn,user,instance,feedback) is not None
     assert stored(dsn,feedback)==1 and events(dsn,feedback)==1
+
+
+def test_host_adjusted_response_not_original_model_approach(dsn):
+    consumers=register(dsn)
+    user,instance,_=seed(dsn)
+    set_enabled(dsn,user,instance,0,True)
+    conv=uuid4()
+    source=turn(dsn,user,instance,conv,"Please don't ask me any questions.")
+    response=generate(dsn,user,source,"1. First choice?\n2. Second choice?")
+    assert response.text=="Understood. No questions for now."
+    deliver(dsn,user,response)
+    feedback=turn(dsn,user,instance,conv,"The numbered steps made it easier to follow.")
+    assert tick(dsn,consumers).retry_pending==0
+    evidence=read(dsn,user,instance,feedback)
+    assert evidence is not None
+    assert evidence.origin=="HOST_ADJUSTED" and evidence.structure=="NO_NUMBERED_LIST"
+    assert evidence.reported_target=="RESPONSE_STRUCTURE"
+    assert evidence.attribution_status==evidence.outcome=="UNKNOWN"
+
+
+@pytest.mark.parametrize("target",["ORIGINAL","FEEDBACK"])
+def test_expiry_suppresses_previously_admitted_attribution(dsn,target):
+    consumers,user,instance,_,conv,source,response=pair(dsn)
+    feedback=turn(dsn,user,instance,conv,"That was the right length.")
+    saved=link_memory(dsn,user,instance,conv,(source if target=="ORIGINAL" else feedback).turn_id)
+    assert tick(dsn,consumers).retry_pending==0
+    assert read(dsn,user,instance,feedback) is not None
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    assert read(dsn,user,instance,feedback) is None
+    assert stored(dsn,feedback)==1 and events(dsn,feedback)==1

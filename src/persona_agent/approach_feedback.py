@@ -159,8 +159,9 @@ def stage_approach_feedback(cur,event,source:dict) -> bool:
     if row is None:
         return False
     cur.execute("""SELECT 1 FROM relationship_approach_feedback
-                   WHERE feedback_turn_id=%s OR response_id=%s""",
-                (source["turn_id"],row["response_id"]))
+                   WHERE user_id=%s AND instance_id=%s
+                     AND (feedback_turn_id=%s OR response_id=%s)""",
+                (event.user_id,event.instance_id,source["turn_id"],row["response_id"]))
     if cur.fetchone() is not None:
         return False
     result=attribute_feedback(signal,length_band=row["length_band"],structure=row["structure"])

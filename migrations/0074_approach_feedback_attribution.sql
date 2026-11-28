@@ -99,4 +99,9 @@ CREATE VIEW current_relationship_approach_feedback AS
       AND e.event_type='relationship.approach_feedback.recorded.v1'
       AND e.trust_level='TRUSTED_PLATFORM' AND e.causation_id=f.feedback_event_id
       AND e.payload->>'feedback_turn_id'=f.feedback_turn_id::text
-      AND e.payload->>'response_id'=f.response_id::text;
+      AND e.payload->>'response_id'=f.response_id::text
+      AND e.payload->>'reported_target'=f.reported_target
+      AND e.payload->>'attribution_status'=f.attribution_status
+      AND e.payload->>'outcome'=f.outcome AND e.payload->>'direction'=f.direction
+      AND e.payload->>'method_version'=f.method_version::text
+      AND e.payload->>'epistemic_status'='USER_REPORTED';
