@@ -74,7 +74,7 @@ def describe_approach(input_text: str, final_text: str) -> ApproachDescriptors:
     count=len(final_text)
     length: LengthBand = "SHORT" if count<=240 else "MEDIUM" if count<=800 else "LONG"
     structure: Structure = "NO_NUMBERED_LIST"
-    if any(token in final_text for token in ("\x60", "~~~", "<", ">")):
+    if any(token in final_text for token in ("\x60", "~~~", "<", ">", '"', "“", "”")):
         structure="UNKNOWN"
     else:
         numbers=[m.group(1) for m in re.finditer(r"(?m)^[ \t]{0,3}([0-9]{1,3})[.)][ \t]+\S",final_text)]
