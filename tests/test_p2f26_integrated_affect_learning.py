@@ -23,10 +23,9 @@ from persona_agent.contextual_expectations import read_expectation
 from persona_agent.emotion_state import read_emotion_state
 from persona_agent.relationship_state import read_relationship_state
 from persona_agent.lifecycle import SwitchPersonaCommand,switch_persona
-from persona_agent.runtime import PermissionDenied
 from test_phase2_affect import actor,call,register,tick,turn
 from test_phase2_cognition import seed
-from test_p2f11_predictive_admission import reset,set_enabled
+from test_p2f11_predictive_admission import set_enabled
 from test_p2f12_contextual_expectations import available_cognitive_slots,reflect,report
 from test_p2f13_prediction_lifecycle import finish_input
 from test_p2f23_delivered_approach import observe
@@ -267,7 +266,7 @@ def _exercise(dsn,gateway,records):
     assert _context(dsn,user,restored).approach_projection.revision_id==revision["revision_id"]
     # A direct preference beats learned suitability even before the
     # Relationship observer consumes the corresponding event.
-    preference=_new(dsn,user,instance,"Please keep replies short.",generation=generation)
+    _new(dsn,user,instance,"Please keep replies short.",generation=generation)
     direct=_new(dsn,user,instance,REQUEST,generation=generation)
     assert _context(dsn,user,direct).approach_projection is None
     assert tick(dsn,consumers).retry_pending==0
