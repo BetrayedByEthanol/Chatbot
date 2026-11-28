@@ -10,6 +10,7 @@ from datetime import datetime,timedelta,timezone
 from math import exp,log
 from decimal import Decimal,ROUND_HALF_UP
 from uuid import UUID,uuid4
+from typing import Literal
 
 from psycopg import Connection
 from psycopg.rows import dict_row
@@ -36,6 +37,34 @@ class AffectSignal:
     valence_delta:float
     arousal_delta:float
     engagement_delta:float
+
+
+@dataclass(frozen=True)
+class UserAffectCue:
+    """A direct self-report, not independently verified affect."""
+    label: str
+    confidence_hint: float
+
+
+@dataclass(frozen=True)
+class PersonaReaction:
+    """Turn-local expressive intent, not persistent persona mood."""
+    label: Literal["WARMTH", "CONCERN", "ENTHUSIASM", "APPRECIATION", "REPAIR"]
+
+
+@dataclass(frozen=True)
+class MoodContribution:
+    valence: float
+    arousal: float
+    engagement: float
+
+
+@dataclass(frozen=True)
+class AppraisalDecision:
+    signal: AffectSignal
+    user_affect: UserAffectCue | None
+    reaction: PersonaReaction
+    mood: MoodContribution | None
 
 
 @dataclass(frozen=True)
@@ -88,6 +117,32 @@ def classify_emotional_cue(text:str) -> AffectSignal|None:
     return _SIGNALS.get(phrase.rstrip("!.").strip())
 
 
+def appraise_emotional_cue(text: str) -> AppraisalDecision | None:
+    """Conservative policy: self-reports do not automatically change mood.
+
+    Explicit interaction feedback retains its bounded pilot contribution.
+    No extra model call, learned preference, or inference about attachment.
+    """
+    signal = classify_emotional_cue(text)
+    if signal is None:
+        return None
+    reactions = {
+        "USER_POSITIVE": "WARMTH",
+        "USER_NEGATIVE": "CONCERN",
+        "USER_EXCITED": "ENTHUSIASM",
+        "USER_FRUSTRATED": "CONCERN",
+        "GRATITUDE": "APPRECIATION",
+        "HELPFUL_FEEDBACK": "APPRECIATION",
+        "UNHELPFUL_FEEDBACK": "REPAIR",
+    }
+    cue = (UserAffectCue(signal.user_label, signal.confidence)
+           if signal.user_label is not None else None)
+    mood = (MoodContribution(signal.valence_delta, signal.arousal_delta,
+                             signal.engagement_delta)
+            if cue is None else None)
+    return AppraisalDecision(signal, cue, PersonaReaction(reactions[signal.kind]), mood)
+
+
 def _clamp(value:float,low:float,high:float) -> float:
     return max(low,min(high,value))
 
@@ -116,7 +171,7 @@ def effective_emotion_projection(cur,user_id,instance_id,state,fence,*,limit=Non
     if state is None or state["last_source_at"] is None or projection_current(state,fence):
         return state
     cur.execute(
-        """SELECT conversation_id,source_turn_id,source_turn_at,signal_kind
+        """SELECT conversation_id,source_turn_id,source_turn_at,signal_kind,mood_contributed
            FROM emotion_appraisals WHERE user_id=%s AND instance_id=%s AND applied
            ORDER BY source_turn_at,appraisal_id LIMIT %s""",
         (user_id,instance_id,None if limit is None else limit+1),
@@ -133,7 +188,8 @@ def effective_emotion_projection(cur,user_id,instance_id,state,fence,*,limit=Non
             continue
         signal=_SIGNALS_BY_KIND[row["signal_kind"]]
         at=row["source_turn_at"]
-        deltas=(signal.valence_delta,signal.arousal_delta,signal.engagement_delta)
+        deltas=((signal.valence_delta,signal.arousal_delta,signal.engagement_delta)
+                if row["mood_contributed"] else (0.0,0.0,0.0))
         values=tuple(_stored_precision(_clamp(
             _decay(value,base,previous or at,at)+delta,low,1))
             for value,base,delta,low in zip(values,baselines,deltas,(-1,0,0)))
@@ -165,9 +221,10 @@ def current_user_affect(cur,user_id,instance_id,now):
 
 def observe_emotion_input(cur,event,source:dict) -> bool:
     """Emotion-owned update in P0's atomic DB-only delivery transaction."""
-    signal=classify_emotional_cue(source["input_text"])
-    if signal is None:
+    decision=appraise_emotional_cue(source["input_text"])
+    if decision is None:
         return False
+    signal=decision.signal
     cur.execute(
         """INSERT INTO persona_emotion_state(user_id,instance_id)
            VALUES (%s,%s) ON CONFLICT(user_id,instance_id) DO NOTHING""",
@@ -194,19 +251,21 @@ def observe_emotion_input(cur,event,source:dict) -> bool:
     at=source["created_at"]
     previous=state["last_source_at"]
     applied=previous is None or at>previous
+    mood_contributed=applied and decision.mood is not None
+    delta=decision.mood or MoodContribution(0.0,0.0,0.0)
     if applied:
         old_at=previous or at
         valence=_clamp(
             _decay(float(state["valence"]),float(state["baseline_valence"]),
-                   old_at,at)+signal.valence_delta,-1,1,
+                   old_at,at)+delta.valence,-1,1,
         )
         arousal=_clamp(
             _decay(float(state["arousal"]),float(state["baseline_arousal"]),
-                   old_at,at)+signal.arousal_delta,0,1,
+                   old_at,at)+delta.arousal,0,1,
         )
         engagement=_clamp(
             _decay(float(state["engagement"]),float(state["baseline_engagement"]),
-                   old_at,at)+signal.engagement_delta,0,1,
+                   old_at,at)+delta.engagement,0,1,
         )
         cur.execute(
             """UPDATE persona_emotion_state SET version=version+1,
@@ -224,21 +283,23 @@ def observe_emotion_input(cur,event,source:dict) -> bool:
         payload={
             "source_turn_id":str(source["turn_id"]),"kind":signal.kind,
             "applied":applied,"tentative":True,
+            "mood_contributed":mood_contributed,
         },
         causation_id=event.event_id,
     )
-    expires=(at+timedelta(hours=4)) if signal.user_label else None
+    cue=decision.user_affect
+    expires=(at+timedelta(hours=4)) if cue else None
     cur.execute(
         """INSERT INTO emotion_appraisals(
              appraisal_id,user_id,instance_id,conversation_id,source_turn_id,
              source_event_id,event_id,source_turn_at,source_quote,signal_kind,
-             user_affect_label,confidence,expires_at,applied,state_version
-           ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+             user_affect_label,confidence,expires_at,applied,state_version,mood_contributed
+           ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (uuid4(),event.user_id,event.instance_id,source["conversation_id"],
          source["turn_id"],event.event_id,event_id,at,
-         source["input_text"],signal.kind,signal.user_label,
+         source["input_text"],signal.kind,cue.label if cue else None,
          signal.confidence,expires,applied,
-         state["version"]+1 if applied else state["version"]),
+         state["version"]+1 if applied else state["version"],mood_contributed),
     )
     require_historical_read_fence(cur,event.user_id,event.instance_id,fence)
     return applied
