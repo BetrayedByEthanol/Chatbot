@@ -185,7 +185,7 @@ def test_real_owner_revisions_and_controlled_output(dsn):
     assert prepare(dsn,user,instance,max_chars=512)[1].approach_projection is None
 
 
-@pytest.mark.parametrize("report,request,texts,choice",[
+@pytest.mark.parametrize("report,request_text,texts,choice",[
     ("The numbered steps made it easier to follow.",HOWTO,
      ("1. Sow seeds.\n2. Water gently.","1. Prepare soil.\n2. Plant seeds."),"NUMBERED_LIST"),
     ("The numbered steps made it harder to follow.",HOWTO,
@@ -193,10 +193,10 @@ def test_real_owner_revisions_and_controlled_output(dsn):
     ("That was too long.",REQUEST,("Water condenses. "*60,"Rain comes from clouds. "*45),"MEDIUM"),
     ("That was too short.",REQUEST,("Rain falls.","Water falls from clouds."),"MEDIUM"),
 ])
-def test_real_repeated_reports_select_bounded_choice(dsn,report,request,texts,choice):
-    consumers,user,instance,_,first,second,revision=learned(dsn,request=request,report=report,texts=texts)
+def test_real_repeated_reports_select_bounded_choice(dsn,report,request_text,texts,choice):
+    consumers,user,instance,_,first,second,revision=learned(dsn,request=request_text,report=report,texts=texts)
     assert revision["choice"]==choice
-    source,context=prepare(dsn,user,instance,request)
+    source,context=prepare(dsn,user,instance,request_text)
     assert context.approach_projection is not None
     assert context.approach_projection.revision_id==revision["revision_id"]
     response=commit(dsn,user,context)

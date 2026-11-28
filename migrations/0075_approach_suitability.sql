@@ -53,7 +53,7 @@ CREATE TABLE relationship_approach_corrections (
     conversation_id uuid NOT NULL,
     source_event_id uuid NOT NULL UNIQUE,
     response_id uuid,
-    context_digest text CHECK(context_digest ~ '^[0-9a-f]{64}
+    context_digest text CHECK(context_digest ~ '^[0-9a-f]{64}$'),
     target text NOT NULL CHECK(target IN ('RESPONSE_LENGTH','RESPONSE_STRUCTURE','ALL')),
     source_at timestamptz NOT NULL,
     requires_fresh_pair boolean NOT NULL,
