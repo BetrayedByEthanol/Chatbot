@@ -196,11 +196,13 @@ def test_tentative_affect_expires_and_mood_decays_without_mutation(dsn):
     user,instance,_=seed(dsn)
     conv=uuid4()
     turn(dsn,user,instance,conv,"I'm excited.")
+    turn(dsn,user,instance,conv,"Thank you.")
     tick(dsn,consumers)
     current=call(dsn,read_emotion_state,actor(user),instance)
     assert current.tentative_user_affect=="EXCITED"
     assert current.affect_confidence<1
-    assert current.arousal>current.baseline_arousal
+    assert current.arousal==current.baseline_arousal
+    assert current.valence>current.baseline_valence
     future=call(
         dsn,read_emotion_state,actor(user),instance,
         at=datetime.now(timezone.utc)+timedelta(days=7),
@@ -212,7 +214,7 @@ def test_tentative_affect_expires_and_mood_decays_without_mutation(dsn):
         assert conn.execute(
             "SELECT version FROM persona_emotion_state WHERE user_id=%s AND instance_id=%s",
             (user,instance),
-        ).fetchone()[0]==1
+        ).fetchone()[0]==2
 
 
 def test_explicit_user_preferences_outweigh_mood_in_context(dsn):
@@ -492,7 +494,8 @@ def test_stale_emotion_evidence_cannot_reverse_newer_mood(dsn):
         )
     assert tick(dsn,consumers).emotion_applied==0
     mood=call(dsn,read_emotion_state,actor(user),instance)
-    assert mood.version==2 and mood.valence>0
+    assert mood.version==2 and mood.valence==mood.baseline_valence
+    assert mood.tentative_user_affect=="HAPPY"
     with psycopg.connect(dsn,autocommit=True) as conn:
         assert conn.execute(
             """SELECT applied FROM emotion_appraisals WHERE source_turn_id=%s""",

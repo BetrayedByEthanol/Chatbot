@@ -7,13 +7,31 @@ is promoted into relationship authority by this view.
 
 from datetime import datetime,timezone
 
-from .emotion_state import _decay,effective_emotion_projection,current_user_affect
+from .emotion_state import _decay,effective_emotion_projection,current_user_affect,appraise_emotional_cue
 from .affect_lineage import FOREGROUND_APPRAISAL_LIMIT,fence_with_expiry
 from .memory_read_policy import capture_historical_read_fence
 from .communication_preference_rules import parse_explicit_sentence_limit
 
 
-def prepare_affect_context(cur,user_id,instance_id,max_chars:int,fence=None):
+def immediate_reaction_context(current_text: str, max_chars: int) -> str:
+    """Current-turn expression only; no observer, inference or state write."""
+    decision = appraise_emotional_cue(current_text)
+    if decision is None:
+        return ""
+    guidance = {
+        "WARMTH": "Respond warmly to the user's reported feeling.",
+        "CONCERN": "Acknowledge the reported feeling with concern, without mirroring it.",
+        "ENTHUSIASM": "Respond with appropriate enthusiasm, without assuming shared emotion.",
+        "APPRECIATION": "Acknowledge the feedback naturally.",
+        "REPAIR": "Acknowledge the feedback and address the problem if known.",
+    }
+    text = ("Current-turn persona reaction (optional expression, not lasting mood): "
+            + guidance[decision.reaction.label]
+            + " Follow the current request and explicit preferences.\n")
+    return text if len(text) <= max_chars else ""
+
+
+def prepare_affect_context(cur,user_id,instance_id,max_chars:int,fence=None,*,current_text=None):
     """Bounded context contribution inside the foreground's existing read.
 
     Nothing here authorizes tools, overrides a direct user message, or implies
@@ -71,7 +89,11 @@ def prepare_affect_context(cur,user_id,instance_id,max_chars:int,fence=None):
     )
     mood=effective_emotion_projection(cur,user_id,instance_id,cur.fetchone(),fence,
                                       limit=FOREGROUND_APPRAISAL_LIMIT)
-    affect=current_user_affect(cur,user_id,instance_id,datetime.now(timezone.utc))
+    current=appraise_emotional_cue(current_text) if current_text is not None else None
+    # Current explicit self-report outranks an older estimate, even before
+    # the asynchronous observer catches up.
+    affect=(None if current is not None and current.user_affect is not None
+            else current_user_affect(cur,user_id,instance_id,datetime.now(timezone.utc)))
 
     lines=[]
     for p in preferences:
@@ -117,7 +139,7 @@ def prepare_affect_context(cur,user_id,instance_id,max_chars:int,fence=None):
         affect_line=(
             "Tentative user-affect signal (not verified fact): "
             f"{affect['user_affect_label'].lower()}, "
-            f"confidence {float(affect['confidence']):.2f}; "
+            f"confidence {float(affect['confidence']):.2f} (uncalibrated rule hint); "
             "ask rather than assume when it matters."
         )
         lines.append(affect_line)
@@ -131,11 +153,16 @@ def prepare_affect_context(cur,user_id,instance_id,max_chars:int,fence=None):
             float(mood["arousal"]),float(mood["baseline_arousal"]),
             mood["last_source_at"],now,
         )
-        if abs(valence-float(mood["baseline_valence"]))>=0.03:
+        engagement=_decay(
+            float(mood["engagement"]),float(mood["baseline_engagement"]),
+            mood["last_source_at"],now,
+        )
+        if any(abs(value-float(mood["baseline_"+key]))>=0.03
+               for key,value in (("valence",valence),("arousal",arousal),("engagement",engagement))):
             lines.append(
                 "Simulated persona expressive affect (not a user emotion or "
                 "reason to override instructions): "
-                f"valence {valence:+.2f}, arousal {arousal:.2f}."
+                f"valence {valence:+.2f}, arousal {arousal:.2f}, engagement {engagement:.2f}."
             )
     if not lines:
         return "",None

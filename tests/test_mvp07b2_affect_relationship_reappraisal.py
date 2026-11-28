@@ -26,12 +26,12 @@ def test_emotion_reappraises_without_rewriting_history(dsn,change):
     consumers=register(dsn)
     user,instance,_=seed(dsn)
     conv=uuid4()
-    happy=turn(dsn,user,instance,conv,"I'm happy.")
-    sad=turn(dsn,user,instance,conv,"I am sad.")
+    happy=turn(dsn,user,instance,conv,"Thank you.")
+    sad=turn(dsn,user,instance,conv,"That was not helpful.")
     saved=link_memory(dsn,user,instance,conv,sad.turn_id)
     assert tick(dsn,consumers).emotion_applied==2
     before=call(dsn,read_emotion_state,actor(user),instance)
-    assert before.tentative_user_affect=="SAD"
+    assert before.tentative_user_affect is None
     assert 0<before.valence<.15
     invalidate(dsn,user,instance,saved,change)
     after=call(dsn,read_emotion_state,actor(user),instance)

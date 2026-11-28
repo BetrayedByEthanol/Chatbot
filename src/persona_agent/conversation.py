@@ -889,7 +889,7 @@ def prepare_text_context(
             # Explicit communication preferences precede optional simulated
             # affect and tentative user-cue estimates. The whole block fits
             # inside the existing prompt budget; never drop the latest input.
-            from .affect_context import prepare_affect_context
+            from .affect_context import prepare_affect_context,immediate_reaction_context
             affect_room=max_context_chars-len(prompt)-min(
                 len(history[-1].content),min(256,max_context_chars//4),
             )-160
@@ -899,8 +899,10 @@ def prepare_text_context(
                     cursor,actor.user_id,item["instance_id"],
                     min(650,affect_room),
                     merge_read_fences(historical_fence or dialogue_fence,presentation_fence),
+                    current_text=item["input_text"],
                 )
                 prompt+=affect_block
+                prompt+=immediate_reaction_context(item["input_text"],min(650,affect_room)-len(affect_block))
                 presentation_fence=merge_read_fences(presentation_fence,affect_fence)
             # MVP-03B.1: selectively add relevant approved Goal state and
             # lower-trust source-linked hypotheses to the existing context.
