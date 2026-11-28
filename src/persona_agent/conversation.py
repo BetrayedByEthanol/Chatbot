@@ -1215,7 +1215,7 @@ def prepare_text_context(
                     and historical_fence is None and procedure_fence is None
                     and dated_window is None and reusable and len(kept)==1
                     and kept[-1].content==item["input_text"]
-                    and raw_dependencies | grounding_dependencies | dialogue_dependencies.source_ids=={turn_id}):
+                    and (raw_dependencies | grounding_dependencies | dialogue_dependencies.source_ids)=={turn_id}):
                 from .approach_suitability import prepare_approach_projection
                 remaining=max_context_chars-len(prompt)-sum(len(m.content) for m in kept)
                 approach=prepare_approach_projection(

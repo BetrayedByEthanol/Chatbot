@@ -40,6 +40,9 @@ def request_context(text):
     kind=describe_approach(text,"x").request_kind
     if kind=="UNKNOWN" or _STYLE.search(text):
         return None
+    from .response_decisions import decide_response
+    if decide_response(text).route!="MODEL":
+        return None
     return kind,sha256(text.encode("utf-8")).hexdigest()
 
 
@@ -121,10 +124,12 @@ def stage_suitability_revision(cur,event,source):
                       SELECT * FROM relationship_approach_feedback
                       WHERE user_id=%s AND instance_id=%s AND reset_generation=%s
                         AND reported_target=%s AND attribution_status IN ('ATTRIBUTED','CONTRADICTORY')
+                        AND recorded_at>clock_timestamp()-interval '720 hours'
                       ORDER BY recorded_at DESC,feedback_turn_id LIMIT %s
                    )
                    SELECT f.*,o.length_band,o.structure,o.response_sha256,o.source_turn_id,
                           ft.created_at AS feedback_at,
+                          (SELECT count(*) FROM candidates) AS candidate_count,
                           EXISTS(SELECT 1 FROM current_relationship_approach_feedback valid
                               WHERE valid.feedback_turn_id=f.feedback_turn_id
                                 AND valid.user_id=f.user_id AND valid.instance_id=f.instance_id) AS current
@@ -137,15 +142,23 @@ def stage_suitability_revision(cur,event,source):
                      AND ft.user_id=f.user_id AND ft.instance_id=f.instance_id
                    WHERE o.origin='MODEL_FINAL' AND o.request_kind=%s AND t.input_text=%s
                    ORDER BY ft.created_at DESC,f.feedback_turn_id DESC LIMIT 2""",
-                (uid,iid,gen,target,CANDIDATE_LIMIT,kind,incoming["input_text"]))
+                (uid,iid,gen,target,CANDIDATE_LIMIT+1,kind,incoming["input_text"]))
     rows=cur.fetchall()
-    if not rows or source["turn_id"] not in {r["feedback_turn_id"] for r in rows}:
+    if not rows:
+        return None
+    overflow=rows[0]["candidate_count"]>CANDIDATE_LIMIT
+    if overflow:
+        # Never choose a favorable pair when the bounded candidate window
+        # may have hidden a newer contrary report. Suppress this context.
+        rows=[dict(incoming,feedback_at=source["created_at"])]
+    elif source["turn_id"] not in {r["feedback_turn_id"] for r in rows}:
         return None
     newest=rows[0]
     previous=rows[1] if len(rows)==2 else None
-    if prior is not None and newest["feedback_at"]<prior["newest_feedback_at"]:
+    if not overflow and prior is not None and newest["feedback_at"]<prior["newest_feedback_at"]:
         return None
-    choice=supported_choice(newest,previous) if all(r["current"] for r in rows) else None
+    choice=(supported_choice(newest,previous)
+            if not overflow and all(r["current"] for r in rows) else None)
     expiry=min(r["feedback_at"] for r in rows)+EVIDENCE_WINDOW
     cur.execute("SELECT clock_timestamp() AS now")
     if expiry<=cur.fetchone()["now"]:
@@ -203,10 +216,11 @@ def record_approach_correction(cur,*,user_id,instance_id,conversation_id,turn_id
                    WHERE user_id=%s AND instance_id=%s""",(user_id,instance_id))
     if cur.fetchone() is None:
         return
+    response_id=None
     if global_boundary:
         digest,target,fresh=None,"ALL",True
     else:
-        cur.execute("""SELECT t.input_text,r.response_text,
+        cur.execute("""SELECT t.input_text,r.response_text,r.response_id,
                               l.approach_revision_id,o.response_id AS observation_id
                        FROM conversation_turns t
                        JOIN conversation_responses r ON r.turn_id=t.turn_id
@@ -237,13 +251,14 @@ def record_approach_correction(cur,*,user_id,instance_id,conversation_id,turn_id
         result=attribute_feedback(signal,length_band=desc.length_band,structure=desc.structure)
         if result.attribution_status=="UNKNOWN":
             return
+        response_id=row["response_id"]
         digest,target,fresh=context[1],result.reported_target,row["approach_revision_id"] is not None
     cur.execute("""INSERT INTO relationship_approach_corrections(
-                      source_turn_id,user_id,instance_id,conversation_id,source_event_id,
+                      source_turn_id,user_id,instance_id,conversation_id,source_event_id,response_id,
                       context_digest,target,source_at,requires_fresh_pair)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                    ON CONFLICT(source_turn_id) DO NOTHING""",
-                (turn_id,user_id,instance_id,conversation_id,event_id,digest,target,source_at,fresh))
+                (turn_id,user_id,instance_id,conversation_id,event_id,response_id,digest,target,source_at,fresh))
 
 
 _HINTS={
