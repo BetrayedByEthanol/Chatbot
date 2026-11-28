@@ -83,6 +83,16 @@ def _exact(text:str)->str:
     return text.strip().replace("’","'").casefold().rstrip("!.").strip()
 
 
+def explicit_communication_preference(text: str):
+    """Reuse the exact existing preference grammar at read-barrier ingress."""
+    if len(text)>200:
+        return None
+    matched=_AUTO_PREFERENCES.get(_exact(text))
+    if matched is None and is_explicit_sentence_limit(text):
+        matched=("RESPONSE_LENGTH","","SHORT")
+    return matched
+
+
 def _ensure_state(cur,user_id:UUID,instance_id:UUID):
     cur.execute(
         """INSERT INTO relationship_state(user_id,instance_id)
@@ -272,9 +282,7 @@ def observe_relationship_input(cur,event,source:dict) -> bool:
          source["turn_id"],event.event_id,event_id,source["created_at"],
          feedback,source["input_text"] if feedback!="NONE" else None),
     )
-    matched=_AUTO_PREFERENCES.get(normalized)
-    if matched is None and matchable and is_explicit_sentence_limit(source["input_text"]):
-        matched=("RESPONSE_LENGTH","","SHORT")
+    matched=explicit_communication_preference(source["input_text"]) if matchable else None
     if matched is not None:
         key,scope,value=matched
         _preference_update(
@@ -289,9 +297,15 @@ def observe_relationship_input(cur,event,source:dict) -> bool:
     # existing late Memory fence; selection SHARE is held by the observer.
     from .approach_feedback import stage_approach_feedback,require_current_approach_feedback
     attributed=(stage_approach_feedback(cur,event,source) if matchable else False)
+    revision=None
+    if attributed:
+        from .approach_suitability import stage_suitability_revision,require_suitability_basis
+        revision=stage_suitability_revision(cur,event,source)
     require_historical_read_fence(cur,event.user_id,event.instance_id,fence)
     if attributed:
         require_current_approach_feedback(cur,event.user_id,event.instance_id,source["turn_id"])
+        if revision is not None:
+            require_suitability_basis(cur,event.user_id,event.instance_id,revision)
     return True
 
 

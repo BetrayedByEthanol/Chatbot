@@ -290,6 +290,13 @@ def ingest_text(connection: Connection, actor: TrustedActor,
                 predictive_report_admitted=stamp_learning_input(cursor,user_id=actor.user_id,instance_id=command.instance_id,
                                      turn_id=turn_id,event_id=event_id,text=command.text,
                                      received_at=receipt_at)
+                from .approach_suitability import record_approach_correction
+                record_approach_correction(
+                    cursor,user_id=actor.user_id,instance_id=command.instance_id,
+                    conversation_id=command.conversation_id,turn_id=turn_id,event_id=event_id,
+                    sequence=seq,generation=command.expected_generation,source_at=receipt_at,
+                    text=command.text,
+                )
                 from .experience_significance import record_experience_marker
                 record_experience_marker(cursor,user_id=actor.user_id,instance_id=command.instance_id,
                                          conversation_id=command.conversation_id,turn_id=turn_id,
@@ -1203,6 +1210,20 @@ def prepare_text_context(
                     max_chars=min(420,remaining-1))
                 if projection is not None:
                     prompt+="\n"+projection.text
+            approach=None
+            if (projection is None and comparison.route=="SKIP"
+                    and historical_fence is None and procedure_fence is None
+                    and dated_window is None and reusable and len(kept)==1
+                    and kept[-1].content==item["input_text"]
+                    and raw_dependencies | grounding_dependencies | dialogue_dependencies.source_ids=={turn_id}):
+                from .approach_suitability import prepare_approach_projection
+                remaining=max_context_chars-len(prompt)-sum(len(m.content) for m in kept)
+                approach=prepare_approach_projection(
+                    cursor,actor.user_id,item["instance_id"],turn_id,item["input_text"],
+                    max_chars=min(360,remaining-1),
+                )
+                if approach is not None:
+                    prompt+="\n"+approach.text
             system=ModelMessage("system",prompt)
             return ResponseContext(
                 conversation_id=item["conversation_id"],turn_id=turn_id,
@@ -1214,7 +1235,9 @@ def prepare_text_context(
                 historical_fence=historical_fence,presentation_fence=presentation_fence,
                 prediction_comparison=comparison if comparison.route!="SKIP" else None,
                 subjective_projection=projection,
-                predictive_fence=projection.fence if projection is not None else None,
+                predictive_fence=(projection.fence if projection is not None else
+                                  approach.fence if approach is not None else None),
+                approach_projection=approach,
                 raw_context_fence=RawContextFence(
                     tuple(sorted(raw_dependencies | grounding_dependencies |
                                  dialogue_dependencies.source_ids)),reusable,
@@ -1275,6 +1298,13 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             writes_guidance=guidance_action is not None and (procedure_guidance_direct or model_generated)
             # P2-F1.1 does not authorize predictive content to drive any
             # owner mutation. Future producers must omit it on these paths.
+            if context.approach_projection is not None and (
+                context.approach_projection.fence!=context.predictive_fence
+                or context.approach_projection.current_turn_id!=context.turn_id
+                or context.subjective_projection is not None
+                or not model_generated
+            ):
+                raise StaleHistoricalContext("approach projection context mismatch")
             if context.predictive_fence is not None and (
                 writes_entity or writes_goal or writes_guidance
             ):
@@ -1392,6 +1422,10 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             from .response_decisions import personal_fact_topic
             fact_topic=personal_fact_topic(scoped["input_text"])
             reads_fact_owner=fact_topic is not None and (personal_fact_recall or model_generated)
+            if context.approach_projection is not None:
+                from .approach_suitability import lock_approach_revision
+                lock_approach_revision(cursor,actor.user_id,context.instance_id,
+                                       context.approach_projection.revision_id)
             if context.preference_fence is not None:
                 require_preference_fence(cursor,actor.user_id,context.instance_id,context.preference_fence)
             # A compacted summary can supply a historical fence even for a
@@ -1667,7 +1701,7 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             persist_response_lineage(cursor,response_id=response_id,user_id=actor.user_id,
                 instance_id=context.instance_id,historical=historical,
                 preference=context.preference_fence,predictive=context.predictive_fence,
-                subjective=context.subjective_projection,
+                subjective=context.subjective_projection,approach=context.approach_projection,
                 presentation_only=(
                     context.predictive_fence is None
                     and context.presentation_fence is not None
@@ -1928,6 +1962,9 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                 from .subjective_context import require_subjective_projection
                 require_subjective_projection(cursor,actor.user_id,context.instance_id,
                                               context.subjective_projection)
+            elif context.approach_projection is not None:
+                from .approach_suitability import require_approach_projection
+                require_approach_projection(cursor,actor.user_id,context.instance_id,context.approach_projection)
             elif context.predictive_fence is not None:
                 from .predictive_admission import require_predictive_fence
                 require_predictive_fence(cursor,actor.user_id,context.instance_id,context.predictive_fence)

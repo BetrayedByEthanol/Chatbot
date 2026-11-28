@@ -53,6 +53,7 @@ CREATE TABLE relationship_approach_corrections (
     context_digest text CHECK(context_digest ~ '^[0-9a-f]{64}$'),
     target text NOT NULL CHECK(target IN ('RESPONSE_LENGTH','RESPONSE_STRUCTURE','ALL')),
     source_at timestamptz NOT NULL,
+    requires_fresh_pair boolean NOT NULL,
     CHECK((context_digest IS NULL)=(target='ALL')),
     FOREIGN KEY(conversation_id,source_turn_id,user_id,instance_id)
         REFERENCES conversation_turns(conversation_id,turn_id,user_id,instance_id),
@@ -138,7 +139,8 @@ RETURNS boolean LANGUAGE sql AS $$
           AND NOT EXISTS (SELECT 1 FROM relationship_approach_corrections n
               WHERE n.user_id=s.user_id AND n.instance_id=s.instance_id
                 AND (n.target='ALL' OR (n.target=s.target AND n.context_digest=s.context_digest))
-                AND n.source_at>s.newest_feedback_at)
+                AND n.source_at>CASE WHEN n.requires_fresh_pair
+                    THEN s.expires_at-interval '720 hours' ELSE s.newest_feedback_at END)
           AND approach_suitability_basis_current(uid,iid,s.revision_id)
     )
 $$;
