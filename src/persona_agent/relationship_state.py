@@ -285,7 +285,13 @@ def observe_relationship_input(cur,event,source:dict) -> bool:
             key=key,scope=scope,value=value,action="SET",
             causation_id=event.event_id,
         )
+    # Optional approach attribution is evidence only. Stage before the
+    # existing late Memory fence; selection SHARE is held by the observer.
+    from .approach_feedback import stage_approach_feedback,require_current_approach_feedback
+    attributed=(stage_approach_feedback(cur,event,source) if matchable else False)
     require_historical_read_fence(cur,event.user_id,event.instance_id,fence)
+    if attributed:
+        require_current_approach_feedback(cur,event.user_id,event.instance_id,source["turn_id"])
     return True
 
 
