@@ -1,9 +1,9 @@
 # Persistent Persona Agent v2.5.1 — MVP acceptance checklist
 
-**Baseline:** 24 November 2026, `main` at `d5d1c8eb06c7f73e8e32a0714eb34eaa22c36586` ([PR #104](https://github.com/BetrayedByEthanol/Chatbot/pull/104) merged).  
+**Baseline:** 28 November 2026, `4f12bc0b8b12ea2af0dff95ad759d9e304004576` (merged PR #150). Historical initial checklist: PR #104, 24 November.  
 **Authority:** Architecture v2.5.1, §§14, 14.1, 14.2, 18, 24.1; reconciled master user-story backlog, 22 November 2026.  
 **Companions:** [Implementation matrix](user-story-implementation-matrix.md), initial runtime baseline `9c2ce5c47d7e6ba95192a45e146b1571fc591215`, scoped MVP-05 reassessment at PR #124; [Development roadmap](development-roadmap.md).  
-**Disposition:** initial checklist for review, not evidence of release acceptance or an architecture amendment.
+**Disposition:** reconciled technical evidence and outstanding acceptance. Formal A/B/Q/D and Phase 2 decisions remain OPEN. §2L is the current evidence ledger; §§2–2K preserve historical records. No release certification or architecture amendment.
 
 ## 1. Scope and acceptance decisions
 
@@ -11,8 +11,8 @@ Phase 0–1 is the initial architectural text MVP. Of 43 Phase 0–1 stories, 28
 
 | Gate | Evidence required | Baseline disposition |
 |---|---|---|
-| A — Phase 0 contracts and safety | §14 foundation gate and confirmed story criteria | Prior contract CI successful; criterion-level acceptance open |
-| B — Phase 1 responsive text core | §14 live tool/restart gate and confirmed story criteria | Prior live technical CI successful; expanded behavior checks open |
+| A — Phase 0 contracts and safety | §14 foundation gate and confirmed story criteria | Bounded technical PASS (#150); formal criterion acceptance OPEN (§2L) |
+| B — Phase 1 responsive text core | §14 live tool/restart gate and confirmed story criteria | Bounded technical/live PASS (#150); broader behavior and formal acceptance OPEN (§2L) |
 | Q — Conversational quality | Actual target-model output, independent review and measured performance | Pending complete, accepted evidence and agreed targets |
 | D — Deployment readiness | Applicable identity, permission, data and operational controls | Remote/untrusted deployment blocked; actual scope undecided |
 
@@ -25,6 +25,8 @@ Q is a practical quality acceptance procedure from roadmap MVP-04 and confirmed 
 **Evidence rule:** unchecked means not accepted in this register, even where historical tests passed. PASS requires evidence for the applicable criterion and candidate; FAIL records observed failure; BLOCKED records a missing prerequisite; NOT RUN means no execution evidence. N/A requires an explicit scope rationale and may not waive a confirmed invariant. I/P/M is the static matrix status (implemented core/partial/missing), not a test result. Record evidence per criterion before checking the parent story.
 
 ## 2. Verified historical execution evidence
+
+Sections 2–2K and historical candidate notes in §4 describe results or pending work at their original dates. §2L supersedes their execution and implementation-status statements through PR #150. Historical NOT RUN/PENDING does not mean a merged regression is still unexecuted; no historical formal acceptance is inferred.
 
 | Tested revision | CI run | Outcome / limit |
 |---|---|---|
@@ -186,23 +188,60 @@ This supersedes §2J's candidate/NOT RUN execution status for the bounded respon
 | Affect / Relationship | #142 `dbdfcfc` / `4dedb37` | [Contracts](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46081462359) (2,364 passed, 3 skipped); [live](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46081462223) passed. |
 | Cross-domain propagation | #143 `010e99f` / `8809513` | [Contracts](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46084996750) (2,384 passed, 3 skipped); [live](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46084996772) passed. |
 
-07B2.10 [consolidated acceptance and performance](mvp-07b2-consolidated-acceptance.md) records actual PR-head results, F01–F12 residual gaps, concrete read-path corrections and repeatable candidate-first scaling evidence. New candidate tests and benchmark NOT RUN; no full acceptance claimed.
+07B2.10 and P2-F1.1–6 were candidates at the time of this section. Their final execution records and revised current dispositions are consolidated in §2L below.
 
-B2.5 remains OPEN: bounded F01–F11 regression evidence is available, but remaining owner-specific state and generalized lineage, concurrency, scaling and predictive-record coverage are not demonstrated. B3 remains OPEN: deletion/retention, external copies/backups and restore behavior. US-117/118 remain P and US-085 remains M. No status promotion, phase exit, full 07B acceptance or deployment approval.
+## 2L. Current technical evidence and acceptance reconciliation (28 November 2026)
 
-Continuation only (not additional Phase 0–1 MVP criteria): P2-F1.1 [predictive admission contract](predictive-user-modeling-refinement.md#61-predictive-learning-admission-contract-p2-f11), checks A-PRED-1–5, are NOT RUN for newly introduced predictive records. Reuse merged 07B2 evidence but require owner-specific scope, source validity, late writes/replay, learning-control/reset and safe fallback checks before enabling each real-user persistent learning path. P2-F3 [relevance-gate evaluation](predictive-user-modeling-refinement.md#62-relevance-gate-and-measured-acceptance-p2-f3) is NOT RUN; baseline and thresholds remain open. No new tests executed in this documentation review. P2-F1.1 [learning-control contract](predictive-user-modeling-refinement.md#611-learning-control-ownership-and-lifecycle): owner record, authenticated toggles/inspection/reset, disabled-period suppression, reset-generation and cutoff, re-enable revalidation and write/read/delivery fences are NOT RUN. The control must be implemented before real-user learned paths activate; no change to ordinary Memory or the Phase 0–1 gate.
+**Reviewed main:** `4f12bc0b8b12ea2af0dff95ad759d9e304004576` (merged PR #150). CI applies to the final PR heads listed below (PR merge-ref workflows), not a newly executed run on the resulting main merge SHA. Final head and workflow conclusions were verified against GitHub; recorded historical pass counts are retained, and final #144/#150 PostgreSQL job summaries were inspected. No new runtime or model benchmark execution for this documentation change.
 
-P2-F1.1 candidate: [Governance control and admission](p2-f11-predictive-learning-admission.md) implements default-off control, version/reset commands, scoped raw-input generation stamps and synthetic response fences. New tests NOT RUN; A-PRED-1–5 remain unaccepted until actual execution and each learned owner path is verified. No story status promotion.
+| Work package / PR | Final tested head / merge | PostgreSQL contracts | Live integrated |
+|---|---|---|---|
+| 06D [#130](https://github.com/BetrayedByEthanol/Chatbot/pull/130) | `2507af4aa0e2c3195c7ec2dc9c3b9e29d691f201` / `1cf5517` | [PASS — 2,261 passed, 3 skipped](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/45825422385) | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/45825422330) |
+| 07A/07B1 [#131](https://github.com/BetrayedByEthanol/Chatbot/pull/131) | `013844252529c8d64824edf6fe3e5f115d400dbd` / `62f54a8` | [PASS — 2,278 passed, 3 skipped](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/45829385892) | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/45829385876) |
+| 07B2.10 [#144](https://github.com/BetrayedByEthanol/Chatbot/pull/144) | `7bc53a148bb3af0509fd4018c77a48ec2557b770` / `4b66a3e` | [PASS — 2,387 passed, 3 skipped](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46088376328) | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46088376325) |
+| P2-F1.1 [#145](https://github.com/BetrayedByEthanol/Chatbot/pull/145) | `e4746d319832defc125d9cbfabaab55acabf47e0` / `057efc8` | [PASS — 2,405 passed, 3 skipped](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46143062679) | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46143062676) |
+| P2-F1.2 [#146](https://github.com/BetrayedByEthanol/Chatbot/pull/146) | `e3fabc09ff23e2c65250a627116ad28f2f6b8f8f` / `7baeacb` | [PASS — 2,420 passed, 3 skipped](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46149223791) | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46149224696) |
+| P2-F1.3 [#147](https://github.com/BetrayedByEthanol/Chatbot/pull/147) | `c9b6baacb160af1bd0cb52e0f16f3b0bc82d0365` / `7417348` | [PASS — 2,449 passed, 3 skipped](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46154528792) | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46154528818) |
+| P2-F1.4 [#148](https://github.com/BetrayedByEthanol/Chatbot/pull/148) | `bde55a39084419404b25a79597778935a2927a38` / `01a1577` | [PASS — 2,467 passed, 3 skipped](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46161535352) | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46161535350) |
+| P2-F1.5 [#149](https://github.com/BetrayedByEthanol/Chatbot/pull/149) | `33a16e5b6f02f441a634be323c8dbdbdbca71596` / `c20240c` | [PASS — 2,486 passed, 3 skipped](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46165139597) | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46165139592) |
+| P2-F1.6 [#150](https://github.com/BetrayedByEthanol/Chatbot/pull/150) | `ffd8d3a27126e8161901d7df7207bc1923520959` / `4f12bc0` | [PASS — 2,495 passed, 3 skipped](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46167958509) | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46167958569) |
 
-P2-F1.1 merged #145: [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46143062679) 2,405 passed, 3 skipped; [live](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46143062676) PASS. P2-F1.2 [contextual expectations](p2-f12-contextual-expectations.md): actual owner path candidate; tests NOT RUN, no full predictive activation or story promotion.
+Latest #150: 2,495 passed, 3 skipped, 1 warning in 659.00 s; five standalone contracts passed; without Psycopg 1,004 passed / 285 skipped / 1 warning. PostgreSQL skips: two local ONNX cases (`test_mvp02c4_local_onnx.py:162,177`) and streaming ASR (`test_phase5_streaming_asr.py:177`), all missing NumPy. These are not accepted multimodal evidence. Aggregate CI wall time is not a controlled latency benchmark. The live gate is the bounded Phase 1 tool/restart scenario, not P2-F1 real-model behavioral validation.
 
-P2-F1.2 merged #146: [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46149223791) 2,420 passed, 3 skipped; [live](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46149224696) PASS. P2-F1.3 [prediction lifecycle](p2-f13-prediction-lifecycle.md): forecast/resolution and selective comparison actual owner paths candidate, tests NOT RUN; no learned response presentation or story promotion.
+### Current gate disposition (not a release acceptance record)
 
-P2-F1.3 merged #147: [contracts](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46154528792) 2,449 passed, 3 skipped; [live](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46154528818) PASS. P2-F1.4 [subjective projection](p2-f14-subjective-projection.md): actual model-context and controlled output owner path candidate; tests NOT RUN, no full predictive/behavioral or story promotion.
+| Gate / criterion group | Executed bounded technical evidence | Remaining decision / status |
+|---|---|---|
+| A / A-X1 — selected-persona isolation, idempotency, events, competing claims and recovery | [Phase 0 acceptance](../tests/test_phase0_acceptance.py) command/outbox/checkpoint, switch fencing, competing workers and unknown-effect recovery, included in passing PostgreSQL suite | Technical PASS; operator criterion sign-off OPEN, deployed scope separate |
+| A-X2 — mandatory correction/authority under load | [Phase 0 operations](../tests/test_phase0_operations.py), [correction precedence](../tests/test_correction_precedence.py), [Phase 2 integrated](../tests/test_phase2_acceptance.py), F1.1/1.6 source and lease checks | Bounded technical PASS; unsupported or consequential new provider effects not accepted |
+| B / B-X4 — inline clock, admitted slow work, next turn, restart and delivery correlation | [Phase 1 integrated](../tests/test_phase1_integrated_acceptance.py), [tool contracts](../tests/test_phase1_tools.py), latest live workflow above | Technical/live PASS; formal acceptance OPEN, broader client delivery and behavior separate |
+| B-X1/X2 — pending dialogue, ambiguity, repair, independent work | [04C short reply/correction evidence](model-comparison.md), [Dialogue](../tests/test_phase1_dialogue.py), [F1.4](../tests/test_p2f14_subjective_projection.py) | Bounded regression PASS; broad pragmatic and ambiguous repair corpus OPEN |
+| B-X3 — D&D / weather owner authority | 04C.2 conversational arithmetic and conflicting-claim fixtures; no registered Game/Weather owner | Full owner-specific criterion NOT RUN; use isolated simulated sources at appropriate integration review, no new deployment authority |
+| B-X5 — time and latency | 05A/05B trusted time/dated recall; existing P0 resource and foreground isolation regressions | Bounded technical PASS; broader time semantics and selected hardware p50/p95/contended resource evidence OPEN |
+| Q01–Q08 — actual target-model quality and generalization | Historical §2D v2 benchmark plus prior real-model comparison artifacts; bounded live tool/restart does not qualify as full Q review | OPEN: current model/digest/settings, agreed corpus, genuine independent ratings/adjudication, held-out and target-host performance |
+| D02/D03 — local authenticated application | [07A regressions](../tests/test_mvp07a_application.py) cover strict allowlist, reconnect/isolation, expiry/revocation, in-flight response fence and exact offered ACK | Local bounded PASS; remote untrusted host, account verification, transport, rate/permission/provider controls OPEN/BLOCKED |
+| D01/D04/D05/D06 — applicable deployment scope and lifecycle | 07B1 inventory and 07B2 bounded logical invalidation; ordinary migrations/recovery in CI | Policy/consent, least privilege/operational review, target environment, backup/restore and actual deletion/external copies OPEN; real-user/remote release not accepted |
+| 07B2 — F01–F12 and B2.1–5 | [Consolidated technical baseline](mvp-07b2-consolidated-acceptance.md), #144 final workflow, all ten slices merged; predictive owners subsequently gated by F1 | Bounded PASS; closure NOT ACCEPTED; residual owner state, broad lineage, matched performance and 07B3 remain OPEN |
+| Phase 2 — original compression/restart and independent-update gate | [P2-08](phase2-08.md), [actual Phase 2 integration](../tests/test_phase2_acceptance.py) 50-turn compression, simultaneous summary/cognition, scoped recovery and foreground selectivity; F1.6 actual cross-session regression | Bounded technical PASS; Phase 2 exit OPEN (confirmed cognition/affect/continuity residuals, P2-F2/F3 and acceptance) |
+| Phase 3 continuation — goals/procedures | 06A–D merged, [06D research](../tests/test_mvp06d_strategy_research.py) local authorized candidate/selection and source checks | Technical PASS for implemented slices; review remaining decomposition, arbitration, research, outcome/diagnosis and dialogue; Phase 2 exit prerequisite retained |
 
-P2-F1.4 merged #148: [contracts](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46161535352) 2,467 passed, 3 skipped; [live](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46161535350) PASS. P2-F1.5 [MetaMemory and significance](p2-f15-metamemory-significance.md) targeted owner path candidate; tests NOT RUN, no full GAP-04/09/12 or story promotion.
+### P2-F1 adopted admission criteria — bounded executed evidence
 
-P2-F1.5 merged #149: [contracts](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46165139597) 2,486 passed, 3 skipped; [live](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46165139592) PASS. P2-F1.6 [integrated acceptance candidate](p2-f16-integrated-cognitive-acceptance.md): cross-session actual owner regression and read-only review, NOT RUN / NOT ACCEPTED; no story/phase promotion.
+P2-F1.1–6 are merged; all scoped new regression modules are included in the passing #150 full PostgreSQL suite. PASS here means the implemented deterministic checks executed successfully, not approval of generalized learning or deployment. Test pointers are inspected source traceability, not claims of individually re-executed tests in this documentation review.
+
+| Criterion | Bounded technical evidence (PASS) | Remaining applicability / acceptance |
+|---|---|---|
+| A-PRED-1 — scope and exact lineage | [F1.1](../tests/test_p2f11_predictive_admission.py) same-user other-persona denial; [F1.2](../tests/test_p2f12_contextual_expectations.py) distinct comparable occasions; [F1.3](../tests/test_p2f13_prediction_lifecycle.py) prior binding/actual independent outcome; [F1.6](../tests/test_p2f16_integrated_cognition.py) no self-corroboration | Narrow authenticated dated raw-text pilot only; broader semantic, Memory-derived and voice sources unsupported |
+| A-PRED-2 — current source eligibility | F1.2 withdrawal/no older fallback, F1.3 resolution/contradictory report, [F1.4](../tests/test_p2f14_subjective_projection.py) exact revision/source/expiry invalidation, [F1.5](../tests/test_p2f15_metamemory_significance.py) stale marker/gap suppression, F1.6 correction | General transitive lineage, owner reappraisal, delayed correction/recovery, retention and deletion remain open |
+| A-PRED-3 — late write/output checks and recovery | F1.1 versioned prepared-response fences, F1.2 competing range retry/expired claim, F1.3 pre-outcome and terminal concurrency, F1.4 commit/offer/ACK/replay, counterreport serialization and dedup, F1.6 crash after owner commit/reclaim without inference | New P2-F2 owner paths need their own admission and delivery-attribution checks; target-host contention not accepted |
+| A-PRED-4 — user control | F1.1 default-off, CAS/idempotent disable/reset/cutoff and re-enable, F1.2 expectation withdrawal, F1.3 forecast withdrawal, F1.4 cancellation, F1.6 disable/reset/cold start | Applicable access/consent policy still gates real-user activation. Strict pilot pause invalidation and no disabled-period catch-up; old prepared work cannot revive. Physical deletion is separate. |
+| A-PRED-5 — cold start/independent state | F1.1 ordinary Memory/preferences preserved, F1.3 exact-report UNKNOWN and unrelated SKIP, F1.4 budget/irrelevant suppression, F1.5 independent explicit significance, F1.6 reset and goal nonmutation | Broader relevance-gate evaluation and behavioral comparison P2-F3, no optional work may block mandatory handling |
+
+F1.3 horizon/maturity/late recovery and F1.4 one-hour projection, 24-hour intention, reservation-not-fulfillment, F1.5 seven-day attention and F1.6 bounded diagnostic review remain documented pilot policies. General cognitive question/hypothesis continuity, actual reappraisal, learned approach and calibrated outcomes remain open (GAP-06/13/20). P2-F2 and P2-F3 are NOT RUN as implementation/measurement increments; no automatic session-end inference, DEC-04 callback or new data-retention policy adopted.
+
+### Current story and checklist reconciliation
+
+The [matrix](user-story-implementation-matrix.md) reviews the canonical criteria for US-044/050/083/085 and records their M-to-P changes; no new I or formal acceptance. US-117/118 P; 085 P reflects logical coverage, not physical erasure. US-107 M because periodic drift is not bounded review. All 28 confirmed/mixed Phase 0–1 story checkboxes below remain unchecked: these are operator acceptance, not CI toggles. Existing owner/test pointers plus the current gate evidence above identify technical coverage; individual remaining criteria stay visible. Proposed-only 15 entries remain decisions. No Phase 0–1 MVP scope expansion.
 
 ## 3. Confirmed Phase 0–1 acceptance items
 
@@ -231,7 +270,7 @@ Each of the 28 stories below retains its canonical ID, authority, priority, owne
   - Ingress assigns actor, source, trust, stream sequence and idempotency information.
   - Web, tool and third-party content cannot spoof authenticated-user instructions.
   - Owner: Event System. Evidence: [phase0_postgres](../tests/test_phase0_postgres.py); [phase1_conversation](../tests/test_phase1_conversation.py); [phase5_ingress](../tests/test_phase5_ingress.py); [phase0-01](./phase0-01.md); [phase5-01-multimodal-boundary](./phase5-01-multimodal-boundary.md)
-  - Remaining evidence/limitation: Trusted actor provenance and event journal exist; network authentication and third-party ingress are not delivered.
+  - Remaining evidence/limitation: 07A authenticated local ingress, scoped session provenance, exact offered response/ACK and revocation tests pass. Remote account verification, transport, third-party ingress and deployment policy remain open. See §2L.
 - [ ] **PPA-US-005 — Deliver events through a transactional outbox** (Confirmed; P0; matrix I)
   - Domain update, event and outbox entry commit atomically.
   - Independent consumers use durable deliveries, retries and idempotent acknowledgments.
@@ -256,12 +295,12 @@ Each of the 28 stories below retains its canonical ID, authority, priority, owne
   - Requested tool operation checks capability, permission, scope and side-effect class.
   - Consequential dispatch rechecks authorization after any delay or revocation.
   - Owner: Authorization. Evidence: [phase1_tools](../tests/test_phase1_tools.py); [phase3_agent_operations](../tests/test_phase3_agent_operations.py); [phase4_background_admission](../tests/test_phase4_background_admission.py); [phase0-04](./phase0-04.md); [phase4-03-align01](./phase4-03-align01.md)
-  - Remaining evidence/limitation: Registered scoped read-only execution; broaden explicit authorization and test revocation for consequential external effects.
+  - Remaining evidence/limitation: 07A strict local allowlist denies arbitrary dispatch, callbacks and client/model-supplied authority. Consequential provider effects and revocation in actual deployment remain open. See §2L.
 - [ ] **PPA-US-010 — Expose provider-neutral capability contracts** (Confirmed + proposed detail; P0; matrix P)
   - Typed provider-neutral gateway contracts express the necessary arguments/results, modality, resource, cancellation and permission requirements for supported routes. Expanded descriptor design is proposed.
   - Model output and tool results cannot directly grant permissions or mutate another domain.
   - Owner: Model/Tool Gateway. Evidence: [phase1_model_gateway](../tests/test_phase1_model_gateway.py); [phase1_tools](../tests/test_phase1_tools.py); [phase1-02](./phase1-02.md)
-  - Remaining evidence/limitation: Typed adapters exist; generalized provider capability, modality and resource selection incomplete.
+  - Remaining evidence/limitation: 07A server-configured typed text gateway and registered reads; general capability descriptors and modality/resource selection remain open; proposed detail not adopted. See §2L.
 - [ ] **PPA-US-011 — Provide migrations, reproducible startup and safety tests** (Confirmed; P0; matrix I)
   - Schema migration and development bootstrap create persistent records from an empty database.
   - Isolation, idempotency, replay and claim-fencing tests run in CI.
@@ -288,7 +327,7 @@ Each of the 28 stories below retains its canonical ID, authority, priority, owne
   - Repeated model interpretations do not count as independent corroboration or authorization.
   - User self-report establishes what was said, not independently verified external action.
   - Owner: Event + Memory + Cognitive. Evidence: [phase2_cognition](../tests/test_phase2_cognition.py); [phase2_memory](../tests/test_phase2_memory.py); [phase3_goals](../tests/test_phase3_goals.py); [phase2-06](./phase2-06.md); [phase3-01](./phase3-01.md)
-  - Remaining evidence/limitation: Source provenance and epistemic separation implemented across key owners; comprehensive derivation-lineage/verification contract and tests incomplete.
+  - Remaining evidence/limitation: All ten 07B2 slices plus F1.1–6 pass bounded source, trust, raw-user admission, revision, correction, control/reset, late write/delivery and cross-session recovery checks. General transitive lineage, owner-state reassessment, unsupported inputs, future learned approach admission and applicable policy remain open. See §2L.
 
 ### B — Phase 1 responsive core
 
@@ -313,7 +352,7 @@ Each of the 28 stories below retains its canonical ID, authority, priority, owne
   - Clear user instruction is committed by the owning domain or affected operation gated.
   - Delayed cognitive processing cannot supersede the newer instruction.
   - Owner: Conversation System. Evidence: [correction_precedence](../tests/test_correction_precedence.py); [phase4_preparation](../tests/test_phase4_preparation.py); [phase2-07](./phase2-07.md); [phase4-02b](./phase4-02b.md)
-  - Remaining evidence/limitation: Narrow explicit corrections and critical gates; arbitrary actionable restrictions need owner routing or clarification.
+  - Remaining evidence/limitation: Recognized restrictions and correction precedence have owner gates. 07B2 and F1 protect source-derived context and learned projection; arbitrary natural-language instructions and held-out repair remain open. See §2L.
 - [ ] **PPA-US-020 — Complete a fast tool request inline** (Confirmed; P0; matrix I)
   - Eligible fast tool is called within the bounded response budget.
   - Its verified result is included without claiming any unrelated action occurred.
@@ -328,7 +367,7 @@ Each of the 28 stories below retains its canonical ID, authority, priority, owne
   - Completion becomes a durable result event and is not treated as a user message.
   - Response Scheduler sends, defers or suppresses the follow-up based on current relevance.
   - Owner: Communication. Evidence: [phase1_tools](../tests/test_phase1_tools.py); [mvp01d_response_decisions](../tests/test_mvp01d_response_decisions.py); [phase1-02](./phase1-02.md)
-  - Remaining evidence/limitation: Result event and contextual follow-up path; generalized send/defer/suppress across channels not complete.
+  - Remaining evidence/limitation: 04D durable terminal outcomes/follow-up, 07A exact offered response and 07B2 source/generation fences. Cross-channel relevance/delivery and measured behavior remain open. See §2L.
 - [ ] **PPA-US-023 — Persist response turns and delivery correlation** (Confirmed; P0; matrix I)
   - User turn and response revision are durably recorded with causal operation links.
   - After restart, current conversation and relevant pending response status are reconstructed.
@@ -344,13 +383,13 @@ Each of the 28 stories below retains its canonical ID, authority, priority, owne
   - Use cheap deterministic handling first, optional calibrated classification only when useful, and one main conversational inference when needed.
   - For consequential unresolved ambiguity, request clarification before an irreversible action; do not treat uncertain sentiment as fact.
   - Owner: Conversation System. Evidence: [mvp01a_intent](../tests/test_mvp01a_intent.py); [mvp01b_model_intent](../tests/test_mvp01b_model_intent.py); [mvp01f2_conversation_intelligence](../tests/test_mvp01f2_conversation_intelligence.py); [mvp-01f2-conversation-intelligence](./mvp-01f2-conversation-intelligence.md)
-  - Remaining evidence/limitation: Bounded intent paths; broad negation, sarcasm, hypotheticals and ambiguity evaluation incomplete.
+  - Remaining evidence/limitation: 04C bounded intent, short-reply compatibility, corrections and direct routing; 05C clarification and F1 use existing owner gates. Broad pragmatic interpretation and independent real-model validation remain open. See §2L.
 - [ ] **PPA-US-091 — Maintain trusted timezone and elapsed interaction context** (Confirmed; P0; matrix P)
   - Obtain trusted time, user timezone, elapsed time since prior message and session, and resolve relative date/time expressions into a timezone-aware stored value.
   - Never treat tool callbacks, timers, secondary participants or heartbeats as primary-user presence.
   - Time context may affect greeting and relevance, but no timestamp alone grants authority to start work.
   - Owner: Conversation System. Evidence: [phase1_tools](../tests/test_phase1_tools.py); [phase0_lifecycle](../tests/test_phase0_lifecycle.py); [phase0-02](./phase0-02.md); [phase1-02](./phase1-02.md)
-  - Remaining evidence/limitation: Clock and trusted presence timestamps exist; per-turn elapsed interaction context and natural relative-time resolution incomplete.
+  - Remaining evidence/limitation: 05A trusted receipt/timezone, elapsed timestamps and bounded relative dates; 05B.2 dated retrieval. Broader relative/session semantics, persisted timezone and target-model temporal behavior remain open. See §2L.
 - [ ] **PPA-US-105 — Distinguish observations, instructions and correction authority** (Confirmed; P0; matrix P)
   - For state-changing claims, distinguish instruction, external observation, correction claim and hypothetical; source credibility and actor authority remain independent.
   - An unauthorized player cannot overwrite an accepted game roll, while a genuine arithmetic error may be corrected through the owning state command.
@@ -362,7 +401,7 @@ Each of the 28 stories below retains its canonical ID, authority, priority, owne
   - Stop when evidence is sufficient; escalate targeted gaps or clarify/defer if budget or safety blocks further work.
   - The recorded sufficiency/stop-decision schema and expanded evaluation detail are proposed, not mandatory.
   - Owner: Context Builder + Execution. Evidence: [mvp03b1_context_intelligence](../tests/test_mvp03b1_context_intelligence.py); [phase2_retrieval](../tests/test_phase2_retrieval.py); [phase2-05](./phase2-05.md); [mvp-03b1-unified-context](./mvp-03b1-unified-context.md)
-  - Remaining evidence/limitation: Bounded selective retrieval; adaptive sufficiency/stop records and deep escalation policy not fully implemented.
+  - Remaining evidence/limitation: F1.3 skips irrelevant comparisons; F1.4 admits optional presentation only within remaining context budget. Combined topic/entity/date, generalized sufficiency/escalation and P2-F3 measured relevance remain open; proposed stop schema not adopted. See §2L.
 
 ### Cross-story executable checks
 
@@ -479,7 +518,7 @@ The [local acceptance host](../src/persona_agent/acceptance_host.py) trusts oper
 - [ ] D05 — Validate migration/bootstrap, recovery, least privilege, credentials, operational diagnostics and resource budgets on selected environment. Test only with disposable databases and private artifacts.
 - [ ] D06 — Confirm actual release-scope correction/revocation/deletion controls; restrict deployment if necessary controls are absent. Full propagation 118/085 retains Phase 2/6 placement; not all later-phase work is required for local synthetic acceptance.
 
-Current remote/untrusted deployment: BLOCKED (authenticated application boundary absent). Real-user scope/privacy policy undecided. Trusted local synthetic testing remains available. No user-facing deployment acceptance granted.
+Current remote/untrusted deployment: BLOCKED. MVP-07A implements a strict authenticated local text application with operator-issued scoped credentials and confidential JSONL transport; it is not a remote login/listener or deployment approval. The separate synthetic acceptance host remains operator-trusted only. Remote account verification/provisioning, transport, actual permissions/provider controls, data/consent/retention scope, recovery and operational evidence remain open. Local synthetic testing remains available; actual real-user activation requires applicable policy and controls. No user-facing deployment acceptance granted.
 
 ## 6. Proposed-only stories — decision register
 
@@ -528,6 +567,6 @@ For every criterion record ID, source criterion, candidate revision, actual test
 
 **Continuation refinement (26 November 2026):** [PRED-ROADMAP-01](predictive-user-modeling-refinement.md) adopts scoped expectation/prediction and approach-learning criteria within existing P2-F1/F2/F3 and later integration/evaluation reviews. It does not add a Phase 0–1 acceptance item, change the existing execution sequence or deployment gates, or promote any acceptance result. P2-F1.1–6 subdivide work without reordering work packages; specific predictive admission checks and verified 07B2 evidence are in §2K. P2-F3 adds held-out relevance-gate measurement; no mandatory predictive prefetch or per-turn verification.
 
-Start MVP-04A benchmark and review integrity: diagnose actual gateway failure from available evidence, improve validation diagnostics if reproduced, preserve frozen scenario and independent review requirements. Then MVP-04B reproduced grounding fixes, MVP-04C pragmatic/correction checks, MVP-04D tool/late result checks, MVP-05A trusted time. Authentication and applicable data-lifecycle decisions precede untrusted deployment.
+Current sequence: P2-F1.1–6 are merged and bounded technical CI PASS (§2L). Continue P2-F2 after Emotion/Relationship contract review, then P2-F3 measured relevance/quality/performance and residual continuity review. Complete applicable Phase 0–2 criterion and Q acceptance (target-model/independent evidence can run in parallel), then review existing Phase 3 implementation before closing that phase. Maintain continuous foundation regression and address applicable 07B3/DEC-03 governance before real-user or remote deployment. Historical MVP-04A–07B2 implementation sequence remains evidence, not outstanding next work.
 
 **Coverage:** 43 unique Phase 0–1 stories: 28 confirmed/mixed (15 Phase 0; 13 Phase 1; I/P/M 13 / 15 / 0), 15 proposed-only (10 Phase 0; 5 Phase 1; I/P/M 1 / 10 / 4). All 43 canonical IDs appear exactly once as primary checklist/decision entries in §§3/6. This document does not execute tests, benchmarks, human review or deployment acceptance.
