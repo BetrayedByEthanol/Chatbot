@@ -47,9 +47,11 @@ def require_preference_fence(cur,user_id,instance_id,fence):
 
 
 def persist_response_lineage(cur,*,response_id,user_id,instance_id,historical,preference,
-                             presentation_only=False,predictive=None,subjective=None):
+                             presentation_only=False,predictive=None,subjective=None,approach=None):
     keys=preference.keys if preference is not None else ()
     revisions=preference.revisions if preference is not None else ()
+    if approach is not None and (subjective is not None or predictive!=approach.fence):
+        raise ValueError("approach lineage requires its exact predictive fence")
     if predictive is not None and (historical is None or presentation_only):
         raise ValueError("predictive lineage requires a historical fence and non-presentation reuse")
     if historical is None and not keys:
@@ -60,8 +62,9 @@ def persist_response_lineage(cur,*,response_id,user_id,instance_id,historical,pr
                preference_keys,preference_revisions,presentation_only,
                predictive_control_version,predictive_reset_generation,predictive_source_ids,
                subjective_expectation_id,subjective_outcome_turn_id,subjective_occasion,
-               subjective_intention_id,subjective_kind,subjective_expires_at
-           ) VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+               subjective_intention_id,subjective_kind,subjective_expires_at,
+               approach_revision_id,approach_turn_id
+           ) VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
            ON CONFLICT DO NOTHING RETURNING response_id""",
         (response_id,user_id,instance_id,
          historical.revision if historical is not None else None,
@@ -75,7 +78,9 @@ def persist_response_lineage(cur,*,response_id,user_id,instance_id,historical,pr
          subjective.occasion if subjective is not None else None,
          subjective.intention_id if subjective is not None else None,
          subjective.kind if subjective is not None else None,
-         subjective.expires_at if subjective is not None else None),
+         subjective.expires_at if subjective is not None else None,
+         approach.revision_id if approach is not None else None,
+         approach.current_turn_id if approach is not None else None),
     )
     if cur.fetchone() is None:
         raise StaleHistoricalContext("subjective projection already reserved or response lineage exists")
@@ -92,7 +97,8 @@ def require_response_lineage(cur,user_id,instance_id,response_id):
                   preference_revisions,legacy_unbound,predictive_control_version,
                   predictive_reset_generation,predictive_source_ids,
                   subjective_expectation_id,subjective_outcome_turn_id,subjective_occasion,
-                  subjective_intention_id,subjective_kind,subjective_expires_at
+                  subjective_intention_id,subjective_kind,subjective_expires_at,
+                  approach_revision_id,approach_turn_id
            FROM conversation_response_lineage
            WHERE response_id=%s AND user_id=%s AND instance_id=%s""",
         (response_id,user_id,instance_id),
@@ -110,7 +116,10 @@ def require_response_lineage(cur,user_id,instance_id,response_id):
     if raw is not None and raw["legacy_unbound"]:
         raise InvalidatedResponse("response has no recorded raw source fence")
     try:
-        # Same lock order as response commit: Relationship then historical.
+        # Same lock order as response commit: pinned owner revision before Memory.
+        if row is not None and row["approach_revision_id"] is not None:
+            from .approach_suitability import lock_approach_revision
+            lock_approach_revision(cur,user_id,instance_id,row["approach_revision_id"])
         if row is not None and row["preference_keys"]:
             require_preference_fence(cur,user_id,instance_id,PreferenceReadFence(
                 tuple(row["preference_keys"]),
@@ -136,6 +145,16 @@ def require_response_lineage(cur,user_id,instance_id,response_id):
                     row["subjective_expectation_id"],row["subjective_outcome_turn_id"],row["subjective_occasion"],
                     row["subjective_intention_id"],row["subjective_kind"],
                     row["subjective_expires_at"],fence,""))
+            elif row["approach_revision_id"] is not None:
+                from .approach_contracts import ApproachProjection
+                from .approach_suitability import require_approach_projection
+                require_approach_projection(cur,user_id,instance_id,ApproachProjection(
+                    row["approach_revision_id"],row["approach_turn_id"],fence,""))
+                cur.execute("""SELECT 1 FROM conversation_responses
+                               WHERE response_id=%s AND user_id=%s AND instance_id=%s AND turn_id=%s""",
+                            (response_id,user_id,instance_id,row["approach_turn_id"]))
+                if cur.fetchone() is None:
+                    raise StaleHistoricalContext("approach response turn mismatch")
             else:
                 require_predictive_fence(cur,user_id,instance_id,fence)
         cur.execute("SELECT entity_response_has_evidence(%s,%s,%s) AS tracked",

@@ -7,6 +7,7 @@ from uuid import UUID
 from .learning_control_contracts import PredictiveFence
 from .prediction_contracts import ComparisonRead
 from .subjective_contracts import SubjectiveProjection
+from .approach_contracts import ApproachProjection
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -135,6 +136,7 @@ class ResponseContext:
     # Diagnostic host signal only: not part of model messages or delivery.
     prediction_comparison: ComparisonRead | None = None
     subjective_projection: SubjectiveProjection | None = None
+    approach_projection: ApproachProjection | None = None
 
 
 class TextModelGateway(Protocol):
