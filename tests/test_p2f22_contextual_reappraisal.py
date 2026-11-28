@@ -15,8 +15,12 @@ from persona_agent.conversation_contracts import (
 )
 from test_phase2_affect import actor,call,register,seed,tick,turn
 from workflow_evidence_helpers import invalidate,link_memory
-from test_p2f12_contextual_expectations import available_cognitive_slots,report,reflect
-from test_p2f13_prediction_lifecycle import initialize,incoming
+from test_p2f12_contextual_expectations import available_cognitive_slots,report,reflect,stage,EmptyModel
+from test_p2f13_prediction_lifecycle import initialize
+from test_phase2_cognition import seed as cognitive_seed
+from test_p2f11_predictive_admission import set_enabled
+from persona_agent.cognitive_engine import prepare_cognition,commit_cognition,run_cognition
+from persona_agent.cognitive_contracts import CognitiveDraft
 
 
 @pytest.mark.parametrize("text,label",[
@@ -107,12 +111,14 @@ def test_contextual_reaction_is_bounded(classification,completed,label):
     assert (reaction.label if reaction else None)==label
 
 
-def test_mismatch_appraisal_is_historical_and_deduplicated(dsn):
-    user,instance,_=seed(dsn)
+@pytest.mark.parametrize("completed,label",[(True,"POSITIVE_SURPRISE"),
+                                           (False,"SUPPORTIVE_REAPPRAISAL")])
+def test_mismatch_appraisal_is_historical_and_deduplicated(dsn,completed,label):
+    user,instance,_=cognitive_seed(dsn)
     with available_cognitive_slots(dsn,user,instance,1):
-        expectation=initialize(dsn,user,instance,False)
-        reflect(dsn,user,instance,report(2,True))
-        reflect(dsn,user,instance,report(2,True))
+        expectation=initialize(dsn,user,instance,not completed)
+        reflect(dsn,user,instance,report(2,completed))
+        reflect(dsn,user,instance,report(2,completed))
     with psycopg.connect(dsn,autocommit=True) as conn:
         rows=conn.execute("""SELECT payload FROM events
                              WHERE user_id=%s AND instance_id=%s
@@ -121,8 +127,30 @@ def test_mismatch_appraisal_is_historical_and_deduplicated(dsn):
         assert len(rows)==1
         payload=rows[0][0]
         assert payload["expectation_revision_id"]==str(expectation.revision_id)
-        assert payload["reaction"]=="POSITIVE_SURPRISE"
+        assert payload["reaction"]==label
         assert payload["mood_contributed"] is False
         assert conn.execute("SELECT count(*) FROM emotion_appraisals WHERE user_id=%s AND instance_id=%s",
                             (user,instance)).fetchone()==(0,)
     assert call(dsn,read_emotion_state,actor(user),instance).version==0
+
+
+
+def test_prepared_mismatch_cannot_commit_appraisal_after_opt_out(dsn):
+    user,instance,_=cognitive_seed(dsn)
+    with available_cognitive_slots(dsn,user,instance,1):
+        initialize(dsn,user,instance,False)
+        _,_,lease=stage(dsn,user,instance,report(2,True))
+        work=call(dsn,prepare_cognition,lease)
+        assert any(p.read.classification=="UNEXPECTED" for p in work.prediction_batch.comparisons)
+        set_enabled(dsn,user,instance,1,False)
+        call(dsn,commit_cognition,lease,work,CognitiveDraft(),"fixture")
+        call(dsn,run_cognition,lease,EmptyModel())
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            assert conn.execute("""SELECT count(*) FROM cognitive_expectation_comparisons
+                                   WHERE user_id=%s AND instance_id=%s""",
+                                (user,instance)).fetchone()==(0,)
+            assert conn.execute("""SELECT count(*) FROM events
+                                   WHERE user_id=%s AND instance_id=%s
+                                     AND event_type='emotion.contextual_reappraisal.recorded.v1'""",
+                                (user,instance)).fetchone()==(0,)
+        assert call(dsn,read_emotion_state,actor(user),instance).version==0
