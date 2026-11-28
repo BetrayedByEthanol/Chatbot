@@ -182,17 +182,16 @@ P2-F1.1 implements the minimal control/commands and synthetic race tests; each l
 
 Implementation details still open: physical table/schema, exact cutoff encoding and lock ordering, inspection UI, actual retention/erasure policy and measured drift thresholds. The initial default-off and no automatic disabled-period catch-up are conservative implementation decisions for this control; review against deployment policy during P2-F1.1. This is not a global memory opt-out or authorization to change other learning features.
 
-Implementation candidate: [P2-F1.1 Governance control and admission](p2-f11-predictive-learning-admission.md). The initial raw-text generation stamp and response fence are implemented for synthetic verification; actual learned-content paths and policy/consent activation remain gated. See the candidate's source exclusions, lock ordering and NOT RUN results.
+Current implementation reconciliation (28 November 2026): P2-F1.1–6 all merged, final bounded technical PostgreSQL/live CI PASS; formal behavioral and deployment acceptance OPEN. See [current evidence and acceptance ledger](mvp-acceptance-checklist.md#2l-current-technical-evidence-and-acceptance-reconciliation-28-november-2026) for exact heads, A-PRED-1–5 executed scope and residual gates. Individual milestone documents remain original candidate contracts; their authoring-time NOT RUN is superseded by this ledger.
 
-P2-F1.2 [contextual expectation candidate](p2-f12-contextual-expectations.md) adds the narrow raw-report Cognitive owner path; provisional pilot policies and remaining Memory-pattern/activation requirements are explicitly distinguished from approved PRED criteria. Tests NOT RUN.
+- [P2-F1.1](p2-f11-predictive-learning-admission.md), merged #145: Authenticated learning control and exact raw-input generation fencing; actual owner paths subsequently verified by F1.2–6. Policy/broader sources remain open.
+- [P2-F1.2](p2-f12-contextual-expectations.md), merged #146: Bounded dated-report expectation revisions, exact evidence pins, current-generation inspection/withdrawal. General comparability and maturity policy remain open.
+- [P2-F1.3](p2-f13-prediction-lifecycle.md), merged #147: Prospective dated-activity forecasts, ingress-bound later reports, terminal resolution/clock-only expiry and selective diagnostic comparison. General semantics, late recovery and measured routing open.
+- [P2-F1.4](p2-f14-subjective-projection.md), merged #148: Bounded tentative Context Builder expression, typed conditional intentions, exact output fences and authenticated cancellation. No strong surprise, persistent mood, callback or learned approach; real-model behavior open.
+- [P2-F1.5](p2-f15-metamemory-significance.md), merged #149: Current gap/clarification eligibility, bounded attention read and explicit source-linked significance independent of summary omission. General discovery, implicit salience and retention open.
+- [P2-F1.6](p2-f16-integrated-cognitive-acceptance.md), merged #150: Cross-session owner lifecycle and P0 recovery, stale reflection association masking, bounded read-only review. GAP-06/13/20 partial, broader hypothesis/question lifecycle and adaptation open.
 
-P2-F1.3 [prediction lifecycle candidate](p2-f13-prediction-lifecycle.md) implements the bounded dated-activity forecast, ingress-time causal bindings, owner resolution/withdrawal and selective diagnostic comparison. Pilot horizon, logical expiry and strict pause policy are provisional; tests NOT RUN and no actual personalized projection.
-
-P2-F1.4 [subjective projection candidate](p2-f14-subjective-projection.md) composes a narrow tentative expression hint and conditional Cognitive intention through existing context/response ownership. Exact current revision, source/control, expiry and cancellation fences are implemented; candidate tests NOT RUN. No P2-F2 mood or approach learning, DEC-04 callback or general maturity policy adopted.
-
-P2-F1.5 [MetaMemory and experience significance candidate](p2-f15-metamemory-significance.md) reuses the 05D.5 observation and feedback store, adds current gap/attention states and a narrow explicit user-marked experience signal independent of summary selection. No implicit learning or retention policy; new tests NOT RUN.
-
-P2-F1.6 [integrated cognitive acceptance candidate](p2-f16-integrated-cognitive-acceptance.md) covers cross-session predictive lifecycle, recovery, correction and bounded read-only session review. NOT RUN / NOT ACCEPTED; GAP-06/13/20 remain partial, no automatic session-end inference or adaptation.
+No new authority adopted: strict pilot validity/expiry/pause choices remain reviewable; generalized semantics, ongoing hypothesis/question continuity, consent/retention, actual reappraisal and delivered-approach attribution remain open. P2-F2 requires new owner admission checks; P2-F3 measured relevance and calibrated effectiveness are not accepted.
 
 ### 6.2 Relevance gate and measured acceptance (P2-F3)
 
