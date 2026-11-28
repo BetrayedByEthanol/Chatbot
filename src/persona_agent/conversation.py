@@ -1621,17 +1621,40 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                 model_generated=model_generated and not knowledge_answered and not writes_goal and not writes_guidance and enforcement.reason is None,
             )
             text=pragmatic.text
+            # P2-F2.3: pin only a capture opportunity, never delivered evidence.
+            # The final persisted text is measured at authenticated text ACK.
+            approach_origin=None
+            if (model_generated and historical is None
+                    and context.preference_fence is None and context.predictive_fence is None
+                    and context.procedure_fence is None
+                    and not (writes_entity or writes_goal or writes_guidance or knowledge_answered
+                             or meaning_answered or meaning_change_acknowledged or routine_change_blocked
+                             or fact_answer is not None or entity_answer is not None
+                             or pattern_topic is not None or history_reference is not None)
+                    and context.raw_context_fence is not None
+                    and context.raw_context_fence.reusable
+                    and context.raw_context_fence.source_turn_ids==(context.turn_id,)
+                    and len(context.messages)==2
+                    and context.messages[-1].role=="user"
+                    and context.messages[-1].content==scoped["input_text"]):
+                from .approach_evidence import capture_approach_origin
+                approach_origin=capture_approach_origin(
+                    cursor,actor.user_id,context.instance_id,context.turn_id,
+                    adjusted=(text!=generated.text.strip()
+                              or enforcement.reason is not None or pragmatic.reason is not None),
+                )
             cursor.execute(
                 """
                 INSERT INTO conversation_responses(
                     response_id,conversation_id,turn_id,user_id,instance_id,
-                    selection_generation,context_revision,model_id,response_text,knowledge_excerpt
-                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    selection_generation,context_revision,model_id,response_text,knowledge_excerpt,
+                    approach_capture_origin
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 """,
                 (response_id,context.conversation_id,context.turn_id,
                  actor.user_id,context.instance_id,
                  context.selection_generation,context.conversation_revision,
-                 generated.model_id,text,knowledge_answered),
+                 generated.model_id,text,knowledge_answered,approach_origin),
             )
             if context.subjective_projection is not None and (
                 context.predictive_fence!=context.subjective_projection.fence
@@ -1925,7 +1948,7 @@ def acknowledge_text_delivery(connection: Connection, actor: TrustedActor,
                 """
                 SELECT response_id,turn_id,conversation_id,instance_id,
                        selection_generation,context_revision,
-                       response_text,model_id,delivery_status,knowledge_excerpt,
+                       response_text,model_id,delivery_status,knowledge_excerpt,approach_capture_origin,
                        response_lineage_foreground_text(response_id,user_id,instance_id,
                            knowledge_excerpt,response_text) AS derived_response_text
                 FROM conversation_responses WHERE response_id=%s AND user_id=%s
@@ -2006,13 +2029,20 @@ def acknowledge_text_delivery(connection: Connection, actor: TrustedActor,
                 "updated_at=clock_timestamp() WHERE conversation_id=%s",
                 (row["conversation_id"],),
             )
-            _event(
+            delivery_event_id=_event(
                 cursor,user_id=actor.user_id,instance_id=row["instance_id"],
                 conversation_id=row["conversation_id"],
                 event_type="conversation.response.delivered.v1",
                 source_id=actor.source_id,trust_level="AUTHENTICATED_USER",
                 detail={"response_id":str(response_id),"turn_id":str(row["turn_id"])},
             )
+            if (row["approach_capture_origin"] is not None and conversation is not None
+                    and conversation["last_input_turn_id"]==row["turn_id"]):
+                from .approach_evidence import record_delivered_approach
+                record_delivered_approach(
+                    cursor,user_id=actor.user_id,instance_id=row["instance_id"],
+                    response_id=response_id,delivery_event_id=delivery_event_id,
+                )
             from .procedure_guidance import bind_delivered_guidance
             bind_delivered_guidance(cursor,actor,row)
             # MVP-01C: adapt discussion state only after actual delivery.
