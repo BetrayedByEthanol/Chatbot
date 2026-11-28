@@ -1,0 +1,13 @@
+# P2-F2.2 — Emotional correction and contextual reappraisal
+
+Candidate on merged PR #152 (52bb839). US-038/039/106, PRED-05. No new authority or phase acceptance.
+
+- Emotion owns a narrow deterministic correction grammar for supported present-tense self-negations (including “Actually, I'm not sad”). Negation does not establish an opposite feeling or change the persona's mood. Ingress writes one scoped correction notice linked to authenticated input/event; existing deferred historical revision trigger invalidates prepared and generated historical affect context. No observer or model call is required for the barrier.
+- The latest eligible previously applied affect cue is masked when a matching correction is newer; do not fall back to older cues. A later positive self-report can replace it. Withdrawal of the correction does not resurrect an unsafe older estimate. A correction does not rewrite a past reported emotion or remove its legacy mood contribution. No generic semantic/third-party diagnosis or retrospective rewrite.
+- Existing tentative predictive comparison and projection gates remain authoritative. Emotion's pure contextual appraisal selects optional positive surprise for unexpected reported completion, supportive reappraisal for unexpected non-completion, and no reaction for expected, contradictory or unknown outcomes. No character judgment, strong expectation certainty or automatic lasting mood change.
+- The existing Cognitive batch invokes the Emotion-owned historical appraisal event only after a new unexpected comparison insert. Existing comparison uniqueness, optional savepoint, late source/authority/lease and control-version checks govern atomic admission and deduplication. No new subscriber or reappraisal scheduler. A recorded appraisal is not delivered speech or current emotion; event metadata must not become independent evidence or a prompt input. Future uses would need current source eligibility and policy.
+- Tests exercise exact corrections, delayed observer, later self-report, matching label, withdrawal/non-resurrection, commit/ACK fences and contextual appraisal/deduplication. Existing F1.4 source/control/output regressions remain intact.
+
+## Limits
+
+Candidate only, CI and real-model behavioral verification pending. Correction barrier is deliberately conservative and broad per persona; historical correction records still require applicable 07B3 lifecycle handling. Current support is narrow exact text, including authenticated transcripts with the same grammar, not general semantic reappraisal. No persistent affect representation change, automatic mood update, stronger predictive maturity, approach learning or policy adoption. No canonical story status promotion.
