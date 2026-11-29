@@ -41,6 +41,22 @@ jobs:
           name: postgres-contracts-report
           path: artifacts/postgres-contracts.xml
           if-no-files-found: warn
+      - name: P2-F3.1 isolated foreground processing calibration
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as conn:
+              conn.execute("CREATE DATABASE phase2baseline")
+          PY
+          TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/phase2baseline P2F31_REPORT=artifacts/p2-f31-baseline.json python -m pytest -q tests/test_p2f31_processing_baseline.py
+      - name: Archive P2-F3.1 calibration evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p2-f31-processing-baseline
+          path: artifacts/p2-f31-baseline.json
+          if-no-files-found: warn
       - name: Verify contract tests without Psycopg
         run: |
           python -m pip uninstall -y psycopg psycopg-binary
