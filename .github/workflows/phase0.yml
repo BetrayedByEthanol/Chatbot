@@ -92,6 +92,23 @@ jobs:
           name: p2-f33-deferred-recovery
           path: artifacts/p2-f33-recovery.json
           if-no-files-found: warn
+      - name: P2-F3.4 isolated fixed-gateway paired performance benchmark
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as conn:
+              conn.execute("CREATE DATABASE phase2performance")
+          PY
+          TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/phase2performance P2F34_REPORT=artifacts/p2-f34-fixed.json P2F34_PAIRS=6 python -m pytest -q tests/test_p2f34_performance_contention.py::test_paired_performance_and_contention
+      - name: Archive P2-F3.4 fixed-gateway performance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p2-f34-fixed-performance
+          path: artifacts/p2-f34-fixed.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Verify contract tests without Psycopg
         run: |
           python -m pip uninstall -y psycopg psycopg-binary

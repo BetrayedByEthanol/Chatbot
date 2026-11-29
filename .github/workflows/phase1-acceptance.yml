@@ -9,6 +9,7 @@ on:
       - "tests/test_p2f31_processing_baseline.py"
       - "tests/test_p2f32_held_out_relevance.py"
       - "tests/test_p2f33_adaptive_recovery.py"
+      - "tests/test_p2f34_performance_contention.py"
       - "scripts/evaluate_p2f32_relevance.py"
       - "scenarios/p2f32_relevance_*.json"
       - "tests/test_phase3_integrated_acceptance.py"
@@ -25,7 +26,7 @@ on:
 jobs:
   live-ollama-postgres:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:16
@@ -137,6 +138,27 @@ jobs:
           name: p2-f26-observational
           path: p2-f26-observational.json
           if-no-files-found: warn
+      - name: P2-F3.4 paired live-model performance and contention
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/phase2performance_live
+          P2F34_REPORT: p2-f34-live.json
+          P2F34_PAIRS: 4
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["ACCEPTANCE_DATABASE_URL"], autocommit=True) as conn:
+              conn.execute("CREATE DATABASE phase2performance_live")
+          PY
+          P2F34_MODEL="$ACCEPTANCE_MODEL" python -m pytest -q tests/test_p2f34_performance_contention.py::test_paired_performance_and_contention
+      - name: Archive P2-F3.4 live-model performance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p2-f34-live-performance
+          path: p2-f34-live.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Report Ollama diagnostics on failure
         if: failure()
         run: docker logs --tail 100 phase1-ollama || true
