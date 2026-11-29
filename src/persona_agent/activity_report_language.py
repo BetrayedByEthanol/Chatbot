@@ -46,7 +46,10 @@ def receipt_local_date(value):
     """Extract the original host-captured date without consulting today's zone."""
     if value is None:
         return None
-    local=datetime.fromisoformat(value)
+    try:
+        local=datetime.fromisoformat(value)
+    except (TypeError,ValueError):
+        return None
     return local.date() if local.tzinfo is not None and local.utcoffset() is not None else None
 
 

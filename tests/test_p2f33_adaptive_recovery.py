@@ -179,12 +179,18 @@ def _observe_recovery(dsn,case,monkeypatch):
     from test_p2f12_contextual_expectations import available_cognitive_slots,EmptyModel
     from workflow_evidence_helpers import link_memory,invalidate
 
-    user,instance,prior=_setup(dsn)
+    eligible=case in ("RECOVERED","RECOVERED_SETBACK","RECOVERED_ABSOLUTE","PENDING")
+    user,instance,prior=_setup(dsn,completed=case=="RECOVERED_SETBACK")
     conv=uuid4()
     text="For later review: I finished my violin rehearsal yesterday."
+    if case=="RECOVERED_SETBACK":
+        text="For later review: I didn't complete my violin rehearsal today."
+    if case=="RECOVERED_ABSOLUTE":
+        from test_p2f12_contextual_expectations import report
+        text="For later review: "+report(2,True,ACTIVITY)
     if case=="AMBIGUOUS":
         text="I couldn't finish it."
-    zone=None if case=="UNKNOWN_ZONE" else "UTC"
+    zone=None if case in ("UNKNOWN_ZONE","RECOVERED_ABSOLUTE") else "UTC"
     if case=="DISABLED":
         set_enabled(dsn,user,instance,1,False)
     started=perf_counter_ns()
@@ -253,7 +259,7 @@ def _observe_recovery(dsn,case,monkeypatch):
         assert after.version==before.version
         current=call(dsn,read_expectation,actor(user),instance,ACTIVITY)
         counts=_counts(dsn,user,instance,source.turn_id)
-        if case=="RECOVERED":
+        if eligible:
             recovered=(counts==(1,1,0) and current is not None
                        and current.version==prior.version+1 and source.turn_id in current.source_turn_ids)
             assert counts in ((0,0,0),(1,1,0))
@@ -271,19 +277,19 @@ def _observe_recovery(dsn,case,monkeypatch):
             assert counts==(0,0,0)
             assert current is None or source.turn_id not in current.source_turn_ids
             status="INCONCLUSIVE" if case in ("AMBIGUOUS","UNKNOWN_ZONE") else "INELIGIBLE"
-        return dict(case=case,status=status,eligible=case=="RECOVERED",
+        return dict(case=case,status=status,eligible=eligible,
                     horizon_elapsed=True,elapsed_ms=elapsed,
                     foreground_calls=gateway.calls,cognitive_calls=model.calls,
                     comparison_count=counts[0],diagnostic_count=counts[1],
                     subjective_output_count=counts[2])
 
 
-@pytest.mark.parametrize("case",["RECOVERED","LEGACY_GENERIC","DISABLED","RESET","WITHDRAWN_SOURCE","AMBIGUOUS","UNKNOWN_ZONE"])
+@pytest.mark.parametrize("case",["RECOVERED","RECOVERED_SETBACK","RECOVERED_ABSOLUTE","LEGACY_GENERIC","DISABLED","RESET","WITHDRAWN_SOURCE","AMBIGUOUS","UNKNOWN_ZONE"])
 def test_deferred_recovery_and_nonadmission(dsn,case,monkeypatch):
     result=_observe_recovery(dsn,case,monkeypatch)
     assert result["horizon_elapsed"]
     assert result["cognitive_calls"]==1
-    if case=="RECOVERED":
+    if result["eligible"]:
         assert result["status"]=="RECOVERED"
 
 
@@ -300,7 +306,7 @@ def test_deferred_recovery_report(dsn,monkeypatch):
         "contract_passed":False,"observations":[],
     }
     try:
-        for case in ("RECOVERED","PENDING","AMBIGUOUS","UNKNOWN_ZONE","LEGACY_GENERIC","DISABLED","RESET","WITHDRAWN_SOURCE"):
+        for case in ("RECOVERED","RECOVERED_SETBACK","RECOVERED_ABSOLUTE","PENDING","AMBIGUOUS","UNKNOWN_ZONE","LEGACY_GENERIC","DISABLED","RESET","WITHDRAWN_SOURCE"):
             report["observations"].append(_observe_recovery(dsn,case,monkeypatch))
         assert all(r["status"]=="RECOVERED" for r in report["observations"]
                    if r["eligible"] and r["horizon_elapsed"])
