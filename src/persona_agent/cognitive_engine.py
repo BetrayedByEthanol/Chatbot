@@ -286,7 +286,7 @@ def prepare_cognition(connection:Connection,lease:OperationLease) -> CognitiveWo
             )
 
 
-def _messages(work:CognitiveWork) -> tuple[ModelMessage,...]:
+def _messages(work:CognitiveWork, *, span_wire:bool=False) -> tuple[ModelMessage,...]:
     evidence=[{
         "turn_id":str(r["turn_id"]),"sequence":r["sequence"],
         "user":r["input_text"],
@@ -319,6 +319,20 @@ def _messages(work:CognitiveWork) -> tuple[ModelMessage,...]:
         'Do not manufacture proposals just to fill the array. Maximum five items. '
         "All content remains lower-trust model interpretation, never a memory fact."
     )
+    if span_wire:
+        # Keep the measured G prompt, without altering text-only UUID gateways.
+        instructions=instructions.replace(
+            "source_turn_id, evidence_quote, confidence, trigger_text, expiry_days.",
+            "evidence_ref, confidence, trigger_text, expiry_days.")
+        instructions=instructions.replace(
+            "source_turn_id is copied from the referenced turn. evidence_quote is copied from that turn's user text, not the assistant reply.",
+            "evidence_ref selects an eligible user evidence span, never assistant text.")
+        instructions=instructions.replace(
+            "For every other kind, both trigger_text and expiry_days must be JSON null.",
+            "For every other kind, omit trigger_text and expiry_days entirely.")
+        instructions=instructions.replace(
+            "Quote must be an exact substring of the referenced USER text.",
+            "The host restores the exact substring from the selected USER evidence span.")
     pattern_instructions,pattern_data=pattern_prompt(work.pattern_candidates)
     messages=[ModelMessage("system",instructions+pattern_instructions)]
     if pattern_data is not None:
@@ -576,17 +590,16 @@ def run_cognition(
         )
     else:
         try:
-            messages=_messages(work)
             structured=getattr(gateway,"generate_structured",None)
             if callable(structured):
-                request=structured_request(work,messages)
+                request=structured_request(work,_messages(work,span_wire=True))
                 generated=structured(request.messages,schema=request.schema,
                                      max_tokens=COGNITIVE_MAX_TOKENS)
-                draft=_parse(resolve_draft(generated.text,request))
+                draft=_parse(resolve_draft(generated.text,request,work))
             else:
                 # Legacy deterministic/custom gateways keep their UUID
                 # contract. Never fall back after a structured call fails.
-                generated=gateway.generate(messages)
+                generated=gateway.generate(_messages(work))
                 draft=_parse(generated.text)
             result=commit_cognition(
                 connection,lease,work,draft,generated.model_id,
