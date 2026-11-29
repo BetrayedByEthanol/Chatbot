@@ -19,7 +19,8 @@ from test_phase1_model_gateway import FakeHTTPResponse
 
 def fixture(*,eligible=True,historical=True):
     ids=[uuid4(),uuid4(),uuid4()]
-    turns=tuple({"turn_id":ident,"source_eligible":eligible and i!=1}
+    turns=tuple({"turn_id":ident,"source_eligible":eligible and i!=1,
+                 "input_text":f"Garden progress {ident}" if eligible and i!=1 else ""}
                 for i,ident in enumerate(ids))
     episodes=tuple(PatternEpisode(
         uuid4(),uuid4(),uuid4(),datetime.now(timezone.utc),"garden",
@@ -44,9 +45,9 @@ def fixture(*,eligible=True,historical=True):
     return work,tuple(messages)
 
 
-def proposal(ref="T1",quote="Garden progress"):
+def proposal(ref="T1-S1"):
     return {"kind":"OBSERVATION","subject":"USER","content":"Progress was reported.",
-            "source_turn_id":ref,"evidence_quote":quote,"confidence":0.8}
+            "evidence_ref":ref,"confidence":0.8}
 
 
 def test_request_aliases_are_local_typed_eligible_and_preserve_prose():
@@ -61,8 +62,16 @@ def test_request_aliases_are_local_typed_eligible_and_preserve_prose():
     schema=request.schema
     assert "proposals" in schema["required"]
     defs=schema["$defs"]
-    ref=defs["CognitiveProposal"]["properties"]["source_turn_id"]
-    assert ref["enum"]==["T1","T3"] and "format" not in ref
+    branches=defs["CognitiveProposal"]["anyOf"]
+    assert len(branches)==3
+    for branch in branches:
+        props=branch["properties"]
+        assert props["evidence_ref"]["enum"]==["T1-S1","T3-S1"]
+        assert not {"source_turn_id","evidence_quote"}.intersection(props)
+    assert "evidence_spans" not in evidence[1]
+    assert request.spans["T1-S1"].quote==work.turns[0]["input_text"]
+    with pytest.raises(TypeError):
+        request.spans["T1-S1"]=None
     for field in ("supporting_episode_ids","counter_episode_ids"):
         assert defs["PatternProposal"]["properties"][field]["items"]["enum"]==[
             "E1","E2","E3"]
@@ -86,31 +95,39 @@ def test_resolution_preserves_content_and_canonical_validation():
     p["content"]="T1 E1 are literal text"
     raw={"proposals":[p],"patterns":[{"topic":"garden","hypothesis":"Tentative tendency",
          "supporting_episode_ids":["E1","E2"],"counter_episode_ids":["E3"]}]}
-    draft=CognitiveDraft.model_validate_json(resolve_draft(json.dumps(raw),request))
+    draft=CognitiveDraft.model_validate_json(resolve_draft(json.dumps(raw),request,work))
+    assert draft.proposals[0].evidence_quote==work.turns[0]["input_text"]
     assert draft.proposals[0].source_turn_id==work.turns[0]["turn_id"]
     assert draft.proposals[0].content==p["content"]
     assert draft.patterns[0].supporting_episode_ids==tuple(
         ep.episode_id for ep in work.pattern_candidates[:2])
     assert draft.patterns[0].counter_episode_ids==(work.pattern_candidates[2].episode_id,)
-    # Canonical validators still apply after strict mapping.
+    # Wire branch validation rejects metadata; canonical validation still
+    # applies independently to the resolved claim.
     raw["proposals"][0]["expiry_days"]=7
+    with pytest.raises(InvalidCognitiveProposal) as err:
+        resolve_draft(json.dumps(raw),request,work)
+    assert err.value.code==CognitiveFailureCode.TYPED_INTENTION_METADATA
+    del raw["proposals"][0]["expiry_days"]
+    raw["proposals"][0]["confidence"]=2
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
-        CognitiveDraft.model_validate_json(resolve_draft(json.dumps(raw),request))
+        CognitiveDraft.model_validate_json(resolve_draft(json.dumps(raw),request,work))
 
 
 @pytest.mark.parametrize("ref,code",[
-    ("T4",CognitiveFailureCode.UNKNOWN_ALIAS),
-    ("E1",CognitiveFailureCode.UNKNOWN_ALIAS),
-    ("H1",CognitiveFailureCode.UNKNOWN_ALIAS),
-    ("T2",CognitiveFailureCode.INELIGIBLE_SOURCE),
-    ([],CognitiveFailureCode.UNKNOWN_ALIAS),
+    ("T4-S1",CognitiveFailureCode.UNKNOWN_SPAN),
+    ("E1",CognitiveFailureCode.UNKNOWN_SPAN),
+    ("H1",CognitiveFailureCode.UNKNOWN_SPAN),
+    ("T2-S1",CognitiveFailureCode.UNKNOWN_SPAN),
+    ("T1",CognitiveFailureCode.UNKNOWN_SPAN),
+    ([],CognitiveFailureCode.UNKNOWN_SPAN),
 ])
 def test_bad_alias_never_guessed(ref,code):
     work,messages=fixture()
     with pytest.raises(InvalidCognitiveProposal) as err:
         resolve_draft(json.dumps({"proposals":[proposal(ref)]}),
-                      structured_request(work,messages))
+                      structured_request(work,messages),work)
     assert err.value.code==code
 
 
@@ -124,10 +141,10 @@ def test_explicit_abstention_not_malformed_output(text,code):
     work,messages=fixture()
     request=structured_request(work,messages)
     with pytest.raises(InvalidCognitiveProposal) as err:
-        resolve_draft(text,request)
+        resolve_draft(text,request,work)
     assert err.value.code==code
     assert CognitiveDraft.model_validate_json(
-        resolve_draft('{"proposals":[]}',request)).proposals==()
+        resolve_draft('{"proposals":[]}',request,work)).proposals==()
 
 
 def test_no_eligible_sources_constrain_arrays_not_empty_enum():
@@ -196,13 +213,15 @@ def test_transport_diagnostic_no_retry(monkeypatch):
     assert "private" not in str(err.value) and len(seen)==1
 
 
-@pytest.mark.parametrize("case",["valid","empty","alias","quote","schema","limit"])
+@pytest.mark.parametrize("case",["valid","empty","intention","alias","quote","schema","subject","limit","stale_lease"])
 def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
     dsn,monkeypatch,case,
 ):
     import psycopg
     from test_phase2_cognition import seed,turns,call,platform,claim,cancel_pending
     from persona_agent.cognitive_engine import schedule_cognition,run_cognition
+    from persona_agent.operation_contracts import StaleOperation
+    from persona_agent.operation_control import reap_stale_operations
     user,instance,_=seed(dsn)
     conv=uuid4()
     history=turns(dsn,user,instance,conv,4)
@@ -215,30 +234,46 @@ def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
             body=json.loads(req.data)
             seen.append(body)
             assert body["options"]["num_predict"]==2048
-            assert body["format"]["$defs"]["CognitiveProposal"]["properties"][
-                "source_turn_id"]["enum"]==["T1","T2","T3"]
+            assert body["format"]["$defs"]["CognitiveProposal"]["anyOf"][0]["properties"][
+                "evidence_ref"]["enum"]==["T1-S1","T2-S1","T3-S1"]
+            evidence=json.loads(body["messages"][-1]["content"])
+            assert evidence[0]["evidence_spans"][0]["text"]==evidence[0]["user"]
             value={"proposals":[proposal()]}
             if case=="empty":
                 value={"proposals":[]}
             elif case=="alias":
                 value={"proposals":[proposal("E1")]}
             elif case=="quote":
-                value={"proposals":[proposal(quote="invented evidence")]}
+                value={"proposals":[dict(proposal(),evidence_quote="invented evidence")]}
             elif case=="schema":
                 value={"proposals":[dict(proposal(),expiry_days=7)]}
+            elif case=="subject":
+                value={"proposals":[dict(proposal(),kind="SELF_EVALUATION")]}
+            elif case=="intention":
+                value={"proposals":[dict(proposal(),kind="INTENTION",subject="PERSONA",
+                                         trigger_text="garden discussion",expiry_days=7)]}
+            elif case=="stale_lease":
+                conn.execute("UPDATE operations SET lease_until=clock_timestamp()-interval '1 second' WHERE operation_id=%s",
+                             (lease.operation_id,))
             return FakeHTTPResponse(json.dumps({
                 "done_reason":"length" if case=="limit" else "stop",
                 "message":{"content":json.dumps(value)}}).encode())
         monkeypatch.setattr("persona_agent.model_gateway.urlopen",stub)
         gateway=OllamaChatGateway("fixture")
-        if case in ("valid","empty"):
+        success=case in ("valid","empty","intention")
+        if success:
             result=run_cognition(conn,lease,gateway)
             assert result.end_sequence==3
-            assert result.reflection_count==int(case=="valid")
+            assert result.reflection_count==int(case!="empty")
+            assert result.intention_count==int(case=="intention")
+        elif case=="stale_lease":
+            with pytest.raises(StaleOperation):
+                run_cognition(conn,lease,gateway)
         else:
-            codes={"alias":CognitiveFailureCode.UNKNOWN_ALIAS,
-                   "quote":CognitiveFailureCode.QUOTE_MISMATCH,
-                   "schema":CognitiveFailureCode.SCHEMA_VIOLATION,
+            codes={"alias":CognitiveFailureCode.UNKNOWN_SPAN,
+                   "quote":CognitiveFailureCode.SCHEMA_VIOLATION,
+                   "schema":CognitiveFailureCode.TYPED_INTENTION_METADATA,
+                   "subject":CognitiveFailureCode.TYPED_SUBJECT_OR_KIND,
                    "limit":ModelGatewayFailureCode.GENERATION_LIMIT}
             with pytest.raises((InvalidCognitiveProposal,StructuredModelFailure)) as err:
                 run_cognition(conn,lease,gateway)
@@ -246,13 +281,112 @@ def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
         assert len(seen)==1
         assert conn.execute(
             "SELECT cognitive_watermark FROM conversations WHERE conversation_id=%s",
-            (conv,)).fetchone()[0]==(3 if case in ("valid","empty") else 0)
+            (conv,)).fetchone()[0]==(3 if success else 0)
         rows=conn.execute(
-            "SELECT evidence_turn_id FROM cognitive_reflections WHERE operation_id=%s",
+            "SELECT evidence_turn_id,evidence_quote FROM cognitive_reflections WHERE operation_id=%s",
             (lease.operation_id,)).fetchall()
-        assert rows==([(history[0].turn_id,)] if case=="valid" else [])
+        assert rows==([(history[0].turn_id,json.loads(seen[0]["messages"][-1]["content"])[0]["user"])]
+                      if case in ("valid","intention") else [])
         status=conn.execute("SELECT status FROM operations WHERE operation_id=%s",
                             (lease.operation_id,)).fetchone()[0]
-        assert status==("COMPLETED" if case in ("valid","empty") else "RETRY_WAIT")
-    if case not in ("valid","empty"):
+        if case!="stale_lease":
+            assert status==("COMPLETED" if success else "RETRY_WAIT")
+    if case=="stale_lease":
+        assert call(dsn,reap_stale_operations,limit=100)>=1
+    if not success:
         cancel_pending(dsn,user,lease.operation_id)
+
+
+
+@pytest.mark.parametrize("text",[
+    "", " \n\t ", "  Café. Übermorgen! ¿Qué tal?  ",
+    "日本語。 次の文！\n👩🏽‍💻 e\u0301",
+    "x"*12000, ("a. "*4000), ("Z"*399+" ")*30,
+])
+def test_span_offsets_bounds_and_complete_nonwhitespace_coverage(text):
+    from persona_agent.cognitive_wire import evidence_spans,MAX_SPANS_PER_TURN
+    spans=evidence_spans(text)
+    covered=set()
+    for a,b,quote in spans:
+        assert 0<=a<b<=len(text)
+        assert quote==text[a:b] and quote.strip()==quote and 1<=len(quote)<=400
+        covered.update(range(a,b))
+    assert all(ch.isspace() or i in covered for i,ch in enumerate(text))
+    assert len(spans)<=MAX_SPANS_PER_TURN
+    assert len(spans)==len(set(spans))
+
+
+def test_short_span_catalog_matches_measured_segmentation():
+    from persona_agent.cognitive_wire import evidence_spans
+    assert evidence_spans("  Café. Next! ")==(
+        (2,13,"Café. Next!"),(2,7,"Café."),(8,13,"Next!"))
+    assert evidence_spans("Hi there.")==((0,9,"Hi there."),)
+
+
+@pytest.mark.parametrize("fields,code",[
+    ({"kind":"INTENTION","subject":"USER","trigger_text":"x","expiry_days":1},
+     CognitiveFailureCode.TYPED_SUBJECT_OR_KIND),
+    ({"kind":"SELF_EVALUATION","subject":"CONVERSATION"},
+     CognitiveFailureCode.TYPED_SUBJECT_OR_KIND),
+    ({"kind":"INTENTION","subject":"PERSONA"},
+     CognitiveFailureCode.TYPED_INTENTION_METADATA),
+    ({"kind":"INTENTION","subject":"PERSONA","trigger_text":" ","expiry_days":1},
+     CognitiveFailureCode.TYPED_INTENTION_METADATA),
+    ({"kind":"INTENTION","subject":"PERSONA","trigger_text":"x","expiry_days":True},
+     CognitiveFailureCode.TYPED_INTENTION_METADATA),
+    ({"kind":"INTENTION","subject":"PERSONA","trigger_text":"x","expiry_days":31},
+     CognitiveFailureCode.TYPED_INTENTION_METADATA),
+    ({"trigger_text":None},CognitiveFailureCode.TYPED_INTENTION_METADATA),
+    ({"source_turn_id":"T1"},CognitiveFailureCode.SCHEMA_VIOLATION),
+    ({"additional_evidence":[]},CognitiveFailureCode.SCHEMA_VIOLATION),
+])
+def test_wire_rejects_bad_branches_even_if_provider_ignores_schema(fields,code):
+    work,messages=fixture()
+    with pytest.raises(InvalidCognitiveProposal) as err:
+        resolve_draft(json.dumps({"proposals":[dict(proposal(),**fields)]}),
+                      structured_request(work,messages),work)
+    assert err.value.code==code
+
+
+def test_span_resolver_rechecks_snapshot_and_never_uses_another_turn():
+    from dataclasses import replace
+    work,messages=fixture()
+    request=structured_request(work,messages)
+    raw=json.dumps({"proposals":[proposal()]})
+    for change,code in [
+        ({"source_eligible":False},CognitiveFailureCode.INELIGIBLE_SOURCE),
+        ({"input_text":"different source"},CognitiveFailureCode.INVALID_SPAN_MAPPING),
+    ]:
+        changed=replace(work,turns=(dict(work.turns[0],**change),*work.turns[1:]))
+        with pytest.raises(InvalidCognitiveProposal) as err:
+            resolve_draft(raw,request,changed)
+        assert err.value.code==code
+
+
+def test_empty_eligible_text_has_no_spans():
+    from dataclasses import replace
+    work,messages=fixture(historical=False)
+    work=replace(work,turns=tuple(dict(row,input_text=" \n ") for row in work.turns))
+    evidence=json.loads(messages[-1].content)
+    for row in evidence:
+        row["user"]=" \n "
+    request=structured_request(work,(*messages[:-1],ModelMessage("user",json.dumps(evidence))))
+    assert not request.spans
+    assert request.schema["properties"]["proposals"]["maxItems"]==0
+
+
+def test_structured_prompt_matches_benchmarked_g_greeting():
+    import hashlib
+    from dataclasses import replace
+    from persona_agent.cognitive_engine import _messages
+    work,_=fixture(historical=False)
+    pairs=(("Hi there.","Hello!"),("Good evening.","Good evening. How can I help?"),
+           ("Thanks, bye.","See you."))
+    work=replace(work,turns=tuple(dict(row,sequence=n,source_eligible=True,
+                    input_text=user,response_text=assistant,delivery_status="DELIVERED")
+                    for n,(row,(user,assistant)) in enumerate(zip(work.turns,pairs),1)))
+    request=structured_request(work,_messages(work,span_wire=True))
+    assert hashlib.sha256(request.messages[0].content.encode()).hexdigest()=="54dfc88f7d44f37662130ad410bf8aec8d4b8bbd87ba46f1f79491be122146a8"
+    legacy=_messages(work)[0].content
+    assert "evidence_quote" in legacy and "must be JSON null" in legacy
+    assert "evidence_ref" not in legacy

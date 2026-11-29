@@ -12,6 +12,9 @@ from .cognitive_contracts import (
     CognitiveDraft, CognitiveFailureCode, CognitiveWork, InvalidCognitiveProposal,
 )
 from .conversation_contracts import ModelMessage
+from .cognitive_wire import (
+    EvidenceSpan, G_GUIDANCE, evidence_spans, typed_span_schema, validate_wire_proposal,
+)
 
 COGNITIVE_MAX_TOKENS = 2048
 
@@ -23,6 +26,7 @@ class StructuredCognitiveRequest:
     turns: Mapping[str,str]
     episodes: Mapping[str,str]
     eligible_turns: frozenset[str]
+    spans: Mapping[str,EvidenceSpan]
 
 
 def _restrict(field: dict, aliases: list[str]) -> None:
@@ -39,16 +43,24 @@ def structured_request(
     evidence=json.loads(messages[-1].content)
     turns={}
     eligible=set()
+    spans={}
     for i,(row,turn) in enumerate(zip(work.turns,evidence,strict=True),1):
         alias=f"T{i}"
         turns[alias]=str(row["turn_id"])
         if row["source_eligible"]:
             eligible.add(alias)
+            entries=[]
+            for n,(start,end,quote) in enumerate(evidence_spans(row["input_text"]),1):
+                ref=f"{alias}-S{n}"
+                spans[ref]=EvidenceSpan(alias,turns[alias],start,end,quote)
+                entries.append({"evidence_ref":ref,"text":quote})
+            if entries:
+                turn["evidence_spans"]=entries
         turn["turn_id"]=alias
 
     episodes={}
-    instruction=messages[0].content+(
-        " In this request, source_turn_id must copy a T-number identifier from the current range. "
+    instruction=messages[0].content+"\n\n"+G_GUIDANCE+(
+        " In this request, evidence_ref must copy an eligible T-number-S-number span identifier from the current range. "
         "For patterns, supporting_episode_ids and counter_episode_ids copy E-number identifiers "
         "from historical_episode_data only. Never invent IDs or cite omitted turns."
     )
@@ -77,12 +89,12 @@ def structured_request(
     if len(episodes)<2:
         schema["properties"]["patterns"]["maxItems"]=0
     return StructuredCognitiveRequest(
-        tuple(result),schema,MappingProxyType(turns),MappingProxyType(episodes),
-        frozenset(eligible))
+        tuple(result),typed_span_schema(schema,list(spans)),MappingProxyType(turns),
+        MappingProxyType(episodes),frozenset(eligible),MappingProxyType(spans))
 
 
-def resolve_draft(text: str, request: StructuredCognitiveRequest) -> str:
-    """Strictly translate IDs only; never guess, drop or repair proposals."""
+def resolve_draft(text: str, request: StructuredCognitiveRequest, work: CognitiveWork) -> str:
+    """Strictly resolve typed spans and episode IDs against the prepared work."""
     try:
         value=json.loads(text)
     except (ValueError,TypeError) as exc:
@@ -101,10 +113,26 @@ def resolve_draft(text: str, request: StructuredCognitiveRequest) -> str:
                 code=CognitiveFailureCode.INELIGIBLE_SOURCE)
         return mapping[ref]
 
+    by_id={str(row["turn_id"]):row for row in work.turns}
     for proposal in value["proposals"]:
-        if isinstance(proposal,dict) and "source_turn_id" in proposal:
-            proposal["source_turn_id"]=translate(
-                proposal["source_turn_id"],request.turns,current=True)
+        validate_wire_proposal(proposal)
+        ref=proposal.pop("evidence_ref")
+        if not isinstance(ref,str) or ref not in request.spans:
+            raise InvalidCognitiveProposal("cognitive evidence references unknown span",
+                                           code=CognitiveFailureCode.UNKNOWN_SPAN)
+        span=request.spans[ref]
+        uid=translate(span.turn_alias,request.turns,current=True)
+        row=by_id.get(uid)
+        if row is None or not row["source_eligible"]:
+            raise InvalidCognitiveProposal("cognitive evidence references ineligible source",
+                                           code=CognitiveFailureCode.INELIGIBLE_SOURCE)
+        if (uid!=span.turn_id or not 0<=span.start<span.end<=len(row["input_text"])
+                or row["input_text"][span.start:span.end]!=span.quote
+                or not 1<=len(span.quote)<=400 or not span.quote.strip()):
+            raise InvalidCognitiveProposal("invalid cognitive evidence span mapping",
+                                           code=CognitiveFailureCode.INVALID_SPAN_MAPPING)
+        proposal["source_turn_id"]=uid
+        proposal["evidence_quote"]=span.quote
     patterns=value.get("patterns")
     if isinstance(patterns,list):
         for proposal in patterns:
