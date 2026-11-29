@@ -8,6 +8,7 @@ on:
       - "tests/test_p2f26_integrated_affect_learning.py"
       - "tests/test_p2f31_processing_baseline.py"
       - "tests/test_p2f32_held_out_relevance.py"
+      - "tests/test_p2f33_adaptive_recovery.py"
       - "scripts/evaluate_p2f32_relevance.py"
       - "scenarios/p2f32_relevance_*.json"
       - "tests/test_phase3_integrated_acceptance.py"

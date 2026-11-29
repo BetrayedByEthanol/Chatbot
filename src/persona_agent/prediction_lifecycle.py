@@ -12,6 +12,7 @@ from uuid import NAMESPACE_URL,uuid4,uuid5
 from psycopg.rows import dict_row
 
 from .contextual_expectations import parse_activity_report,_authorize,_latest
+from .activity_report_language import deferred_body,relative_activity_fields,receipt_local_date
 from .conversation_contracts import StaleHistoricalContext
 from .operation_contracts import require_idle
 from .prediction_contracts import (
@@ -49,10 +50,17 @@ def _horizon(occasion):
     return datetime.combine(occasion+timedelta(days=1),time.min,tzinfo=timezone.utc)
 
 
-def comparison_route(turn_id,text,at):
+def comparison_route(turn_id,text,at,*,local_date=None):
     """No DB lookup for irrelevant or unsupported/ambiguous language."""
-    if len(text)<=120 and parse_activity_report(turn_id,text,at) is not None:
-        return "COMPARE_NOW"
+    if len(text)<=120 and parse_activity_report(turn_id,text,at,local_date=local_date) is not None:
+        return "DEFER" if deferred_body(text) is not None else "COMPARE_NOW"
+    # Shape-only check: without an explicit receipt timezone, do not bind
+    # a relative occasion or query history. The UTC date here is a dummy
+    # anchor for lexical recognition, never admitted as evidence.
+    body=deferred_body(text)
+    if local_date is None and relative_activity_fields(
+            body if body is not None else text,at.astimezone(timezone.utc).date()) is not None:
+        return "DEFER"
     if _AMBIGUOUS.match(text.strip()):
         return "DEFER"
     return "SKIP"
@@ -243,12 +251,20 @@ def _compare(cur,user_id,instance_id,report,at,admission,control,now,*,ignore_op
                           ref,report.turn_id,f,e["expires_at"])
 
 
-def compare_incoming_report(cur,user_id,instance_id,turn_id,text,at):
+def compare_incoming_report(cur,user_id,instance_id,turn_id,text,at,*,local_date=None):
     """Immediate host-only diagnostic; no prompt/output dependency yet."""
-    route=comparison_route(turn_id,text,at)
+    route=comparison_route(turn_id,text,at,local_date=local_date)
     if route!="COMPARE_NOW":
-        return ComparisonRead(route,reason="AMBIGUOUS" if route=="DEFER" else "IRRELEVANT")
-    report=parse_activity_report(turn_id,text,at)
+        reason="AMBIGUOUS" if route=="DEFER" else "IRRELEVANT"
+        body=deferred_body(text)
+        if route=="DEFER" and body is not None and parse_activity_report(
+                turn_id,text,at,local_date=local_date) is not None:
+            reason="USER_DEFERRED"
+        elif route=="DEFER" and local_date is None and relative_activity_fields(
+                body if body is not None else text,at.astimezone(timezone.utc).date()) is not None:
+            reason="TIMEZONE_UNKNOWN"
+        return ComparisonRead(route,reason=reason)
+    report=parse_activity_report(turn_id,text,at,local_date=local_date)
     admission=_admission(cur,user_id,instance_id,report,at)
     if admission is None:
         return _unknown("SOURCE_NOT_ADMITTED")
@@ -389,7 +405,8 @@ def prepare_prediction_batch(cur,user_id,instance_id,rows,expectation_plans):
     for row in rows:
         if not row["source_eligible"] or len(row["input_text"])>120:
             continue
-        report=parse_activity_report(row["turn_id"],row["input_text"],row["created_at"])
+        report=parse_activity_report(row["turn_id"],row["input_text"],row["created_at"],
+                                     local_date=receipt_local_date(row.get("local_receipt_at")))
         target=_plan(row["input_text"],row["created_at"])
         if report is not None or target is not None:
             inputs.append((row,report,target))
@@ -531,7 +548,8 @@ def require_prediction_batch(cur,work):
         row=next((x for x in work.turns if x["turn_id"]==r.outcome_turn_id),None)
         if row is None:
             raise StaleHistoricalContext("comparison source not in cognitive range")
-        report=parse_activity_report(row["turn_id"],row["input_text"],row["created_at"])
+        report=parse_activity_report(row["turn_id"],row["input_text"],row["created_at"],
+                                     local_date=receipt_local_date(row.get("local_receipt_at")))
         if report is None:
             raise StaleHistoricalContext("comparison source no longer supported")
         admission=_admission(cur,work.user_id,work.instance_id,report,row["created_at"])

@@ -289,7 +289,8 @@ def ingest_text(connection: Connection, actor: TrustedActor,
                 from .learning_control import stamp_learning_input
                 predictive_report_admitted=stamp_learning_input(cursor,user_id=actor.user_id,instance_id=command.instance_id,
                                      turn_id=turn_id,event_id=event_id,text=command.text,
-                                     received_at=receipt_at)
+                                     received_at=receipt_at,
+                                     local_date=temporal.local_receipt_at.date() if temporal.local_receipt_at else None)
                 from .approach_suitability import record_approach_correction
                 record_approach_correction(
                     cursor,user_id=actor.user_id,instance_id=command.instance_id,
@@ -1195,7 +1196,8 @@ def prepare_text_context(
                     dialogue_dependencies.historical_fence,historical_fence)
             from .prediction_lifecycle import compare_incoming_report
             comparison=compare_incoming_report(cursor,actor.user_id,item["instance_id"],
-                                               turn_id,item["input_text"],item["turn_at"])
+                                               turn_id,item["input_text"],item["turn_at"],
+                                               local_date=temporal.local_receipt_at.date() if temporal.local_receipt_at else None)
             # Optional low-confidence subjective projection, after all
             # higher-priority context and without displacing retained text.
             from .entity_reference import entity_report

@@ -146,17 +146,18 @@ def reset_learned_state(connection,actor,command:ResetLearnedState):
     return _change(connection,actor,command,reset=True)
 
 
-def stamp_learning_input(cur,*,user_id,instance_id,turn_id,event_id,text="",received_at=None):
+def stamp_learning_input(cur,*,user_id,instance_id,turn_id,event_id,text="",received_at=None,local_date=None):
     """Called only by live authenticated text ingress under selection SHARE.
 
     Missing or disabled control creates no stamp. Never call this on replay,
     historical data, assistant text or derived sources.
     """
-    # Only exact dated reports need a scoped predictive lookup. Ordinary
-    # ingress keeps the original insert, including when learning is off.
-    if received_at is not None and len(text)<=120 and text.lower().startswith("on "):
+    # Only bounded explicit dated activity reports (including supported
+    # relative-date forms and explicitly deferred reports) pin a prior.
+    # The shared parser is pure; ordinary input keeps the generic insert.
+    if received_at is not None and len(text)<=120:
         from .contextual_expectations import parse_activity_report
-        report=parse_activity_report(turn_id,text,received_at)
+        report=parse_activity_report(turn_id,text,received_at,local_date=local_date)
         if report is not None:
             from .prediction_lifecycle import stamp_report
             stamp_report(cur,user_id,instance_id,event_id,report,received_at)

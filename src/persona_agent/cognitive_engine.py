@@ -48,6 +48,8 @@ def _range(cur,job:dict,*,project:bool=True) -> tuple[dict,...]:
     """Read a frozen contiguous source range with delivery-state validation."""
     cur.execute(
         f"""SELECT t.turn_id,t.sequence,t.status,t.created_at,
+                  CASE WHEN eligible.source_eligible THEN t.temporal_context->>'local_receipt_at'
+                  END AS local_receipt_at,
                   eligible.source_eligible,
                   (eligible.source_eligible AND marker.source_turn_id IS NOT NULL
                      AND marker.attention_until>statement_timestamp()) AS experience_attention,
@@ -96,6 +98,7 @@ def _digest(rows:tuple[dict,...]) -> str:
         "id":str(r["turn_id"]),"sequence":r["sequence"],
         "user":r["input_text"],"status":r["status"],
         "source_eligible":r["source_eligible"],
+        **({"local_receipt_at":r["local_receipt_at"]} if r.get("local_receipt_at") else {}),
         **({"experience_attention":True} if r.get("experience_attention") else {}),
         "assistant":r["response_text"] if r["delivery_status"]=="DELIVERED"
                      else None,

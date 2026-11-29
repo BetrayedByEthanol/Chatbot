@@ -20,6 +20,7 @@ from .expectation_contracts import (
 )
 from .operation_contracts import require_idle
 from .predictive_admission import capture_predictive_fence,require_predictive_fence
+from .activity_report_language import deferred_body,relative_activity_fields,receipt_local_date
 from .runtime import PermissionDenied,VersionConflict,IdempotencyConflict,_fingerprint
 
 # Provisional pilot validity and storage budget, not calibrated maturity rules.
@@ -31,19 +32,30 @@ _REPORT=re.compile(
 )
 
 
-def parse_activity_report(turn_id,text,received_at):
-    match=_REPORT.fullmatch(text.strip())
-    if not match:
-        return None
-    try:
-        occasion=date.fromisoformat(match[1])
-    except ValueError:
-        return None
+def parse_activity_report(turn_id,text,received_at,*,local_date=None):
+    body=deferred_body(text)
+    if body is not None:
+        text=body
     today=received_at.astimezone(timezone.utc).date()
+    match=_REPORT.fullmatch(text.strip())
+    if match:
+        try:
+            occasion=date.fromisoformat(match[1])
+        except ValueError:
+            return None
+        key=" ".join(match[3].lower().split())
+        completed=match[2].lower()=="completed"
+    else:
+        if local_date is None:
+            return None
+        fields=relative_activity_fields(text,local_date)
+        if fields is None:
+            return None
+        key,occasion,completed=fields
+        today=local_date
     if not today-timedelta(days=VALIDITY_DAYS)<=occasion<=today:
         return None
-    key=" ".join(match[3].lower().split())
-    return ActivityReport(turn_id,key,occasion,match[2].lower()=="completed")
+    return ActivityReport(turn_id,key,occasion,completed)
 
 
 def assess_reports(reports):
@@ -80,7 +92,8 @@ def prepare_expectations(cur,user_id,instance_id,rows):
     grouped=defaultdict(list)
     for row in rows:
         if row["source_eligible"]:
-            report=parse_activity_report(row["turn_id"],row["input_text"],row["created_at"])
+            report=parse_activity_report(row["turn_id"],row["input_text"],row["created_at"],
+                                         local_date=receipt_local_date(row.get("local_receipt_at")))
             if report:
                 grouped[report.context_key].append(report)
     if not grouped:
@@ -109,11 +122,13 @@ def prepare_expectations(cur,user_id,instance_id,rows):
             prior_fence=capture_predictive_fence(cur,user_id,instance_id,prior["source_turn_ids"])
             if prior_fence is None or prior_fence.control_version!=control["version"]:
                 continue
-            cur.execute("""SELECT turn_id,input_text,created_at FROM conversation_turns
+            cur.execute("""SELECT turn_id,input_text,created_at,
+                                  temporal_context->>'local_receipt_at' AS local_receipt_at
+                           FROM conversation_turns
                            WHERE user_id=%s AND instance_id=%s AND turn_id=ANY(%s::uuid[])""",
                         (user_id,instance_id,prior["source_turn_ids"]))
-            reports=[parse_activity_report(r["turn_id"],r["input_text"],r["created_at"])
-                     for r in cur.fetchall()]
+            reports=[parse_activity_report(r["turn_id"],r["input_text"],r["created_at"],
+                         local_date=receipt_local_date(r["local_receipt_at"])) for r in cur.fetchall()]
             if any(r is None or r.context_key!=key for r in reports) or len(reports)!=len(prior["source_turn_ids"]):
                 continue
         known={(r.occasion,r.completed) for r in reports}
@@ -121,10 +136,24 @@ def prepare_expectations(cur,user_id,instance_id,rows):
         for report in new:
             if (report.occasion,report.completed) in known:
                 continue
-            # The final union is fenced once; this exact check keeps
-            # disabled/pre-reset raw reports out of the selected input set.
-            cur.execute("SELECT predictive_sources_current(%s,%s,%s,%s::uuid[]) AS eligible",
-                        (user_id,instance_id,gen,[report.turn_id]))
+            # Require the immutable exact report binding selected at live
+            # ingress, not merely a generic learning admission. A parser
+            # expansion must not reinterpret older generic stamps as newly
+            # admitted outcomes. The final union is fenced once.
+            cur.execute("""SELECT EXISTS(
+                SELECT 1 FROM predictive_input_admissions a
+                JOIN conversation_turns t ON t.turn_id=a.turn_id
+                  AND t.user_id=a.user_id AND t.instance_id=a.instance_id
+                  AND t.source_input_event_id=a.source_event_id
+                WHERE a.user_id=%s AND a.instance_id=%s AND a.reset_generation=%s
+                  AND a.turn_id=%s AND a.reported_context=%s
+                  AND a.reported_occasion=%s AND a.reported_completion=%s
+                  AND a.reported_at=t.created_at
+                  AND predictive_sources_current(a.user_id,a.instance_id,
+                      a.reset_generation,ARRAY[a.turn_id])
+                ) AS eligible""",
+                (user_id,instance_id,gen,report.turn_id,report.context_key,
+                 report.occasion,report.completed))
             if not cur.fetchone()["eligible"]:
                 continue
             reports.append(report)
