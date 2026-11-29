@@ -272,6 +272,7 @@ def test_paired_performance_and_contention(dsn,monkeypatch):
             call["http_started_ms"]=now()
             call["wire_message_chars"]=sum(len(m["content"]) for m in payload["messages"])
             call["json_mode"]=payload.get("format")=="json"
+            call["schema_constrained"]=isinstance(payload.get("format"),dict)
 
     class Fixture:
         def generate(self,messages):
@@ -286,7 +287,7 @@ def test_paired_performance_and_contention(dsn,monkeypatch):
             self.inner=OllamaChatGateway(model=model,base_url=endpoint,timeout_seconds=180,
                           request_observer=request_observer) if model else None
 
-        def invoke(self,method,messages):
+        def invoke(self,method,messages,**kwargs):
             assert self.conn.info.transaction_status==psycopg.pq.TransactionStatus.IDLE
             row=state()
             call={"method":method,"message_chars":sum(len(m.content) for m in messages),
@@ -300,7 +301,7 @@ def test_paired_performance_and_contention(dsn,monkeypatch):
             thread.gateway_call=call
             try:
                 if self.inner:
-                    reply=getattr(self.inner,method)(messages)
+                    reply=getattr(self.inner,method)(messages,**kwargs)
                 elif self.cognitive:
                     reply=ModelReply(model_id="p2f34-fixture",text='{"proposals":[]}')
                 else:
@@ -317,6 +318,14 @@ def test_paired_performance_and_contention(dsn,monkeypatch):
             return self.invoke("generate",messages)
         def generate_interpreted(self,messages):
             return self.invoke("generate_interpreted",messages)
+        @property
+        def generate_structured(self):
+            if self.inner is None:
+                return None
+            def invoke(messages,*,schema,max_tokens):
+                return self.invoke("generate_structured",messages,
+                                   schema=schema,max_tokens=max_tokens)
+            return invoke
 
     def enter(conn,user,instance,conv,text):
         return conversation.ingest_text(conn,actor(user),TextInputCommand(
@@ -395,6 +404,8 @@ def test_paired_performance_and_contention(dsn,monkeypatch):
             # not successful owner commits. Never replace the output with a
             # synthetic valid draft or retry merely for benchmark statistics.
             row["error_type"]=type(exc).__name__
+            code=getattr(exc,"code",None)
+            row["failure_code"]=code.value if code is not None else None
             row["owner_result"]="MODEL_REJECTED"
             if not model:
                 raise

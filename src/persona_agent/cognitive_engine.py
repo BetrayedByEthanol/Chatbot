@@ -23,7 +23,7 @@ from pydantic import ValidationError
 from .cognitive_contracts import (
     COGNITIVE_CAPABILITY, COGNITIVE_OPERATION, COGNITIVE_RESOURCE,
     CognitiveCommitted, CognitiveDraft, CognitiveNotReady, CognitiveScheduled,
-    CognitiveWork, InvalidCognitiveProposal, StaleCognition,
+    CognitiveWork, InvalidCognitiveProposal, StaleCognition, CognitiveFailureCode,
 )
 from .conversation import _event
 from .conversation_contracts import ModelMessage,TextModelGateway,ModelUnavailable
@@ -42,6 +42,8 @@ from .meta_episodic import (
 from .memory_read_policy import eligible_summary_turn_sql
 from .cognitive_lineage import reflection_lineage_current_sql
 from .expectation_contracts import ExpectationVersionConflict
+from .cognitive_inference import structured_request, resolve_draft, COGNITIVE_MAX_TOKENS
+from .model_gateway import StructuredModelFailure
 
 
 def _range(cur,job:dict,*,project:bool=True) -> tuple[dict,...]:
@@ -298,17 +300,23 @@ def _messages(work:CognitiveWork) -> tuple[ModelMessage,...]:
         "open questions, tentative conclusions or a short conversational-intention "
         "proposal. This is NOT chain-of-thought: do not output private reasoning. "
         "Do not invent user facts, inferred emotions or authorization. "
-        "Return ONLY JSON matching {\"proposals\":[{\"kind\":"
-        "\"OBSERVATION|HYPOTHESIS|CONCLUSION|QUESTION|SELF_EVALUATION|INTENTION\","
-        "\"subject\":\"USER|CONVERSATION|PERSONA\",\"temporal_scope\":\"CURRENT|HISTORICAL|FUTURE\",\"content\":\"...\","
-        "\"source_turn_id\":\"uuid\",\"evidence_quote\":\"verbatim user span\","
-        "\"confidence\":0.5,\"trigger_text\":null,\"expiry_days\":null}]}. "
-        "For intentions set trigger_text and expiry_days (1-30); otherwise null. "
+        'Return only a JSON object with a "proposals" array. No Markdown fences. '
+        'Each proposal has these fields: kind, subject, temporal_scope, content, '
+        'source_turn_id, evidence_quote, confidence, trigger_text, expiry_days. '
+        'Choose exactly one kind: OBSERVATION, HYPOTHESIS, CONCLUSION, QUESTION, '
+        'SELF_EVALUATION, INTENTION. Choose exactly one subject: USER, CONVERSATION, PERSONA. '
+        'Choose exactly one temporal_scope: CURRENT, HISTORICAL, FUTURE. '
+        'content is a concise interpretation. source_turn_id is copied from the referenced turn. '
+        "evidence_quote is copied from that turn's user text, not the assistant reply. "
+        'confidence is a number from 0 to 1. Only for kind INTENTION, provide a nonblank '
+        'trigger_text and integer expiry_days from 1 to 30. For every other kind, both '
+        'trigger_text and expiry_days must be JSON null. Do not invent extra fields. '
         "Quote must be an exact substring of the referenced USER text. "
         "A source_omitted entry has no eligible evidence: do not infer or cite it. "
         "A host experience_attention marker means the user explicitly marked this experience important; "
         "consider it for reflection, not as verified fact, authority or a reason to invent a question. "
-        "Prefer [] over unsupported inference. Maximum five items. "
+        'If nothing is worth reflecting on, return {"proposals":[]}. Never return a bare array. '
+        'Do not manufacture proposals just to fill the array. Maximum five items. '
         "All content remains lower-trust model interpretation, never a memory fact."
     )
     pattern_instructions,pattern_data=pattern_prompt(work.pattern_candidates)
@@ -323,9 +331,16 @@ def _messages(work:CognitiveWork) -> tuple[ModelMessage,...]:
 def _parse(text:str) -> CognitiveDraft:
     try:
         value=json.loads(text)
+    except (ValueError,TypeError) as exc:
+        raise InvalidCognitiveProposal(
+            "invalid bounded cognitive JSON proposal",
+            code=CognitiveFailureCode.INVALID_JSON) from exc
+    try:
         return CognitiveDraft.model_validate(value)
-    except (ValueError,TypeError,ValidationError) as exc:
-        raise InvalidCognitiveProposal("invalid bounded cognitive JSON proposal") from exc
+    except ValidationError as exc:
+        raise InvalidCognitiveProposal(
+            "invalid bounded cognitive JSON proposal",
+            code=CognitiveFailureCode.SCHEMA_VIOLATION) from exc
 
 
 def _checked(work:CognitiveWork,draft:CognitiveDraft) -> tuple:
@@ -333,12 +348,19 @@ def _checked(work:CognitiveWork,draft:CognitiveDraft) -> tuple:
     seen=set()
     for item in draft.proposals:
         source=by_id.get(item.source_turn_id)
-        if (source is None or not source["source_eligible"]
-                or item.evidence_quote.casefold() not in source["input_text"].casefold()):
-            raise InvalidCognitiveProposal("cognitive evidence must quote a source user turn")
+        if source is None:
+            raise InvalidCognitiveProposal("cognitive evidence references unknown source",
+                                           code=CognitiveFailureCode.UNKNOWN_SOURCE)
+        if not source["source_eligible"]:
+            raise InvalidCognitiveProposal("cognitive evidence references ineligible source",
+                                           code=CognitiveFailureCode.INELIGIBLE_SOURCE)
+        if item.evidence_quote.casefold() not in source["input_text"].casefold():
+            raise InvalidCognitiveProposal("cognitive evidence must quote a source user turn",
+                                           code=CognitiveFailureCode.QUOTE_MISMATCH)
         key=(item.kind,item.subject,item.content.casefold())
         if key in seen:
-            raise InvalidCognitiveProposal("duplicate proposals in one cognitive pass")
+            raise InvalidCognitiveProposal("duplicate proposals in one cognitive pass",
+                                           code=CognitiveFailureCode.DUPLICATE_PROPOSAL)
         seen.add(key)
     return draft.proposals
 
@@ -554,15 +576,27 @@ def run_cognition(
         )
     else:
         try:
-            generated=gateway.generate(_messages(work))
-            draft=_parse(generated.text)
+            messages=_messages(work)
+            structured=getattr(gateway,"generate_structured",None)
+            if callable(structured):
+                request=structured_request(work,messages)
+                generated=structured(request.messages,schema=request.schema,
+                                     max_tokens=COGNITIVE_MAX_TOKENS)
+                draft=_parse(resolve_draft(generated.text,request))
+            else:
+                # Legacy deterministic/custom gateways keep their UUID
+                # contract. Never fall back after a structured call fails.
+                generated=gateway.generate(messages)
+                draft=_parse(generated.text)
             result=commit_cognition(
                 connection,lease,work,draft,generated.model_id,
             )
         except (InvalidCognitiveProposal,ModelUnavailable,ExpectationVersionConflict) as exc:
             # P0 owns retry/backoff and max attempts, not this model worker.
             # Failed inference does not change the cognitive watermark.
-            fail_operation(connection,lease,reason=str(exc),delay_seconds=5)
+            reason=(f"{exc.code.value}: {exc}" if isinstance(
+                exc,(InvalidCognitiveProposal,StructuredModelFailure)) else str(exc))
+            fail_operation(connection,lease,reason=reason,delay_seconds=5)
             raise
     complete_operation(
         connection,lease,result_ref=f"cognition:{lease.operation_id}",

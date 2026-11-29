@@ -9,6 +9,7 @@ import socket
 from dataclasses import dataclass, field
 from http.client import HTTPException
 from typing import Callable, Sequence
+from enum import StrEnum
 
 from pydantic import ValidationError
 from urllib.error import HTTPError, URLError
@@ -39,6 +40,20 @@ def _request_failure_message(exc: Exception) -> str:
         else:
             detail = "transport failure"
     return f"model gateway request failed ({detail})"
+
+
+class ModelGatewayFailureCode(StrEnum):
+    TRANSPORT_FAILURE = "TRANSPORT_FAILURE"
+    INVALID_PROVIDER_RESPONSE = "INVALID_PROVIDER_RESPONSE"
+    GENERATION_LIMIT = "GENERATION_LIMIT"
+
+
+class StructuredModelFailure(ModelUnavailable):
+    """Source-free failure metadata; existing ModelUnavailable handling applies."""
+
+    def __init__(self, code: ModelGatewayFailureCode, message: str):
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -79,7 +94,23 @@ class OllamaChatGateway:
         if self.response_observer is not None and not callable(self.response_observer):
             raise TypeError("response_observer must be callable")
 
-    def _chat(self, messages: Sequence[ModelMessage], *, json_mode: bool = False) -> str:
+    def _chat(
+        self, messages: Sequence[ModelMessage], *, json_mode: bool = False,
+        schema: dict | None = None, max_tokens: int | None = None,
+    ) -> str:
+        structured = schema is not None
+
+        def failure(code, message):
+            return (StructuredModelFailure(code, message) if structured
+                    else ModelUnavailable(message))
+
+        if structured:
+            if json_mode or type(max_tokens) is not int or not 1 <= max_tokens <= 8192:
+                raise ValueError("structured generation requires a bounded token budget")
+            if not isinstance(schema, dict) or schema.get("type") != "object":
+                raise ValueError("structured generation requires an object schema")
+        elif max_tokens is not None:
+            raise ValueError("token budget requires structured generation")
         if not messages:
             raise ValueError("model messages cannot be empty")
         request_payload = {
@@ -92,8 +123,18 @@ class OllamaChatGateway:
         }
         if json_mode:
             request_payload["format"] = "json"
+        if structured:
+            request_payload["format"] = schema
+            request_payload["options"] = {"num_predict": max_tokens}
         if self.thinking is not None:
             request_payload["think"] = self.thinking
+        elif structured:
+            # Measured candidate-family defaults, scoped to structured calls.
+            # Unknown models retain provider defaults; never change foreground.
+            if self.model.startswith("qwen3.5:"):
+                request_payload["think"] = False
+            elif self.model == "gpt-oss" or self.model.startswith("gpt-oss:"):
+                request_payload["think"] = "low"
         request = Request(
             self.base_url.rstrip("/") + "/api/chat",
             data=json.dumps(request_payload).encode("utf-8"),
@@ -109,11 +150,21 @@ class OllamaChatGateway:
             with urlopen(request, timeout=self.timeout_seconds) as response:
                 payload = response.read(256_001)
         except (URLError, OSError, HTTPException) as exc:
-            raise ModelUnavailable(_request_failure_message(exc)) from exc
+            raise failure(ModelGatewayFailureCode.TRANSPORT_FAILURE,
+                          _request_failure_message(exc)) from exc
         if len(payload) > 256_000:
-            raise ModelUnavailable("model gateway response exceeds size limit")
+            raise failure(ModelGatewayFailureCode.INVALID_PROVIDER_RESPONSE,
+                          "model gateway response exceeds size limit")
         try:
             document = json.loads(payload)
+            if structured and isinstance(document, dict):
+                # An incomplete range must not be committed even if the
+                # truncated prefix happens to parse. Budget equality alone
+                # is not proof of truncation when the provider reports stop.
+                if document.get("done_reason") == "length":
+                    raise StructuredModelFailure(
+                        ModelGatewayFailureCode.GENERATION_LIMIT,
+                        "structured model generation reached its limit")
             text = document["message"]["content"]
             if not isinstance(text, str):
                 raise TypeError("model content is not text")
@@ -123,16 +174,25 @@ class OllamaChatGateway:
             if not text or len(text) > limit:
                 raise ValueError("model returned empty or oversized text")
         except (ValueError, TypeError, KeyError, IndexError) as exc:
-            raise ModelUnavailable("model gateway returned invalid response") from exc
+            raise failure(ModelGatewayFailureCode.INVALID_PROVIDER_RESPONSE,
+                          "model gateway returned invalid response") from exc
         # Observers run outside DB locks. Preserve exact validated raw
         # response text before generate_interpreted parses the envelope.
         # This is diagnostic evidence only, never an execution instruction.
         if self.response_observer is not None:
-            self.response_observer(text, json_mode)
+            self.response_observer(text, json_mode or structured)
         return text
 
     def generate(self, messages: Sequence[ModelMessage]) -> ModelReply:
         return ModelReply(model_id=self.model, text=self._chat(messages))
+
+    def generate_structured(
+        self, messages: Sequence[ModelMessage], *, schema: dict,
+        max_tokens: int,
+    ) -> ModelReply:
+        """One bounded schema-constrained call; no repair or fallback inference."""
+        return ModelReply(model_id=self.model, text=self._chat(
+            messages, schema=schema, max_tokens=max_tokens))
 
     def generate_interpreted(
         self, messages: Sequence[ModelMessage],
