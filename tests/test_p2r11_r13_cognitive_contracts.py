@@ -376,6 +376,9 @@ def test_empty_eligible_text_has_no_spans():
 
 
 def test_structured_prompt_matches_benchmarked_g_greeting():
+    # This imports the database-backed engine, unlike the pure wire tests.
+    # The dependency-free CI pass deliberately uninstalls Psycopg.
+    pytest.importorskip("psycopg")
     import hashlib
     from dataclasses import replace
     from persona_agent.cognitive_engine import _messages
