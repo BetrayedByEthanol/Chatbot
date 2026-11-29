@@ -99,7 +99,7 @@ PPA-US-030 / 031 / 034 / 093 / 117: [entity-bound historical evidence and direct
 
 ## Immediate follow-up
 
-1. P2-F2.1–6 merged with bounded technical CI PASS; verify [F3.1 calibration](./p2-f31-processing-baseline.md), then held-out relevance/performance and remaining cognitive continuity. Do not reopen passed infrastructure without a defect.
+1. P2-F2.1–6 merged with bounded technical CI PASS; [F3.1 calibration](./p2-f31-processing-baseline.md) merged and inspected; verify [F3.2 held-out candidate](./p2-f32-held-out-relevance.md) and independent labels, then recovery/performance and remaining cognitive continuity. Do not reopen passed infrastructure without a defect.
 2. Complete Q01–Q08 target-model, held-out and independent review, plus original Phase 0–2 criterion-level acceptance; resolve measured thresholds before accepting release.
 3. Reassess existing Phase 3 goal/procedure slices against remaining confirmed criteria. Phase 2 exit remains a prerequisite.
 4. US-004/009/010 local authentication is implemented; remote identity/transport/provider authorization and DEC-03/07B3 lifecycle are release-scope gates. US-117/118/085 remain partial.

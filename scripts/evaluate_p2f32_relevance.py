@@ -153,10 +153,17 @@ def score(dataset,annotation,report,suite_hash):
         "recall":rate(counts["tp"],counts["labeled_timely"]),
         "false_negative_routes":dict(false_negative_routes),
         "unscored_immediate":counts["unscored_immediate"],
+        "precision_all_routes_bounds":{
+            "lower":rate(counts["tp"],counts["labeled_immediate"]+counts["unscored_immediate"]),
+            "upper":rate(counts["tp"]+counts["unscored_immediate"],
+                         counts["labeled_immediate"]+counts["unscored_immediate"]),
+        },
         "unknown_comparison_reasons":dict(abstentions),
         "comparison_reference_agreement":rate(counts["comparison_agrees"],counts["comparison_reference"]),
         "missed_immediate_appraisal":rate(sum(misses.values()),counts["appraisal_opportunities"]),
         "missed_appraisal_stages":dict(misses),
+        "missed_appraisal_reasons":dict(Counter(
+            d["reason"] for d in details if d["miss_stage"]=="RETRIEVAL_OR_ELIGIBILITY")),
         "unnecessary_expectation_retrieval":rate(counts["irrelevant_expectation_read"],counts["irrelevant_retrieval"]),
         "irrelevant_ingress_admission_attempt":rate(counts["irrelevant_admission_attempt"],counts["irrelevant_retrieval"]),
         "defer_appropriateness":rate(counts["appropriate_defer"],counts["labeled_defer"]),

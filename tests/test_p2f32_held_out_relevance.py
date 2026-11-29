@@ -58,6 +58,8 @@ def test_scoring_denominators_unknown_and_incomplete():
     assert s["precision"]==evaluation.rate(2,3)
     assert s["recall"]==evaluation.rate(2,3)
     assert s["unscored_immediate"]==1
+    assert s["precision_all_routes_bounds"]=={
+        "lower":evaluation.rate(2,4),"upper":evaluation.rate(3,4)}
     assert s["missed_immediate_appraisal"]==evaluation.rate(1,2)
     assert s["missed_appraisal_stages"]=={"ROUTING_DEFER":1}
     assert s["unnecessary_expectation_retrieval"]==evaluation.rate(1,1)
