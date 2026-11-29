@@ -10,6 +10,8 @@ on:
       - "tests/test_p2f32_held_out_relevance.py"
       - "tests/test_p2f33_adaptive_recovery.py"
       - "tests/test_p2f34_performance_contention.py"
+      - "tests/test_p2f34a_suitability_point_validation.py"
+      - "migrations/0076_suitability_basis_point_validation.sql"
       - "scripts/evaluate_p2f32_relevance.py"
       - "scenarios/p2f32_relevance_*.json"
       - "tests/test_phase3_integrated_acceptance.py"
