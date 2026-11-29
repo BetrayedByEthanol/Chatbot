@@ -20,7 +20,7 @@ from .expectation_contracts import (
 )
 from .operation_contracts import require_idle
 from .predictive_admission import capture_predictive_fence,require_predictive_fence
-from .activity_report_language import deferred_body,relative_activity_fields
+from .activity_report_language import deferred_body,relative_activity_fields,receipt_local_date
 from .runtime import PermissionDenied,VersionConflict,IdempotencyConflict,_fingerprint
 
 # Provisional pilot validity and storage budget, not calibrated maturity rules.
@@ -32,7 +32,7 @@ _REPORT=re.compile(
 )
 
 
-def parse_activity_report(turn_id,text,received_at):
+def parse_activity_report(turn_id,text,received_at,*,local_date=None):
     body=deferred_body(text)
     if body is not None:
         text=body
@@ -46,10 +46,13 @@ def parse_activity_report(turn_id,text,received_at):
         key=" ".join(match[3].lower().split())
         completed=match[2].lower()=="completed"
     else:
-        fields=relative_activity_fields(text,today)
+        if local_date is None:
+            return None
+        fields=relative_activity_fields(text,local_date)
         if fields is None:
             return None
         key,occasion,completed=fields
+        today=local_date
     if not today-timedelta(days=VALIDITY_DAYS)<=occasion<=today:
         return None
     return ActivityReport(turn_id,key,occasion,completed)
@@ -89,7 +92,8 @@ def prepare_expectations(cur,user_id,instance_id,rows):
     grouped=defaultdict(list)
     for row in rows:
         if row["source_eligible"]:
-            report=parse_activity_report(row["turn_id"],row["input_text"],row["created_at"])
+            report=parse_activity_report(row["turn_id"],row["input_text"],row["created_at"],
+                                         local_date=receipt_local_date(row.get("local_receipt_at")))
             if report:
                 grouped[report.context_key].append(report)
     if not grouped:
@@ -118,11 +122,13 @@ def prepare_expectations(cur,user_id,instance_id,rows):
             prior_fence=capture_predictive_fence(cur,user_id,instance_id,prior["source_turn_ids"])
             if prior_fence is None or prior_fence.control_version!=control["version"]:
                 continue
-            cur.execute("""SELECT turn_id,input_text,created_at FROM conversation_turns
+            cur.execute("""SELECT turn_id,input_text,created_at,
+                                  temporal_context->>'local_receipt_at' AS local_receipt_at
+                           FROM conversation_turns
                            WHERE user_id=%s AND instance_id=%s AND turn_id=ANY(%s::uuid[])""",
                         (user_id,instance_id,prior["source_turn_ids"]))
-            reports=[parse_activity_report(r["turn_id"],r["input_text"],r["created_at"])
-                     for r in cur.fetchall()]
+            reports=[parse_activity_report(r["turn_id"],r["input_text"],r["created_at"],
+                         local_date=receipt_local_date(r["local_receipt_at"])) for r in cur.fetchall()]
             if any(r is None or r.context_key!=key for r in reports) or len(reports)!=len(prior["source_turn_ids"]):
                 continue
         known={(r.occasion,r.completed) for r in reports}

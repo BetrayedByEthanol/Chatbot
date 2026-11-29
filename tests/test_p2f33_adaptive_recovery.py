@@ -75,8 +75,34 @@ def test_defer_and_skip_do_not_query_expectation(text,route,reason):
     class NoQuery:
         def execute(self,*args,**kwargs):
             raise AssertionError("deferred/irrelevant route must not query")
-    result=compare_incoming_report(NoQuery(),uuid4(),uuid4(),uuid4(),text,NOW)
+    result=compare_incoming_report(NoQuery(),uuid4(),uuid4(),uuid4(),text,NOW,local_date=NOW.date())
     assert (result.route,result.reason,result.classification,result.fence)==(route,reason,None,None)
+
+
+def test_unknown_timezone_does_not_bind_relative_occasion():
+    pytest.importorskip("psycopg")
+    from persona_agent.contextual_expectations import parse_activity_report
+    from persona_agent.prediction_lifecycle import compare_incoming_report
+    from persona_agent.activity_report_language import receipt_local_date
+    text="I finished my violin rehearsal today."
+    assert parse_activity_report(uuid4(),text,NOW) is None
+    # The local calendar day can differ from UTC near midnight.
+    day=receipt_local_date("2026-08-21T01:59:00+02:00")
+    assert parse_activity_report(uuid4(),text,NOW,local_date=day).occasion==day
+    class NoQuery:
+        def execute(self,*args,**kwargs):
+            raise AssertionError("timezone-unknown report must not query")
+    read=compare_incoming_report(NoQuery(),uuid4(),uuid4(),uuid4(),text,NOW)
+    assert (read.route,read.reason,read.fence)==("DEFER","TIMEZONE_UNKNOWN",None)
+
+
+def _incoming(dsn,user,instance,text,conv=None,*,timezone_name="UTC"):
+    from test_phase2_cognition import call,actor
+    from persona_agent.conversation import ingest_text
+    from persona_agent.conversation_contracts import TextInputCommand
+    return call(dsn,ingest_text,actor(user),TextInputCommand(
+        instance_id=instance,conversation_id=conv or uuid4(),expected_generation=1,
+        idempotency_key=uuid4().hex,text=text),timezone_name=timezone_name)
 
 
 def _setup(dsn,*,completed=False):
@@ -115,11 +141,10 @@ def _counts(dsn,user,instance,turn_id):
 def test_actual_relative_report_uses_original_receipt_pin(dsn,text,prior_completed,classification):
     import psycopg
     from test_phase2_cognition import actor,call
-    from test_p2f13_prediction_lifecycle import incoming
     from test_p2f14_subjective_projection import prepare,reply
     from persona_agent.conversation import acknowledge_text_delivery
     user,instance,prior=_setup(dsn,completed=prior_completed)
-    source=incoming(dsn,user,instance,text)
+    source=_incoming(dsn,user,instance,text)
     context=prepare(dsn,user,source)
     assert context.prediction_comparison.classification==classification
     assert context.prediction_comparison.expectation_revision_id==prior.revision_id
@@ -152,7 +177,6 @@ def _observe_recovery(dsn,case,monkeypatch):
     from test_phase2_cognition import actor,call,platform,claim
     from test_p2f11_predictive_admission import set_enabled,reset
     from test_p2f12_contextual_expectations import available_cognitive_slots,EmptyModel
-    from test_p2f13_prediction_lifecycle import incoming
     from workflow_evidence_helpers import link_memory,invalidate
 
     user,instance,prior=_setup(dsn)
@@ -160,6 +184,7 @@ def _observe_recovery(dsn,case,monkeypatch):
     text="For later review: I finished my violin rehearsal yesterday."
     if case=="AMBIGUOUS":
         text="I couldn't finish it."
+    zone=None if case=="UNKNOWN_ZONE" else "UTC"
     if case=="DISABLED":
         set_enabled(dsn,user,instance,1,False)
     started=perf_counter_ns()
@@ -169,11 +194,11 @@ def _observe_recovery(dsn,case,monkeypatch):
         original=contextual_expectations.parse_activity_report
         with monkeypatch.context() as mp:
             mp.setattr(contextual_expectations,"parse_activity_report",
-                       lambda turn_id,text,at: None)
-            source=incoming(dsn,user,instance,text,conv)
+                       lambda turn_id,text,at,**kwargs: None)
+            source=_incoming(dsn,user,instance,text,conv)
         assert contextual_expectations.parse_activity_report is original
     else:
-        source=incoming(dsn,user,instance,text,conv)
+        source=_incoming(dsn,user,instance,text,conv,timezone_name=zone)
     if case=="DISABLED":
         set_enabled(dsn,user,instance,2,True)
     class Gateway:
@@ -196,7 +221,7 @@ def _observe_recovery(dsn,case,monkeypatch):
         admission=conn.execute("""SELECT reported_context,comparison_expectation_id
                                 FROM predictive_input_admissions WHERE turn_id=%s""",
                              (source.turn_id,)).fetchone()
-        if case in ("AMBIGUOUS","LEGACY_GENERIC"):
+        if case in ("AMBIGUOUS","LEGACY_GENERIC","UNKNOWN_ZONE"):
             assert admission==(None,None)
         elif case=="DISABLED":
             assert admission is None
@@ -214,7 +239,7 @@ def _observe_recovery(dsn,case,monkeypatch):
             saved=link_memory(dsn,user,instance,conv,source.turn_id)
             invalidate(dsn,user,instance,saved,"RETRACT")
         for text in ("Tell me about clouds.","Explain how a compass works.","How are you?"):
-            deliver(incoming(dsn,user,instance,text,conv))
+            deliver(_incoming(dsn,user,instance,text,conv))
         before=call(dsn,read_emotion_state,actor(user),instance)
         scheduled=call(dsn,schedule_cognition,platform(user),conv,instance,1)
         assert scheduled is not None
@@ -229,21 +254,23 @@ def _observe_recovery(dsn,case,monkeypatch):
         current=call(dsn,read_expectation,actor(user),instance,ACTIVITY)
         counts=_counts(dsn,user,instance,source.turn_id)
         if case=="RECOVERED":
-            assert counts==(1,1,0)
-            assert current.version==prior.version+1 and source.turn_id in current.source_turn_ids
+            recovered=(counts==(1,1,0) and current is not None
+                       and current.version==prior.version+1 and source.turn_id in current.source_turn_ids)
+            assert counts in ((0,0,0),(1,1,0))
             with psycopg.connect(dsn,autocommit=True) as conn:
                 comparison=conn.execute("""SELECT classification,expectation_revision_id
                               FROM cognitive_expectation_comparisons WHERE outcome_turn_id=%s""",
                             (source.turn_id,)).fetchone()
-                assert comparison==("UNEXPECTED",prior.revision_id)
+                if counts[0]:
+                    assert comparison==("UNEXPECTED",prior.revision_id)
                 assert conn.execute("""SELECT count(*) FROM conversation_responses
                             WHERE turn_id=%s AND delivery_status='DELIVERED'""",
                             (source.turn_id,)).fetchone()==(1,)
-            status="RECOVERED"
+            status="RECOVERED" if recovered else "NOT_RECOVERED"
         else:
             assert counts==(0,0,0)
             assert current is None or source.turn_id not in current.source_turn_ids
-            status="INCONCLUSIVE" if case=="AMBIGUOUS" else "INELIGIBLE"
+            status="INCONCLUSIVE" if case in ("AMBIGUOUS","UNKNOWN_ZONE") else "INELIGIBLE"
         return dict(case=case,status=status,eligible=case=="RECOVERED",
                     horizon_elapsed=True,elapsed_ms=elapsed,
                     foreground_calls=gateway.calls,cognitive_calls=model.calls,
@@ -251,11 +278,13 @@ def _observe_recovery(dsn,case,monkeypatch):
                     subjective_output_count=counts[2])
 
 
-@pytest.mark.parametrize("case",["RECOVERED","LEGACY_GENERIC","DISABLED","RESET","WITHDRAWN_SOURCE","AMBIGUOUS"])
+@pytest.mark.parametrize("case",["RECOVERED","LEGACY_GENERIC","DISABLED","RESET","WITHDRAWN_SOURCE","AMBIGUOUS","UNKNOWN_ZONE"])
 def test_deferred_recovery_and_nonadmission(dsn,case,monkeypatch):
     result=_observe_recovery(dsn,case,monkeypatch)
     assert result["horizon_elapsed"]
     assert result["cognitive_calls"]==1
+    if case=="RECOVERED":
+        assert result["status"]=="RECOVERED"
 
 
 @pytest.mark.skipif(not os.environ.get("P2F33_REPORT"),reason="Set P2F33_REPORT for isolated recovery calibration")
@@ -271,8 +300,10 @@ def test_deferred_recovery_report(dsn,monkeypatch):
         "contract_passed":False,"observations":[],
     }
     try:
-        for case in ("RECOVERED","PENDING","AMBIGUOUS","LEGACY_GENERIC","DISABLED","RESET","WITHDRAWN_SOURCE"):
+        for case in ("RECOVERED","PENDING","AMBIGUOUS","UNKNOWN_ZONE","LEGACY_GENERIC","DISABLED","RESET","WITHDRAWN_SOURCE"):
             report["observations"].append(_observe_recovery(dsn,case,monkeypatch))
+        assert all(r["status"]=="RECOVERED" for r in report["observations"]
+                   if r["eligible"] and r["horizon_elapsed"])
         report["contract_passed"]=True
     finally:
         rows=report["observations"]
@@ -280,6 +311,7 @@ def test_deferred_recovery_report(dsn,monkeypatch):
         recovered=sum(r["status"]=="RECOVERED" for r in eligible)
         report["recovery"]={"numerator":recovered,"denominator":len(eligible),
                             "rate":recovered/len(eligible) if eligible else None,
+                            "not_recovered":sum(r["status"]=="NOT_RECOVERED" for r in rows),
                             "pending":sum(r["status"]=="PENDING" for r in rows),
                             "inconclusive":sum(r["status"]=="INCONCLUSIVE" for r in rows),
                             "ineligible":sum(r["status"]=="INELIGIBLE" for r in rows)}

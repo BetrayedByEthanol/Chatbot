@@ -2,10 +2,11 @@
 
 No semantic activity aliasing, topic inference, pronoun resolution, or model
 authority. This parser does not retrieve state. A report remains a user claim,
-never independently verified completion. Dates use the existing UTC receipt
-convention. The old absolute-date grammar remains unchanged.
+never independently verified completion. Relative dates require the
+host-supplied local calendar date frozen at receipt. No UTC assumption.
+The old absolute-date grammar remains unchanged.
 """
-from datetime import timedelta
+from datetime import datetime,timedelta
 import re
 
 MAX_REPORT_CHARS=120
@@ -35,13 +36,22 @@ _POSITIVE={"completed","finished","got through","managed to finish"}
 
 def deferred_body(text):
     """Explicit user request for later review; never a new operation grant."""
-    if len(text)<=MAX_REPORT_CHARS and text.lower().startswith(_DEFER_PREFIX):
+    if (len(text)<=MAX_REPORT_CHARS and text.lower().startswith(_DEFER_PREFIX)
+            and not any(c in text for c in "\r\n\t")):
         return text[len(_DEFER_PREFIX):]
     return None
 
 
+def receipt_local_date(value):
+    """Extract the original host-captured date without consulting today's zone."""
+    if value is None:
+        return None
+    local=datetime.fromisoformat(value)
+    return local.date() if local.tzinfo is not None and local.utcoffset() is not None else None
+
+
 def relative_activity_fields(text,today):
-    """Return exact context, UTC-relative occasion and reported polarity."""
+    """Return exact context, local calendar occasion and reported polarity."""
     if len(text)>MAX_REPORT_CHARS or any(c in text for c in "\r\n\t"):
         return None
     cleaned=text.strip().replace("’","'")
