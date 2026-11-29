@@ -66,7 +66,9 @@ def paired_summary(pairs,*,require_overlap=False):
             accepted.append((base,test))
     metrics=("response_ms","ingress_to_generated_ms","ingress_to_ack_ms",
              "response_without_rendezvous_ms","context_ms","gateway_ms",
-             "ack_ms","message_chars","sql_execute_attempts","sql_execute_ms")
+             "ack_ms","message_chars","sql_execute_attempts","sql_execute_ms",
+             "prompt_eval_count","eval_count","provider_total_ms","provider_load_ms",
+             "provider_prompt_eval_ms","provider_eval_ms","output_tokens_per_second")
     result={"attempted_pairs":len(pairs),"matched_pairs":len(accepted),
             "excluded_pairs":dict(exclusions),"metrics":{}}
     for key in metrics:
@@ -157,7 +159,7 @@ def test_paired_performance_and_contention(dsn,monkeypatch):
             "contention":"different authenticated scopes, same provider; simultaneous gateway rendezvous; interval overlap not proof of parallel compute",
         },
         "contract_passed":False,"warmups":[],"approach_pairs":[],
-        "contention_pairs":[],"sql_diagnostics":[],
+        "contention_pairs":[],"context_budget_pairs":[],"sql_diagnostics":[],
     }
 
     def now():
@@ -320,6 +322,20 @@ def test_paired_performance_and_contention(dsn,monkeypatch):
         return {"workload":workload,"condition":condition,"completed":False,
                 "phases":{},"contexts":[],"gateway_calls":[]}
 
+    def attach_provider_metrics(row,call):
+        raw=call["provider_metrics"]
+        for key in ("prompt_eval_count","eval_count"):
+            if key in raw:
+                row[key]=raw[key]
+        for source,target in (("total_duration","provider_total_ms"),
+                              ("load_duration","provider_load_ms"),
+                              ("prompt_eval_duration","provider_prompt_eval_ms"),
+                              ("eval_duration","provider_eval_ms")):
+            if source in raw:
+                row[target]=round(raw[source]/1_000_000,3)
+        if "eval_count" in raw and raw.get("eval_duration",0)>0:
+            row["output_tokens_per_second"]=round(raw["eval_count"]*1_000_000_000/raw["eval_duration"],3)
+
     def foreground(row,user,instance,text,*,rendezvous=None,expected_approach=None):
         thread.row=row
         try:
@@ -347,6 +363,7 @@ def test_paired_performance_and_contention(dsn,monkeypatch):
                            sql_execute_ms=round(sum(p["execute_ms"] for p in row["phases"].values()),3))
                 row["response_without_rendezvous_ms"]=round(
                     row["response_ms"]-call["rendezvous_wait_ms"],3)
+                attach_provider_metrics(row,call)
                 row["completed"]=True
         except Exception as exc:
             row["error_type"]=type(exc).__name__
@@ -381,6 +398,8 @@ def test_paired_performance_and_contention(dsn,monkeypatch):
         finally:
             if not row["gateway_calls"]:
                 gate.abort()
+            else:
+                attach_provider_metrics(row,row["gateway_calls"][0])
             thread.row=None
         return row
 
@@ -446,6 +465,50 @@ def test_paired_performance_and_contention(dsn,monkeypatch):
                 record["summary"]={mode:distribution([s["elapsed_ms"] for s in record["samples"]
                                       if s["mode"]==mode]) for mode in ("default","off")}
 
+    def context_budget_probe():
+        # Same immutable pending input and prior delivered history for both
+        # budgets. No inference and no extra response commit in this probe.
+        user,instance,_=seed(dsn)
+        conv=uuid4()
+        with psycopg.connect(dsn,autocommit=True,cursor_factory=Cursor) as conn:
+            for i in range(14):
+                text=f"Garden observation {i}: "+"The soil is moist and the leaves are green. "*12
+                source=enter(conn,user,instance,conv,text)
+                reply=respond_to_user_text(conn,actor(user),source.turn_id,Fixture())
+                assert conversation.acknowledge_text_delivery(
+                    conn,actor(user),reply.response_id).delivery_status=="DELIVERED"
+            source=enter(conn,user,instance,conv,"Explain soil drainage.")
+            def prepare(row,budget):
+                thread.row=row
+                try:
+                    context=measure("context",conversation.prepare_text_context,
+                                    conn,actor(user),source.turn_id,
+                                    max_turns=12,max_context_chars=budget)
+                    chars=sum(len(m.content) for m in context.messages)
+                    assert context.messages[-1].role=="user"
+                    assert context.messages[-1].content=="Explain soil drainage."
+                    assert chars<=budget
+                    row.update(context_ms=row["phases"]["context"]["elapsed_ms"],
+                               message_chars=chars,retained_messages=len(context.messages),
+                               budget_chars=budget,
+                               sql_execute_attempts=row["phases"]["context"]["execute_attempts"],
+                               sql_execute_ms=round(row["phases"]["context"]["execute_ms"],3),
+                               completed=True)
+                finally:
+                    thread.row=None
+            for condition,budget in (("default",12000),("tight",2048)):
+                row=fresh_row("context_budget",condition)
+                report["warmups"].append(row)
+                prepare(row,budget)
+            for i in range(pairs):
+                pair={"pair":i}
+                report["context_budget_pairs"].append(pair)
+                for condition,budget in ((("default",12000),("tight",2048)) if i%2==0
+                                         else (("tight",2048),("default",12000))):
+                    row=fresh_row("context_budget",condition)
+                    pair["baseline" if condition=="default" else "treatment"]=row
+                    prepare(row,budget)
+
     def metadata(path):
         with urlopen(endpoint.rstrip("/")+path,timeout=10) as response:
             return json.loads(response.read(256_001))
@@ -462,7 +525,8 @@ def test_paired_performance_and_contention(dsn,monkeypatch):
             report["environment"]["model_size_bytes"]=resolved.get("size")
             report["environment"]["ollama_version"]=metadata("/api/version").get("version")
         # Host-only metadata, no environment dump or connection URLs.
-        report["environment"]["memory_bytes"]=os.sysconf("SC_PHYS_PAGES")*os.sysconf("SC_PAGE_SIZE")
+        if hasattr(os,"sysconf"):
+            report["environment"]["memory_bytes"]=os.sysconf("SC_PHYS_PAGES")*os.sysconf("SC_PAGE_SIZE")
         report["environment"]["migration_sha256"]=hashlib.sha256(
             b"".join(p.read_bytes() for p in sorted(Path("migrations").glob("*.sql")))).hexdigest()
 
@@ -483,6 +547,7 @@ def test_paired_performance_and_contention(dsn,monkeypatch):
                 foreground(row,*scopes[condition],REQUEST,expected_approach=condition=="enabled")
         if not model:
             profile_sql(enabled_user,enabled_instance,revision["revision_id"])
+            context_budget_probe()
 
         fg_user,fg_instance,_=seed(dsn)
         bg_user,bg_instance,_=cognitive_seed(dsn)
@@ -523,15 +588,19 @@ def test_paired_performance_and_contention(dsn,monkeypatch):
                         else:
                             # Failed model attempt must not advance watermark.
                             with psycopg.connect(dsn,autocommit=True) as conn:
-                                assert conn.execute(
-                                    "SELECT cognitive_watermark FROM conversations WHERE conversation_id=%s",
-                                    (lease.conversation_id if hasattr(lease,"conversation_id") else
-                                     conn.execute("SELECT conversation_id FROM cognitive_jobs WHERE operation_id=%s",
-                                                  (lease.operation_id,)).fetchone()[0],)).fetchone()[0]==0
+                                assert conn.execute("""SELECT c.cognitive_watermark
+                                      FROM cognitive_jobs j JOIN conversations c
+                                        ON c.conversation_id=j.conversation_id
+                                        AND c.user_id=j.user_id AND c.instance_id=j.instance_id
+                                      WHERE j.operation_id=%s""",
+                                    (lease.operation_id,)).fetchone()[0]==0
                             from test_phase2_cognition import cancel_pending
                             cancel_pending(dsn,bg_user,lease.operation_id)
+        if model:
+            assert any((p.get("gateway_overlap_ms") or 0)>0 for p in report["contention_pairs"])
         report["contract_passed"]=True
     finally:
+        report["context_budget_summary"]=paired_summary(report["context_budget_pairs"])
         report["approach_summary"]=paired_summary(report["approach_pairs"])
         # Fixed calls can finish without interval overlap; report that
         # honestly. Only actual overlapping gateway pairs enter this view.
