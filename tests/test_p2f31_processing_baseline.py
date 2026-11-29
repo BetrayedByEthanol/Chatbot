@@ -73,6 +73,7 @@ def test_processing_baseline(dsn,monkeypatch):
 
     # Setup excluded from foreground timing: supported owner paths build
     # a real expectation and two independent delivered feedback reports.
+    disabled_user,disabled_instance,_=seed(dsn)
     cold_user,cold_instance,_=seed(dsn)
     set_enabled(dsn,cold_user,cold_instance,0,True)
     prior_user,prior_instance,_=cognitive_seed(dsn)
@@ -231,10 +232,11 @@ def test_processing_baseline(dsn,monkeypatch):
         ("canonical_fact_unknown",cold_user,cold_instance,"What car do I drive?"),
         ("greeting",cold_user,cold_instance,"Hello."),
         ("generic_explanation",cold_user,cold_instance,"Explain rain."),
-        ("implicit_intent",cold_user,cold_instance,"I've been thinking about walking more regularly."),
+        ("implicit_intent",cold_user,cold_instance,"Lately I've been thinking about walking more."),
         ("direct_affect",cold_user,cold_instance,"I'm sad."),
         ("affect_correction",cold_user,cold_instance,"Actually, I'm not sad."),
         ("cold_report",cold_user,cold_instance,report(0,True,"reading practice")),
+        ("disabled_report",disabled_user,disabled_instance,report(0,True,"reading practice")),
         ("ambiguous_report",prior_user,prior_instance,"I did it!"),
         ("unrelated_with_prior",prior_user,prior_instance,"Explain soil drainage."),
         ("prior_mismatch",prior_user,prior_instance,outcome),
@@ -277,6 +279,10 @@ def test_processing_baseline(dsn,monkeypatch):
                         assert not active["gateway_calls"]
                     else:
                         assert len(active["gateway_calls"])==1
+                    if label=="implicit_intent":
+                        assert [call["method"] for call in active["gateway_calls"]]==["generate_interpreted"]
+                    if label in ("cold_report","disabled_report"):
+                        assert [c["classification"] for c in active["comparisons"]]==["UNKNOWN"]
                     if label=="ambiguous_report":
                         assert [c["route"] for c in active["comparisons"]]==["DEFER"]
                     if label=="prior_mismatch":
