@@ -1,6 +1,7 @@
 """P2-06 bounded, evidence-linked asynchronous cognitive contracts."""
 
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
@@ -119,5 +120,19 @@ class StaleCognition(Exception):
     pass
 
 
+class CognitiveFailureCode(StrEnum):
+    INVALID_PROPOSAL = "INVALID_PROPOSAL"
+    INVALID_JSON = "INVALID_JSON"
+    SCHEMA_VIOLATION = "SCHEMA_VIOLATION"
+    UNKNOWN_SOURCE = "UNKNOWN_SOURCE"
+    INELIGIBLE_SOURCE = "INELIGIBLE_SOURCE"
+    QUOTE_MISMATCH = "QUOTE_MISMATCH"
+    DUPLICATE_PROPOSAL = "DUPLICATE_PROPOSAL"
+    UNKNOWN_ALIAS = "UNKNOWN_ALIAS"
+
+
 class InvalidCognitiveProposal(Exception):
-    pass
+    def __init__(self, message: str, *, code: CognitiveFailureCode =
+                 CognitiveFailureCode.INVALID_PROPOSAL):
+        super().__init__(message)
+        self.code = code

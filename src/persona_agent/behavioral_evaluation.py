@@ -86,6 +86,7 @@ class RecordingGateway:
                     "at":timestamp(),
                     "route":(
                         "generate_interpreted" if payload.get("format")=="json"
+                        else "generate_structured" if isinstance(payload.get("format"),dict)
                         else "generate"
                     ),
                     "capture_boundary":"ollama.outbound",
@@ -125,6 +126,17 @@ class RecordingGateway:
     def generate(self, messages):
         self._record_pre_gateway(messages, "generate")
         return self.inner.generate(messages)
+
+    @property
+    def generate_structured(self):
+        method=getattr(self.inner,"generate_structured",None)
+        if not callable(method):
+            return None
+
+        def invoke(messages,*,schema,max_tokens):
+            self._record_pre_gateway(messages,"generate_structured")
+            return method(messages,schema=schema,max_tokens=max_tokens)
+        return invoke
 
     def generate_interpreted(self, messages):
         method = getattr(self.inner, "generate_interpreted", None)
