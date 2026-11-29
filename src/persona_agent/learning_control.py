@@ -152,9 +152,10 @@ def stamp_learning_input(cur,*,user_id,instance_id,turn_id,event_id,text="",rece
     Missing or disabled control creates no stamp. Never call this on replay,
     historical data, assistant text or derived sources.
     """
-    # Only exact dated reports need a scoped predictive lookup. Ordinary
-    # ingress keeps the original insert, including when learning is off.
-    if received_at is not None and len(text)<=120 and text.lower().startswith("on "):
+    # Only bounded explicit dated activity reports (including supported
+    # relative-date forms and explicitly deferred reports) pin a prior.
+    # The shared parser is pure; ordinary input keeps the generic insert.
+    if received_at is not None and len(text)<=120:
         from .contextual_expectations import parse_activity_report
         report=parse_activity_report(turn_id,text,received_at)
         if report is not None:

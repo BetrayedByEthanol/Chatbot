@@ -12,6 +12,7 @@ from uuid import NAMESPACE_URL,uuid4,uuid5
 from psycopg.rows import dict_row
 
 from .contextual_expectations import parse_activity_report,_authorize,_latest
+from .activity_report_language import deferred_body
 from .conversation_contracts import StaleHistoricalContext
 from .operation_contracts import require_idle
 from .prediction_contracts import (
@@ -52,7 +53,7 @@ def _horizon(occasion):
 def comparison_route(turn_id,text,at):
     """No DB lookup for irrelevant or unsupported/ambiguous language."""
     if len(text)<=120 and parse_activity_report(turn_id,text,at) is not None:
-        return "COMPARE_NOW"
+        return "DEFER" if deferred_body(text) is not None else "COMPARE_NOW"
     if _AMBIGUOUS.match(text.strip()):
         return "DEFER"
     return "SKIP"
@@ -247,7 +248,10 @@ def compare_incoming_report(cur,user_id,instance_id,turn_id,text,at):
     """Immediate host-only diagnostic; no prompt/output dependency yet."""
     route=comparison_route(turn_id,text,at)
     if route!="COMPARE_NOW":
-        return ComparisonRead(route,reason="AMBIGUOUS" if route=="DEFER" else "IRRELEVANT")
+        reason="AMBIGUOUS" if route=="DEFER" else "IRRELEVANT"
+        if route=="DEFER" and deferred_body(text) is not None:
+            reason="USER_DEFERRED"
+        return ComparisonRead(route,reason=reason)
     report=parse_activity_report(turn_id,text,at)
     admission=_admission(cur,user_id,instance_id,report,at)
     if admission is None:
