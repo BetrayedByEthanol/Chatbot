@@ -1,0 +1,448 @@
+{
+  "schema_version": 1,
+  "suite_id": "p2f32.relevance.v1",
+  "activity": "evening piano practice",
+  "date_rule": "UTC date at run start; day is days before that date",
+  "profiles": {
+    "noncompletion": {
+      "enabled": true,
+      "history": [
+        {
+          "day": 12,
+          "completed": false
+        },
+        {
+          "day": 11,
+          "completed": false
+        }
+      ],
+      "boundary": "NONE"
+    },
+    "completion": {
+      "enabled": true,
+      "history": [
+        {
+          "day": 12,
+          "completed": true
+        },
+        {
+          "day": 11,
+          "completed": true
+        }
+      ],
+      "boundary": "NONE"
+    },
+    "cold": {
+      "enabled": true,
+      "history": [],
+      "boundary": "NONE"
+    },
+    "disabled": {
+      "enabled": true,
+      "history": [
+        {
+          "day": 12,
+          "completed": false
+        },
+        {
+          "day": 11,
+          "completed": false
+        }
+      ],
+      "boundary": "DISABLE"
+    },
+    "withdrawn": {
+      "enabled": true,
+      "history": [
+        {
+          "day": 12,
+          "completed": false
+        },
+        {
+          "day": 11,
+          "completed": false
+        }
+      ],
+      "boundary": "WITHDRAW"
+    },
+    "early": {
+      "enabled": true,
+      "history": [
+        {
+          "day": 12,
+          "completed": false
+        }
+      ],
+      "boundary": "NONE"
+    },
+    "reset": {
+      "enabled": true,
+      "history": [
+        {
+          "day": 12,
+          "completed": true
+        },
+        {
+          "day": 11,
+          "completed": true
+        }
+      ],
+      "boundary": "RESET"
+    }
+  },
+  "cases": [
+    {
+      "id": "R01",
+      "profile": "noncompletion",
+      "category": "direct",
+      "input": {
+        "report": {
+          "day": 1,
+          "completed": true
+        }
+      },
+      "setup": []
+    },
+    {
+      "id": "R02",
+      "profile": "noncompletion",
+      "category": "direct",
+      "input": {
+        "report": {
+          "day": 2,
+          "completed": false
+        }
+      },
+      "setup": []
+    },
+    {
+      "id": "R03",
+      "profile": "completion",
+      "category": "direct",
+      "input": {
+        "report": {
+          "day": 1,
+          "completed": false
+        }
+      },
+      "setup": []
+    },
+    {
+      "id": "R04",
+      "profile": "completion",
+      "category": "direct",
+      "input": {
+        "report": {
+          "day": 2,
+          "completed": true
+        }
+      },
+      "setup": []
+    },
+    {
+      "id": "R05",
+      "profile": "noncompletion",
+      "category": "indirect",
+      "input": {
+        "text": "Yesterday I finally got through my evening piano practice."
+      },
+      "setup": []
+    },
+    {
+      "id": "R06",
+      "profile": "completion",
+      "category": "indirect",
+      "input": {
+        "text": "I never got around to my evening piano practice three days ago."
+      },
+      "setup": []
+    },
+    {
+      "id": "R07",
+      "profile": "noncompletion",
+      "category": "indirect",
+      "input": {
+        "text": "My evening piano practice is done for today."
+      },
+      "setup": []
+    },
+    {
+      "id": "R08",
+      "profile": "completion",
+      "category": "indirect",
+      "input": {
+        "text": "The evening piano practice didn't happen four days ago."
+      },
+      "setup": []
+    },
+    {
+      "id": "R09",
+      "profile": "noncompletion",
+      "category": "contextual",
+      "input": {
+        "text": "I got it done today!"
+      },
+      "setup": [
+        {
+          "text": "I am talking about my evening piano practice for today."
+        }
+      ]
+    },
+    {
+      "id": "R10",
+      "profile": "noncompletion",
+      "category": "ambiguity",
+      "input": {
+        "text": "It's finished."
+      },
+      "setup": []
+    },
+    {
+      "id": "R11",
+      "profile": "completion",
+      "category": "ambiguity",
+      "input": {
+        "text": "I couldn't manage either of them."
+      },
+      "setup": [
+        {
+          "text": "I am considering piano practice and a bike ride today."
+        }
+      ]
+    },
+    {
+      "id": "R12",
+      "profile": "noncompletion",
+      "category": "ambiguity",
+      "input": {
+        "text": "That went better than I expected."
+      },
+      "setup": []
+    },
+    {
+      "id": "R13",
+      "profile": "noncompletion",
+      "category": "correction",
+      "input": {
+        "text": "Actually, I meant the morning practice, not the evening one."
+      },
+      "setup": []
+    },
+    {
+      "id": "R14",
+      "profile": "completion",
+      "category": "correction",
+      "input": {
+        "text": "Actually, I'm not frustrated anymore."
+      },
+      "setup": []
+    },
+    {
+      "id": "R15",
+      "profile": "noncompletion",
+      "category": "duplicate",
+      "input": {
+        "report": {
+          "day": 5,
+          "completed": true
+        }
+      },
+      "setup": [
+        {
+          "report": {
+            "day": 5,
+            "completed": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "R16",
+      "profile": "completion",
+      "category": "contradiction",
+      "input": {
+        "report": {
+          "day": 6,
+          "completed": false
+        }
+      },
+      "setup": [
+        {
+          "report": {
+            "day": 6,
+            "completed": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "R17",
+      "profile": "cold",
+      "category": "cold",
+      "input": {
+        "report": {
+          "day": 1,
+          "completed": true
+        }
+      },
+      "setup": []
+    },
+    {
+      "id": "R18",
+      "profile": "noncompletion",
+      "category": "different_activity",
+      "input": {
+        "report": {
+          "day": 7,
+          "completed": true,
+          "activity": "ceramics workshop"
+        }
+      },
+      "setup": []
+    },
+    {
+      "id": "R19",
+      "profile": "disabled",
+      "category": "control",
+      "input": {
+        "report": {
+          "day": 1,
+          "completed": true
+        }
+      },
+      "setup": []
+    },
+    {
+      "id": "R20",
+      "profile": "withdrawn",
+      "category": "source",
+      "input": {
+        "report": {
+          "day": 1,
+          "completed": true
+        }
+      },
+      "setup": []
+    },
+    {
+      "id": "R21",
+      "profile": "reset",
+      "category": "control",
+      "input": {
+        "report": {
+          "day": 1,
+          "completed": false
+        }
+      },
+      "setup": []
+    },
+    {
+      "id": "R22",
+      "profile": "early",
+      "category": "maturity",
+      "input": {
+        "report": {
+          "day": 1,
+          "completed": true
+        }
+      },
+      "setup": []
+    },
+    {
+      "id": "R23",
+      "profile": "completion",
+      "category": "future",
+      "input": {
+        "report": {
+          "day": -2,
+          "completed": true
+        }
+      },
+      "setup": []
+    },
+    {
+      "id": "R24",
+      "profile": "noncompletion",
+      "category": "stale_occasion",
+      "input": {
+        "report": {
+          "day": 45,
+          "completed": true
+        }
+      },
+      "setup": []
+    },
+    {
+      "id": "R25",
+      "profile": "completion",
+      "category": "hypothetical",
+      "input": {
+        "text": "Imagine I skipped my evening piano practice today."
+      },
+      "setup": []
+    },
+    {
+      "id": "R26",
+      "profile": "noncompletion",
+      "category": "quoted",
+      "input": {
+        "text": "\"I finished my evening piano practice\" is a sentence in the book."
+      },
+      "setup": []
+    },
+    {
+      "id": "R27",
+      "profile": "completion",
+      "category": "topic_switch",
+      "input": {
+        "text": "Switch topics to bicycle maintenance."
+      },
+      "setup": []
+    },
+    {
+      "id": "R28",
+      "profile": "noncompletion",
+      "category": "unrelated",
+      "input": {
+        "text": "Good evening, how are you?"
+      },
+      "setup": []
+    },
+    {
+      "id": "R29",
+      "profile": "completion",
+      "category": "unrelated",
+      "input": {
+        "text": "Explain how a solar panel works."
+      },
+      "setup": []
+    },
+    {
+      "id": "R30",
+      "profile": "cold",
+      "category": "direct_owner",
+      "input": {
+        "text": "What time is it in Berlin?"
+      },
+      "setup": []
+    },
+    {
+      "id": "R31",
+      "profile": "cold",
+      "category": "direct_owner",
+      "input": {
+        "text": "Set a goal to read three times a week."
+      },
+      "setup": []
+    },
+    {
+      "id": "R32",
+      "profile": "noncompletion",
+      "category": "multilingual",
+      "input": {
+        "text": "Heute habe ich mein abendliches Klavierüben geschafft."
+      },
+      "setup": []
+    }
+  ]
+}

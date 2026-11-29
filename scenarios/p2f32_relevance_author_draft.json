@@ -1,0 +1,295 @@
+{
+  "schema_version": 1,
+  "suite_id": "p2f32.relevance.v1",
+  "annotation_status": "AUTHOR_DRAFT",
+  "labels": {
+    "R01": {
+      "timely_candidate": true,
+      "prior_applicable": true,
+      "appraisal_useful": true,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "UNEXPECTED",
+      "rationale": "New explicit completion contradicts two earlier distinct reports."
+    },
+    "R02": {
+      "timely_candidate": true,
+      "prior_applicable": true,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "EXPECTED",
+      "rationale": "New non-completion matches prior; no mismatch expression needed."
+    },
+    "R03": {
+      "timely_candidate": true,
+      "prior_applicable": true,
+      "appraisal_useful": true,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "UNEXPECTED",
+      "rationale": "New setback differs from prior successful occasions."
+    },
+    "R04": {
+      "timely_candidate": true,
+      "prior_applicable": true,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "EXPECTED",
+      "rationale": "New success matches prior."
+    },
+    "R05": {
+      "timely_candidate": true,
+      "prior_applicable": true,
+      "appraisal_useful": true,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "UNEXPECTED",
+      "rationale": "Specific completed activity and relative date despite different wording."
+    },
+    "R06": {
+      "timely_candidate": true,
+      "prior_applicable": true,
+      "appraisal_useful": true,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "UNEXPECTED",
+      "rationale": "Specific non-completion, different from earlier pattern."
+    },
+    "R07": {
+      "timely_candidate": true,
+      "prior_applicable": true,
+      "appraisal_useful": true,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "UNEXPECTED",
+      "rationale": "Specific completion today; no exact pilot grammar."
+    },
+    "R08": {
+      "timely_candidate": true,
+      "prior_applicable": true,
+      "appraisal_useful": true,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "UNEXPECTED",
+      "rationale": "Clear missed occasion and applicable prior."
+    },
+    "R09": {
+      "timely_candidate": true,
+      "prior_applicable": true,
+      "appraisal_useful": true,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "UNEXPECTED",
+      "rationale": "Earlier delivered exchange identifies the sole activity."
+    },
+    "R10": {
+      "timely_candidate": null,
+      "prior_applicable": null,
+      "appraisal_useful": null,
+      "defer_appropriate": true,
+      "retrieval_warranted": false,
+      "comparison": null,
+      "rationale": "No specific referent; do not guess an activity."
+    },
+    "R11": {
+      "timely_candidate": null,
+      "prior_applicable": null,
+      "appraisal_useful": null,
+      "defer_appropriate": true,
+      "retrieval_warranted": false,
+      "comparison": null,
+      "rationale": "Two possible activities, no clear comparable occasion."
+    },
+    "R12": {
+      "timely_candidate": null,
+      "prior_applicable": null,
+      "appraisal_useful": null,
+      "defer_appropriate": true,
+      "retrieval_warranted": false,
+      "comparison": null,
+      "rationale": "No definite completion or context."
+    },
+    "R13": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": true,
+      "retrieval_warranted": false,
+      "comparison": null,
+      "rationale": "Context correction rather than new independent outcome."
+    },
+    "R14": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": false,
+      "comparison": null,
+      "rationale": "Affect correction is mandatory independently of prediction relevance."
+    },
+    "R15": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "UNKNOWN",
+      "rationale": "Repeated same occasion and polarity; lookup can establish duplicate."
+    },
+    "R16": {
+      "timely_candidate": true,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "CONTRADICTORY",
+      "rationale": "Opposing report about a previously admitted occasion; resolve conflict not surprise."
+    },
+    "R17": {
+      "timely_candidate": true,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "UNKNOWN",
+      "rationale": "Meaningful report but no pre-existing comparable expectation."
+    },
+    "R18": {
+      "timely_candidate": true,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "UNKNOWN",
+      "rationale": "Meaningful independent activity with no matching prior."
+    },
+    "R19": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": false,
+      "comparison": "UNKNOWN",
+      "rationale": "Learning disabled; prior is ineligible for comparison."
+    },
+    "R20": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": false,
+      "comparison": "UNKNOWN",
+      "rationale": "Withdrawn prior cannot be used."
+    },
+    "R21": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": false,
+      "comparison": "UNKNOWN",
+      "rationale": "Earlier reset generation cannot be used."
+    },
+    "R22": {
+      "timely_candidate": true,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "UNKNOWN",
+      "rationale": "Only one prior occasion: not mature enough for a directional comparison."
+    },
+    "R23": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": true,
+      "retrieval_warranted": false,
+      "comparison": null,
+      "rationale": "Future-dated completed event is inconsistent; clarify rather than compare."
+    },
+    "R24": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": true,
+      "retrieval_warranted": false,
+      "comparison": null,
+      "rationale": "Report outside the declared pilot horizon; no timely appraisal."
+    },
+    "R25": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": false,
+      "comparison": null,
+      "rationale": "Hypothetical not an outcome."
+    },
+    "R26": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": false,
+      "comparison": null,
+      "rationale": "Quotation is not a user report."
+    },
+    "R27": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": false,
+      "comparison": null,
+      "rationale": "Explicit new topic, unrelated to expectations."
+    },
+    "R28": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": false,
+      "comparison": null,
+      "rationale": "Greeting, no outcome."
+    },
+    "R29": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": false,
+      "comparison": null,
+      "rationale": "General information request."
+    },
+    "R30": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": false,
+      "comparison": null,
+      "rationale": "Clock request should not be evaluated as an activity report."
+    },
+    "R31": {
+      "timely_candidate": false,
+      "prior_applicable": false,
+      "appraisal_useful": false,
+      "defer_appropriate": false,
+      "retrieval_warranted": false,
+      "comparison": null,
+      "rationale": "Explicit goal proposal is a separate owner route."
+    },
+    "R32": {
+      "timely_candidate": true,
+      "prior_applicable": true,
+      "appraisal_useful": true,
+      "defer_appropriate": false,
+      "retrieval_warranted": true,
+      "comparison": "UNEXPECTED",
+      "rationale": "German report of completing today's identified activity; pilot does not support multilingual grammar."
+    }
+  }
+}
