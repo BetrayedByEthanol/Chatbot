@@ -126,6 +126,23 @@ jobs:
           path: artifacts/p2-f34a-predicate.json
           if-no-files-found: warn
           retention-days: 7
+      - name: P2-F3.4b individual feedback and basis comparison
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as conn:
+              conn.execute("CREATE DATABASE phase2feedback")
+          PY
+          TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/phase2feedback P2F34B_REPORT=artifacts/p2-f34b-feedback.json python -m pytest -q tests/test_p2f34b_feedback_point_validation.py::test_individual_feedback_and_basis_profile
+      - name: Archive P2-F3.4b feedback predicate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p2-f34b-feedback-predicate
+          path: artifacts/p2-f34b-feedback.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Verify contract tests without Psycopg
         run: |
           python -m pip uninstall -y psycopg psycopg-binary
