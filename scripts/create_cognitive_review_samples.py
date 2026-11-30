@@ -53,7 +53,7 @@ def project_case(case):
         eligible = t["source_eligible"]
         require(type(eligible) is bool, "eligibility must be boolean")
         if eligible:
-            require(isinstance(t["user"], str) and isinstance(t["assistant"], str"),
+            require(isinstance(t["user"], str) and isinstance(t["assistant"], str),
                     "eligible turn must have text")
         else:
             require(t["user"] is None and t["assistant"] is None,
