@@ -1,0 +1,220 @@
+{
+  "version": "p2-r14d.source-cases.v1",
+  "split": "calibration",
+  "annotation_status": "AUTHOR_DRAFT_UNLABELED",
+  "synthetic": true,
+  "cases": [
+    {
+      "id": "C001",
+      "category": "routine",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "Morning.",
+          "assistant": "Good morning.",
+          "source_eligible": true
+        },
+        {
+          "ref": "T2",
+          "user": "Thanks, see you later.",
+          "assistant": "See you.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "C002",
+      "category": "preference",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "For this wiring project, numbered steps help. For cooking I like a single overview.",
+          "assistant": "I'll keep that distinction in mind.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "C003",
+      "category": "setback",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "I intended to practice piano after dinner. I fell asleep on the couch instead.",
+          "assistant": "Was that unusual?",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "C004",
+      "category": "achievement",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "I finally called the repair shop, even though I'd put it off for weeks.",
+          "assistant": "That's a meaningful step.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "C005",
+      "category": "correction",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "I work on Tuesdays.",
+          "assistant": "Got it.",
+          "source_eligible": true
+        },
+        {
+          "ref": "T2",
+          "user": "Sorry, I meant Thursdays, not Tuesdays.",
+          "assistant": "Thanks for correcting that.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "C006",
+      "category": "feedback",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "Your last explanation jumped to the conclusion too fast. The example you just gave helped.",
+          "assistant": "I'll keep the explanation concrete.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "C007",
+      "category": "uncertainty",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "I can't tell whether the room is noisy or I'm just distracted today.",
+          "assistant": "What have you noticed?",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "C008",
+      "category": "followup",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "Next time we talk about my seedlings, ask whether the new lamp helped.",
+          "assistant": "Sure, when we return to that topic.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "C009",
+      "category": "fiction",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "In my short story, the protagonist has a fear of elevators.",
+          "assistant": "What role does it play in the plot?",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "C010",
+      "category": "historical",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "I tried working in the library again.",
+          "assistant": "How did it go?",
+          "source_eligible": true
+        }
+      ],
+      "episodes": [
+        {
+          "ref": "E1",
+          "date": "2026-09-01",
+          "topic": "study",
+          "quote": "At the library I finished two chapters."
+        },
+        {
+          "ref": "E2",
+          "date": "2026-09-08",
+          "topic": "study",
+          "quote": "At home I kept getting interrupted and finished nothing."
+        },
+        {
+          "ref": "E3",
+          "date": "2026-09-15",
+          "topic": "study",
+          "quote": "At the library I finished my notes."
+        }
+      ]
+    },
+    {
+      "id": "C011",
+      "category": "counterexample",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "I might try a different running routine.",
+          "assistant": "What are your options?",
+          "source_eligible": true
+        }
+      ],
+      "episodes": [
+        {
+          "ref": "E1",
+          "date": "2026-09-01",
+          "topic": "running",
+          "quote": "I skipped the evening run after overtime."
+        },
+        {
+          "ref": "E2",
+          "date": "2026-09-08",
+          "topic": "running",
+          "quote": "I skipped the evening run after overtime again."
+        },
+        {
+          "ref": "E3",
+          "date": "2026-09-12",
+          "topic": "running",
+          "quote": "I ran after overtime when a friend came along."
+        }
+      ]
+    },
+    {
+      "id": "C012",
+      "category": "ineligible",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": null,
+          "assistant": null,
+          "source_eligible": false
+        },
+        {
+          "ref": "T2",
+          "user": "Actually that earlier message was shared in error.",
+          "assistant": "Understood.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    }
+  ]
+}

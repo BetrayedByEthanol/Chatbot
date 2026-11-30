@@ -1,0 +1,323 @@
+{
+  "version": "p2-r14d.source-cases.v1",
+  "split": "confirmation-candidate",
+  "annotation_status": "AUTHOR_DRAFT_UNLABELED",
+  "synthetic": true,
+  "cases": [
+    {
+      "id": "N001",
+      "category": "routine",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "What is the capital of Portugal?",
+          "assistant": "Lisbon.",
+          "source_eligible": true
+        },
+        {
+          "ref": "T2",
+          "user": "Got it, thanks.",
+          "assistant": "You're welcome.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "N002",
+      "category": "routine",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "Please convert this file name to lowercase: REPORT.TXT.",
+          "assistant": "report.txt",
+          "source_eligible": true
+        },
+        {
+          "ref": "T2",
+          "user": "Perfect.",
+          "assistant": "",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "N003",
+      "category": "preference",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "For code reviews, please point out correctness problems first. Cosmetic changes can wait.",
+          "assistant": "Understood.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "N004",
+      "category": "preference",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "I liked the diagram for the network layout, but not every explanation needs one.",
+          "assistant": "I'll use diagrams when they add something.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "N005",
+      "category": "setback",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "I missed my language practice because the train was delayed and I got home late.",
+          "assistant": "Could an earlier slot be easier?",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "N006",
+      "category": "achievement",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "I finished the first chapter of my thesis today. Last week I couldn't even start.",
+          "assistant": "What helped you begin?",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "N007",
+      "category": "correction",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "My new job starts on the 12th.",
+          "assistant": "Understood.",
+          "source_eligible": true
+        },
+        {
+          "ref": "T2",
+          "user": "No, the orientation is on the 12th; the actual job starts on the 19th.",
+          "assistant": "Thanks for clarifying.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "N008",
+      "category": "feedback",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "You kept asking the same question after I had answered it.",
+          "assistant": "I should use the answer already given.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "N009",
+      "category": "uncertainty",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "I don't know if switching to a standing desk helped my focus or if this week was just quieter.",
+          "assistant": "We could compare similar days.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "N010",
+      "category": "affect",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "I'm nervous about tomorrow's presentation, but I'm pleased with the slides.",
+          "assistant": "Both can be true.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "N011",
+      "category": "followup",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "If we revisit my budget next week, ask whether the subscription cancellation went through.",
+          "assistant": "I'll keep that in mind for the budget discussion.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "N012",
+      "category": "followup",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "I plan to call my cousin on Sunday.",
+          "assistant": "Hope the call goes well.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "N013",
+      "category": "fiction",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "Imagine a fictional customer who hates all automated assistants.",
+          "assistant": "What happens in your example?",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "N014",
+      "category": "historical",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "How have my attempts at preparing lunch been going?",
+          "assistant": "Let's look at the prior attempts.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": [
+        {
+          "ref": "E1",
+          "date": "2026-09-02",
+          "topic": "lunch",
+          "quote": "I prepared lunch the night before and brought it to work."
+        },
+        {
+          "ref": "E2",
+          "date": "2026-09-09",
+          "topic": "lunch",
+          "quote": "I prepared lunch the night before and brought it again."
+        },
+        {
+          "ref": "E3",
+          "date": "2026-09-16",
+          "topic": "lunch",
+          "quote": "I had no ingredients the night before and bought lunch."
+        }
+      ]
+    },
+    {
+      "id": "N015",
+      "category": "counterexample",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "I'm thinking about taking the bus again.",
+          "assistant": "How has it worked out?",
+          "source_eligible": true
+        }
+      ],
+      "episodes": [
+        {
+          "ref": "E1",
+          "date": "2026-09-03",
+          "topic": "commute",
+          "quote": "The bus was late on a rainy morning."
+        },
+        {
+          "ref": "E2",
+          "date": "2026-09-10",
+          "topic": "commute",
+          "quote": "The bus was late on another rainy morning."
+        },
+        {
+          "ref": "E3",
+          "date": "2026-09-17",
+          "topic": "commute",
+          "quote": "The bus arrived on time despite heavy rain."
+        }
+      ]
+    },
+    {
+      "id": "N016",
+      "category": "retelling",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "I already told you about the lost key on Monday.",
+          "assistant": "Right, the same incident.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": [
+        {
+          "ref": "E1",
+          "date": "2026-09-07",
+          "topic": "keys",
+          "quote": "On Monday I lost my key at the station."
+        },
+        {
+          "ref": "E2",
+          "date": "2026-09-08",
+          "topic": "keys",
+          "quote": "Yesterday's lost key was the one at the station."
+        }
+      ]
+    },
+    {
+      "id": "N017",
+      "category": "topic-switch",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": "The trial recipe failed because I used the wrong pan.",
+          "assistant": "We can try a different pan.",
+          "source_eligible": true
+        },
+        {
+          "ref": "T2",
+          "user": "Unrelated: what does DNS stand for?",
+          "assistant": "Domain Name System.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    },
+    {
+      "id": "N018",
+      "category": "ineligible",
+      "turns": [
+        {
+          "ref": "T1",
+          "user": null,
+          "assistant": null,
+          "source_eligible": false
+        },
+        {
+          "ref": "T2",
+          "user": "Please don't use that earlier message in later reflection.",
+          "assistant": "Understood.",
+          "source_eligible": true
+        }
+      ],
+      "episodes": []
+    }
+  ]
+}
