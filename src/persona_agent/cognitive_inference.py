@@ -13,12 +13,12 @@ from .cognitive_contracts import (
 )
 from .conversation_contracts import ModelMessage
 from .cognitive_wire import (
-    EvidenceSpan, G_GUIDANCE, H_GUIDANCE, I_GUIDANCE, claim_text_field,
+    EvidenceSpan, G_GUIDANCE, H_GUIDANCE, I_GUIDANCE, J_GUIDANCE, claim_text_field,
     evidence_spans, typed_span_schema, validate_wire_proposal,
 )
 
 COGNITIVE_MAX_TOKENS = 2048
-GuidanceVariant = Literal["G", "H", "I"]
+GuidanceVariant = Literal["G", "H", "I", "J"]
 
 
 @dataclass(frozen=True)
@@ -43,12 +43,12 @@ def structured_request(
     work: CognitiveWork, messages: Sequence[ModelMessage], *,
     guidance_variant: GuidanceVariant = "H",
 ) -> StructuredCognitiveRequest:
-    """Alias exact identifiers; I is a scoped candidate, H remains the default."""
-    guidance_by_variant = {"G": G_GUIDANCE, "H": H_GUIDANCE, "I": I_GUIDANCE}
+    """Alias exact identifiers; I/J share a scoped wire, H remains the default."""
+    guidance_by_variant = {"G": G_GUIDANCE, "H": H_GUIDANCE, "I": I_GUIDANCE, "J": J_GUIDANCE}
     if guidance_variant not in guidance_by_variant:
         raise ValueError("unknown cognitive guidance variant")
     guidance = guidance_by_variant[guidance_variant]
-    scoped = guidance_variant == "I"
+    scoped = guidance_variant in ("I", "J")
     evidence=json.loads(messages[-1].content)
     turns={}
     eligible=set()
@@ -71,7 +71,7 @@ def structured_request(
     base_instruction = messages[0].content
     if scoped:
         # Keep the shared safety/range/pattern instructions; remove the
-        # incompatible legacy generic text-field declaration for I only.
+        # incompatible legacy generic text-field declaration for I/J only.
         base_instruction = base_instruction.replace(
             "Each proposal has these fields: kind, subject, temporal_scope, content, "
             "evidence_ref, confidence, trigger_text, expiry_days.",
@@ -158,7 +158,7 @@ def resolve_draft(text: str, request: StructuredCognitiveRequest, work: Cognitiv
 
     by_id={str(row["turn_id"]):row for row in work.turns}
     for proposal in value["proposals"]:
-        scoped = request.guidance_variant == "I"
+        scoped = request.guidance_variant in ("I", "J")
         validate_wire_proposal(proposal, scoped=scoped)
         ref=proposal.pop("evidence_ref")
         if not isinstance(ref,str) or ref not in request.spans:

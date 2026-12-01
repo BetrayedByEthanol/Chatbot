@@ -214,7 +214,7 @@ def test_transport_diagnostic_no_retry(monkeypatch):
 
 
 @pytest.mark.parametrize("case",["valid","empty","intention","alias","quote","schema","subject","limit","stale_lease"])
-@pytest.mark.parametrize("variant",["H","I"])
+@pytest.mark.parametrize("variant",["H","I","J"])
 def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
     dsn,monkeypatch,case,variant,
 ):
@@ -223,11 +223,11 @@ def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
     from persona_agent.cognitive_engine import schedule_cognition,run_cognition
     from persona_agent.operation_contracts import StaleOperation
     from persona_agent.operation_control import reap_stale_operations
-    if variant=="I":
-        # Exercise I through the real leased worker without changing the
-        # production default until behavioral evaluation.
+    if variant in ("I","J"):
+        # Exercise candidates through the real leased worker without
+        # changing the production default until behavioral evaluation.
         monkeypatch.setattr("persona_agent.cognitive_engine.structured_request",
-                            lambda work,messages: structured_request(work,messages,guidance_variant="I"))
+                            lambda work,messages: structured_request(work,messages,guidance_variant=variant))
     user,instance,_=seed(dsn)
     conv=uuid4()
     history=turns(dsn,user,instance,conv,4)
@@ -240,12 +240,12 @@ def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
             body=json.loads(req.data)
             seen.append(body)
             assert body["options"]["num_predict"]==2048
-            from persona_agent.cognitive_wire import H_GUIDANCE,I_GUIDANCE
-            assert (I_GUIDANCE if variant=="I" else H_GUIDANCE) in body["messages"][0]["content"]
+            from persona_agent.cognitive_wire import H_GUIDANCE,I_GUIDANCE,J_GUIDANCE
+            assert {"H":H_GUIDANCE,"I":I_GUIDANCE,"J":J_GUIDANCE}[variant] in body["messages"][0]["content"]
             assert body["format"]["$defs"]["CognitiveProposal"]["anyOf"][0]["properties"][
                 "evidence_ref"]["enum"]==["T1-S1","T2-S1","T3-S1"]
             evidence=json.loads(body["messages"][-1]["content"])
-            if variant=="I":
+            if variant in ("I","J"):
                 assert evidence["current_claim_evidence"]["spans"][0]["text"]==evidence["conversation_context_only"][0]["user"]
             else:
                 assert evidence[0]["evidence_spans"][0]["text"]==evidence[0]["user"]
@@ -263,7 +263,7 @@ def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
             elif case=="intention":
                 value={"proposals":[dict(proposal(),kind="INTENTION",subject="PERSONA",
                                          trigger_text="garden discussion",expiry_days=7)]}
-                if variant=="I":
+                if variant in ("I","J"):
                     value["proposals"][0]["persona_followup"]=value["proposals"][0].pop("content")
             elif case=="stale_lease":
                 conn.execute("UPDATE operations SET lease_until=clock_timestamp()-interval '1 second' WHERE operation_id=%s",
@@ -299,7 +299,7 @@ def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
             "SELECT evidence_turn_id,evidence_quote FROM cognitive_reflections WHERE operation_id=%s",
             (lease.operation_id,)).fetchall()
         input_data=json.loads(seen[0]["messages"][-1]["content"])
-        context=input_data["conversation_context_only"] if variant=="I" else input_data
+        context=input_data["conversation_context_only"] if variant in ("I","J") else input_data
         assert rows==([(history[0].turn_id,context[0]["user"])]
                       if case in ("valid","intention") else [])
         status=conn.execute("SELECT status FROM operations WHERE operation_id=%s",
@@ -408,6 +408,7 @@ def test_structured_prompt_matches_benchmarked_g_greeting():
     h=structured_request(work,_messages(work,span_wire=True),guidance_variant="H")
     assert hashlib.sha256(h.messages[0].content.encode()).hexdigest()=="10560588287174b705c38242643f2444f5f2c6b95d06e35ba16b538b343ce852"
     i=structured_request(work,_messages(work,span_wire=True),guidance_variant="I")
+    assert hashlib.sha256(i.messages[0].content.encode()).hexdigest()=="56c9921c2ef1a5ca84607476745d88463a31554af7901d8b4e0c9f41c11041ab"
     assert "Each proposal has these fields: kind, subject, temporal_scope, content," not in i.messages[0].content
     assert "persona_followup for INTENTION" in i.messages[0].content
     legacy=_messages(work)[0].content
@@ -539,9 +540,10 @@ def test_scoped_i_restores_exact_canonical_proposal(kind,subject,field):
     ("omitted_ref",CognitiveFailureCode.UNKNOWN_SPAN),
     ("invalid_expiry",CognitiveFailureCode.TYPED_INTENTION_METADATA),
 ])
-def test_scoped_i_rejects_mixed_wire_and_ineligible_evidence(mutation,code):
+@pytest.mark.parametrize("variant",["I","J"])
+def test_scoped_i_rejects_mixed_wire_and_ineligible_evidence(mutation,code,variant):
     work,messages=fixture()
-    request=structured_request(work,messages,guidance_variant="I")
+    request=structured_request(work,messages,guidance_variant=variant)
     p=dict(proposal(),kind="INTENTION",subject="PERSONA",trigger_text="garden discussion",expiry_days=7)
     p["persona_followup"]=p.pop("content")
     if mutation=="legacy_content":
@@ -577,3 +579,60 @@ def test_scoped_i_still_checks_snapshot_and_supports_historical_only_draft():
                                     "supporting_episode_ids":["E1","E2"]}]}
     draft=CognitiveDraft.model_validate_json(resolve_draft(json.dumps(raw),request,work))
     assert not draft.proposals and len(draft.patterns)==1
+
+
+@pytest.mark.parametrize("eligible,historical", [(True,True),(True,False),(False,True),(False,False)])
+def test_selectivity_j_changes_only_i_guidance(eligible,historical):
+    from persona_agent.cognitive_wire import I_GUIDANCE,J_GUIDANCE
+    work,messages=fixture(eligible=eligible,historical=historical)
+    control=structured_request(work,messages,guidance_variant="I")
+    candidate=structured_request(work,messages,guidance_variant="J")
+    assert candidate.guidance_variant=="J"
+    assert candidate.messages[0].content==control.messages[0].content.replace(I_GUIDANCE,J_GUIDANCE)
+    assert candidate.messages[0].content!=control.messages[0].content
+    assert json.dumps(candidate.schema)==json.dumps(control.schema)
+    assert candidate.messages[1:]==control.messages[1:]
+    assert candidate.spans==control.spans
+    assert candidate.turns==control.turns and candidate.eligible_turns==control.eligible_turns
+    assert candidate.episodes==control.episodes
+    # Keep the independent historical guidance, all schema bounds and the
+    # existing empty draft semantics. This is not a behavior-quality test.
+    history_line=next(line for line in I_GUIDANCE.splitlines()
+                      if line.startswith("Assess historical patterns separately"))
+    assert history_line in J_GUIDANCE
+    raw={"proposals":[],"patterns":[{"topic":"garden","hypothesis":"Tentative tendency",
+         "supporting_episode_ids":["E1","E2"],"counter_episode_ids":["E3"]}] if historical else []}
+    assert resolve_draft(json.dumps(raw),candidate,work)==resolve_draft(json.dumps(raw),control,work)
+    assert CognitiveDraft.model_validate_json(
+        resolve_draft('{"proposals":[]}',candidate,work)).proposals==()
+
+
+@pytest.mark.parametrize("kind,subject,field", [
+    ("OBSERVATION","USER","content"),("HYPOTHESIS","USER","content"),
+    ("CONCLUSION","CONVERSATION","content"),("QUESTION","CONVERSATION","content"),
+    ("SELF_EVALUATION","PERSONA","persona_assessment"),
+    ("INTENTION","PERSONA","persona_followup"),("INTENTION","CONVERSATION","persona_followup"),
+])
+def test_selectivity_j_canonical_projection_identical_to_i(kind,subject,field):
+    work,messages=fixture()
+    control=structured_request(work,messages,guidance_variant="I")
+    candidate=structured_request(work,messages,guidance_variant="J")
+    p=dict(proposal(),kind=kind,subject=subject)
+    if kind=="INTENTION":
+        p.update(trigger_text="garden discussion",expiry_days=7)
+    p[field]=p.pop("content")
+    raw=json.dumps({"proposals":[p]})
+    assert resolve_draft(raw,candidate,work)==resolve_draft(raw,control,work)
+    draft=CognitiveDraft.model_validate_json(resolve_draft(raw,candidate,work))
+    assert draft.proposals[0].content==p[field]
+    assert draft.proposals[0].evidence_quote==work.turns[0]["input_text"]
+
+
+def test_selectivity_j_does_not_impose_new_proposal_quota_or_heuristic_filter():
+    work,messages=fixture()
+    request=structured_request(work,messages,guidance_variant="J")
+    assert request.schema["properties"]["proposals"]["maxItems"]==5
+    raw={"proposals":[dict(proposal(),content=f"Distinct fixture interpretation {i}")
+                      for i in range(5)]}
+    draft=CognitiveDraft.model_validate_json(resolve_draft(json.dumps(raw),request,work))
+    assert len(draft.proposals)==5

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Matched synthetic G/H/I grounding probe using the actual structured Cognitive path.
+"""Matched synthetic Cognitive grounding/selectivity probe through the structured path.
 
 No database, model repair calls, automatic semantic scores or owner admission.
 Only explicitly synthetic inputs; keep reports, seeds and maps private.
@@ -22,7 +22,8 @@ from review_cognitive_candidates import digest, index, prepare, require, validat
 DEFAULT_CASES = ("R14-01", "R14-21", "R14-22", "R14-28",
                  "R14-30", "R14-33", "R14-37", "R14-40")
 MODELS = ("qwen2.5:7b", "qwen3.5:9b")
-VARIANTS = ("G", "H", "I")
+DEFAULT_VARIANTS = ("G", "H", "I")
+VARIANTS = (*DEFAULT_VARIANTS, "J")
 SCHEDULE_VERSION = "crossed-rotation.v2"
 
 
@@ -77,7 +78,7 @@ def work_for(case):
                          source_digest=sha_json(ctx), turns=turns, pattern_candidates=episodes)
 
 
-def matched_requests(case, variants=VARIANTS):
+def matched_requests(case, variants=DEFAULT_VARIANTS):
     from persona_agent.cognitive_engine import _messages
     from persona_agent.cognitive_inference import structured_request
 
@@ -86,6 +87,8 @@ def matched_requests(case, variants=VARIANTS):
     # Construct both exact controls even if only one is selected. Verify the
     # matched evidence independently of the I projection and schema.
     requested = set(variants) | {"G", "H"}
+    if "J" in requested:
+        requested.add("I")
     requests = {v: structured_request(work, messages, guidance_variant=v)
                 for v in VARIANTS if v in requested}
     g, h = requests["G"], requests["H"]
@@ -119,6 +122,20 @@ def matched_requests(case, variants=VARIANTS):
                     "I changed historical evidence")
         require(scoped.schema != h.schema and scoped.messages[0] != h.messages[0],
                 "I must exercise the scoped wire and guidance")
+    if "J" in requests:
+        from persona_agent.cognitive_wire import I_GUIDANCE, J_GUIDANCE
+
+        control, candidate = requests["I"], requests["J"]
+        require(candidate.messages[0].content == control.messages[0].content.replace(
+                    I_GUIDANCE, J_GUIDANCE)
+                and candidate.messages[0] != control.messages[0],
+                "I/J must differ only in selection guidance")
+        require(json.dumps(candidate.schema) == json.dumps(control.schema)
+                and candidate.messages[1:] == control.messages[1:]
+                and candidate.spans == control.spans and candidate.turns == control.turns
+                and candidate.episodes == control.episodes
+                and candidate.eligible_turns == control.eligible_turns,
+                "J changed scoped wire or evidence")
     return work, {v: requests[v] for v in variants}
 
 
@@ -288,7 +305,7 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--models", nargs="+", default=MODELS)
     parser.add_argument("--cases", nargs="+", default=DEFAULT_CASES)
-    parser.add_argument("--variants", nargs="+", choices=VARIANTS, default=VARIANTS)
+    parser.add_argument("--variants", nargs="+", choices=VARIANTS, default=DEFAULT_VARIANTS)
     parser.add_argument("--repeats", type=int, choices=range(1, 6), default=2)
     parser.add_argument("--seed", type=int, required=True, help="private review blinding seed")
     parser.add_argument("--batch-size", type=int, default=12)
