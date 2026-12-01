@@ -14,6 +14,7 @@ MATRIX = DOCS / "user-story-implementation-matrix.md"
 ROADMAP = DOCS / "development-roadmap.md"
 CHECKLIST = DOCS / "mvp-acceptance-checklist.md"
 REFINEMENT = DOCS / "predictive-user-modeling-refinement.md"
+AUDIT = DOCS / "roadmap-mvp-story-audit-2026-12-02.md"
 STATUSES = ("I", "P", "M")
 
 
@@ -160,7 +161,7 @@ def test_initial_mvp_checklist_preserves_authority_and_matrix_status():
 
 def test_traceability_relative_file_links_exist():
     missing = []
-    for path in (MATRIX, ROADMAP, CHECKLIST, REFINEMENT):
+    for path in (MATRIX, ROADMAP, CHECKLIST, REFINEMENT, AUDIT):
         for link in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", _text(path)):
             if ":" in link:
                 continue  # External URL; anchors/network availability not checked.
@@ -168,3 +169,57 @@ def test_traceability_relative_file_links_exist():
             if not target.exists():
                 missing.append((path.name, link))
     assert not missing, missing
+
+
+
+def test_proposal_decisions_match_primary_crosswalk_and_mvp_register():
+    stories = _stories()
+    text = _text(ROADMAP)
+    decisions = {}
+    seen = []
+    for line in _section(text, "## 5. Proposal", "## 6.").splitlines():
+        if not re.match(r"^\| DEC-\d{2} —", line):
+            continue
+        name, ids, _ = _cells(line)
+        decision = name.split(" —", 1)[0]
+        assert decision not in decisions
+        keys = re.findall(r"\b\d{3}\b", ids)
+        assert keys and len(keys) == len(set(keys))
+        decisions[decision] = set(keys)
+        seen.extend(keys)
+    assert set(decisions) == {f"DEC-{i:02d}" for i in range(1, 8)}
+    proposed = {key for key, story in stories.items() if story[1].startswith("Proposed")}
+    assert Counter(seen) == Counter(proposed)
+
+    crosswalk = {}
+    for line in _section(text, "## 7. Complete", "## 8.").splitlines():
+        if re.match(r"^\| DEC-\d{2} —", line):
+            track, _, _, ids = _cells(line)
+            decision = track.split(" —", 1)[0]
+            assert decision not in crosswalk
+            crosswalk[decision] = set(re.findall(r"\b\d{3}\b", ids))
+    assert decisions == crosswalk
+    for line in _section(_text(CHECKLIST), "## 6. Proposed-only", "## 7.").splitlines():
+        match = re.match(r"^\| PPA-US-(\d{3}) —", line)
+        if match:
+            decision = re.match(r"DEC-\d{2}", _cells(line)[3])
+            assert decision and match[1] in decisions[decision[0]], match[1]
+
+
+def test_capability_gap_definitions_have_unique_complete_inventory():
+    text = _text(ROADMAP)
+    gaps = re.findall(r"^\| (GAP-\d{2}) —", text, re.M)
+    assert Counter(gaps) == Counter(f"GAP-{i:02d}" for i in range(1, 21))
+
+
+def test_current_reconciliation_references_and_original_phase_exit_table():
+    # Keep one discoverable current ledger, without editing historical
+    # anchors or conflating implementation coverage with acceptance.
+    checklist = _text(CHECKLIST)
+    roadmap = _text(ROADMAP)
+    assert len(re.findall(r"^## 2M\. Current reconciliation and continuation checkpoint", checklist, re.M)) == 1
+    for path in (ROADMAP, MATRIX, CHECKLIST):
+        assert "(roadmap-mvp-story-audit-2026-12-02.md)" in _text(path)
+    exits = _section(roadmap, "## 6. Phase exits", "## 7. Complete")
+    phases = re.findall(r"^\| ([0-6]) \|", exits, re.M)
+    assert Counter(phases) == Counter(str(i) for i in range(7))
