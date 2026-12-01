@@ -1,18 +1,18 @@
 # Persistent Persona Agent v2.5.1 — MVP acceptance checklist
 
-**Baseline:** 28 November 2026, `4f12bc0b8b12ea2af0dff95ad759d9e304004576` (merged PR #150). Historical initial checklist: PR #104, 24 November.  
+**Baseline:** 2 December 2026, `8452b83d455308d3934612d5cc3e43dc4e04a953` (merged PR #177). Prior scoped reconciliation: 28 November, #150. Historical initial checklist: PR #104, 24 November.  
 **Authority:** Architecture v2.5.1, §§14, 14.1, 14.2, 18, 24.1; reconciled master user-story backlog, 22 November 2026.  
 **Companions:** [Implementation matrix](user-story-implementation-matrix.md), initial runtime baseline `9c2ce5c47d7e6ba95192a45e146b1571fc591215`, scoped MVP-05 reassessment at PR #124; [Development roadmap](development-roadmap.md).  
-**Disposition:** reconciled technical evidence and outstanding acceptance. Formal A/B/Q/D and Phase 2 decisions remain OPEN. §2L is the current evidence ledger; §§2–2K preserve historical records. No release certification or architecture amendment.
+**Disposition:** [current roadmap/MVP/story audit](roadmap-mvp-story-audit-2026-12-02.md); A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED. §2M is the current reconciliation and continuation checkpoint; §§2–2L preserve historical results. No release certification or architecture amendment.
 
 ## 1. Scope and acceptance decisions
 
 Phase 0–1 is the initial architectural text MVP. Of 43 Phase 0–1 stories, 28 are confirmed or mixed-authority; 15 are proposed-only. Only the confirmed core of mixed stories is mandatory. Full source acceptance criteria and legacy verification candidates remain controlling in the master backlog. This checklist does not adopt new proposal details.
 
-| Gate | Evidence required | Baseline disposition |
+| Gate | Evidence required | Current disposition (§2M) |
 |---|---|---|
-| A — Phase 0 contracts and safety | §14 foundation gate and confirmed story criteria | Bounded technical PASS (#150); formal criterion acceptance OPEN (§2L) |
-| B — Phase 1 responsive text core | §14 live tool/restart gate and confirmed story criteria | Bounded technical/live PASS (#150); broader behavior and formal acceptance OPEN (§2L) |
+| A — Phase 0 contracts and safety | §14 foundation gate and confirmed story criteria | Bounded technical PASS; formal criterion acceptance OPEN (§2M) |
+| B — Phase 1 responsive text core | §14 live tool/restart gate and confirmed story criteria | Bounded technical/live PASS; broader behavior and formal acceptance OPEN (§2M) |
 | Q — Conversational quality | Actual target-model output, independent review and measured performance | Pending complete, accepted evidence and agreed targets |
 | D — Deployment readiness | Applicable identity, permission, data and operational controls | Remote/untrusted deployment blocked; actual scope undecided |
 
@@ -26,7 +26,7 @@ Q is a practical quality acceptance procedure from roadmap MVP-04 and confirmed 
 
 ## 2. Verified historical execution evidence
 
-Sections 2–2K and historical candidate notes in §4 describe results or pending work at their original dates. §2L supersedes their execution and implementation-status statements through PR #150. Historical NOT RUN/PENDING does not mean a merged regression is still unexecuted; no historical formal acceptance is inferred.
+Sections 2–2L and historical candidate notes in §4 describe results or pending work at their original dates. §2M is the current continuation checkpoint, with §2L retained for historical detailed criterion and test evidence. Historical NOT RUN/PENDING does not mean a merged regression is still unexecuted; no historical formal acceptance is inferred.
 
 | Tested revision | CI run | Outcome / limit |
 |---|---|---|
@@ -192,6 +192,8 @@ This supersedes §2J's candidate/NOT RUN execution status for the bounded respon
 
 ## 2L. Current technical evidence and acceptance reconciliation (28 November 2026)
 
+**Historical snapshot:** heading retained for existing traceability links. Later decisions and current execution status are in §2M. Dated candidate/NOT RUN statements in this section are not current scheduling instructions.
+
 **Reviewed main:** `4f12bc0b8b12ea2af0dff95ad759d9e304004576` (merged PR #150). CI applies to the final PR heads listed below (PR merge-ref workflows), not a newly executed run on the resulting main merge SHA. Final head and workflow conclusions were verified against GitHub; recorded historical pass counts are retained, and final #144/#150 PostgreSQL job summaries were inspected. No new runtime or model benchmark execution for this documentation change.
 
 | Work package / PR | Final tested head / merge | PostgreSQL contracts | Live integrated |
@@ -270,6 +272,66 @@ F2.6 merged #157 (`70d2dd2`), final head `0b299eb`: [contracts CI](https://githu
 ### Current story and checklist reconciliation
 
 The [matrix](user-story-implementation-matrix.md) reviews the canonical criteria for US-044/050/083/085 and records their M-to-P changes; no new I or formal acceptance. US-117/118 P; 085 P reflects logical coverage, not physical erasure. US-107 M because periodic drift is not bounded review. All 28 confirmed/mixed Phase 0–1 story checkboxes below remain unchecked: these are operator acceptance, not CI toggles. Existing owner/test pointers plus the current gate evidence above identify technical coverage; individual remaining criteria stay visible. Proposed-only 15 entries remain decisions. No Phase 0–1 MVP scope expansion.
+
+## 2M. Current reconciliation and continuation checkpoint (2 December 2026)
+
+Reviewed main `8452b83d455308d3934612d5cc3e43dc4e04a953` (merged #177).
+The [audit](roadmap-mvp-story-audit-2026-12-02.md) compares all canonical
+story IDs/phase/authority/priority, roadmap assignments and MVP entries.
+All 28 confirmed/mixed initial MVP acceptance items remain unchecked.
+The existing §2L detailed gate evidence remains applicable to the
+tested revisions. This checkpoint supersedes stale execution-order
+and candidate-pending statements, not their original historical facts.
+
+Representative final-head workflow conclusions freshly checked for
+this audit. PASS here refers to workflow success, not every semantic
+criterion or target-model behavioral result; no new run on main.
+
+| Work package / PR | Final head | Contracts | Live integrated |
+|---|---|---|---|
+| F2.6 [#157](https://github.com/BetrayedByEthanol/Chatbot/pull/157) | `0b299ebd452b54f18ee06f0163c7126bdf6c4746` | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46203133196) | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46203133244) |
+| F3.5 [#164](https://github.com/BetrayedByEthanol/Chatbot/pull/164) | `77694e113b5fc21c0329e9d87d484ba48af5e1f8` | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46273644266) | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46273644250) |
+| R1.1–3 [#165](https://github.com/BetrayedByEthanol/Chatbot/pull/165) | `c7a783602443e4fec4a299190e91175b7eb3bd70` | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46302315531) | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46302315643) |
+| R1.4a.3 [#166](https://github.com/BetrayedByEthanol/Chatbot/pull/166) | `b5a3de5f7f1b648ee696941b5a4f083683f9b7d5` | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46321618099) | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46321618109) |
+| R1.4d.4b [#172](https://github.com/BetrayedByEthanol/Chatbot/pull/172) | `7f8839d9990e2e6482415e930bc14a7d72a25b3e` | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46650342240) | No run returned |
+| R1.4c.3 [#176](https://github.com/BetrayedByEthanol/Chatbot/pull/176) | `c62c46ea4cf460e712c4cc73cb7e0bb772ebbe3a` | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46715932852) | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46715932849) |
+| R1.4d.4e [#177](https://github.com/BetrayedByEthanol/Chatbot/pull/177) | `9e4430fb27945f52972f55c7191d92637bbab61c` | [PASS](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46749718930) | No run returned (docs-only PR) |
+
+This audit did not download/re-execute these job artifacts or establish
+new pass counts; existing §2L measured results remain historical.
+The actual #163 0/4 real Cognitive commits failure remains important
+baseline evidence, not a claim that later candidate runs also failed.
+The typed/span candidate and K role mapping improve structural
+contracts; the newer target-host probes are offline synthetic
+generation diagnostics and comparative evaluator ratings. They do
+not independently establish integrated target-model useful commits.
+
+### Gate and deferred-work disposition
+
+| Gate | Current disposition | Remaining evidence |
+|---|---|---|
+| A (Phase 0) | OPEN; bounded technical PASS | Individual confirmed criterion and operator sign-off, applicable deployment boundary |
+| B (Phase 1) | OPEN; bounded technical/live PASS | General pragmatic repair, correction/instruction/time grounding, delivery and scoped owner checks, target environment |
+| Q01–Q08 | OPEN | Current target-model delivered-conversation benchmark, genuine independent ratings/adjudication, held-out and agreed performance targets; Cognitive diagnostic reviews are not a substitute |
+| D | BLOCKED for applicable real-user/untrusted deployment | 07A local auth and 07B2 logical eligibility are bounded evidence; applicable 07B3, DEC-03 policy, account/transport/provider/permission, backup/restore and actual data lifecycle remain open |
+| Phase 2 | BLOCKED formal exit; original bounded §14 technical gate PASS | Broad cognition/affect, source continuity, semantic relevance, independent quality/performance; R1.4d.5 and R1.5 |
+| R1.4d.5a | DEFERRED by operator | Calibration AI adjudication not human-frozen; 24 fresh synthetic cases prepared; provenance, two source-only human reviews and separate human adjudication/freeze outstanding |
+| R1.4d.5b / R1.5 | BLOCKED on outstanding prerequisites for acceptance | Exact frozen matched confirmation and integrated target-model owner/runtime evidence; no waived criteria |
+| Phase 3 | OPEN; bounded 06A–D technical evidence | Proposed P3-F0 local gap review of 16 confirmed stories; no formal exit before Phase 2 and own criteria |
+
+H is still the actual default in `structured_request`. I remains the
+ordinary challenger, K/qwen3.5:9b the provisional confirmation candidate.
+R1.4b multi-source evidence remains deferred. No new numerical threshold
+adopted. The [comparative decision](p2-r14d4e-comparative-candidate-decision.md)
+records the separate H/I/J and J/K diagnostics; the
+[audit checkpoint](roadmap-mvp-story-audit-2026-12-02.md#deferred-cognitive-confirmation--continuation-checkpoint)
+records private artifact fingerprints and exact remaining review tasks.
+
+The architectural MVP is only Phase 0–1. 05/06 historical continuation
+names do not change this. Local synthetic Phase 3 review may proceed
+with applicable owner/authorization guards, without implying accepted
+Phase 0–2 or production readiness. Preserve all original §14 exit gates,
+Q01–Q08, the 28 confirmed/mixed and 15 proposed-only MVP entries.
 
 ## 3. Confirmed Phase 0–1 acceptance items
 
@@ -595,6 +657,6 @@ For every criterion record ID, source criterion, candidate revision, actual test
 
 **Continuation refinement (26 November 2026):** [PRED-ROADMAP-01](predictive-user-modeling-refinement.md) adopts scoped expectation/prediction and approach-learning criteria within existing P2-F1/F2/F3 and later integration/evaluation reviews. It does not add a Phase 0–1 acceptance item, change the existing execution sequence or deployment gates, or promote any acceptance result. P2-F1.1–6 subdivide work without reordering work packages; specific predictive admission checks and verified 07B2 evidence are in §2K. P2-F3 adds held-out relevance-gate measurement; no mandatory predictive prefetch or per-turn verification.
 
-Current sequence: P2-F1.1–6 and P2-F2.1–6 are merged and bounded technical CI PASS (§2L). F3.3 bounded recovery CI PASS; F3.4 paired benchmarks CI PASS with measured suitability bottleneck; F3.4a/b repairs CI PASS with measured gains; F3.5 merged #164; [R1.1–R1.3](p2-r11-r13-cognitive-reliability.md) merged #165. Operator authorized [R1.4a.3 typed/span wire candidate](p2-r14a3-cognitive-wire.md) after targeted G 108/108 validation, with reduced abstention. Typed/span and historical/selection candidates are merged through #176; see [R1.4d.4e comparative decision](p2-r14d4e-comparative-candidate-decision.md) for diagnostic evidence, verification limitations and provisional K/qwen3.5:9b confirmation selection. H remains the runtime default; I remains the ordinary-reflection challenger. Source-only human adjudication (R1.4d.5a), frozen independent semantic confirmation (R1.4d.5b) and R1.5 integrated live target-model acceptance remain open. No quality gate, story status or semantic acceptance promotion. No formal Phase 2 exit. Complete applicable Phase 0–2 criterion and Q acceptance (target-model/independent evidence can run in parallel), then review existing Phase 3 implementation before closing that phase. Maintain continuous foundation regression and address applicable 07B3/DEC-03 governance before real-user or remote deployment. Historical MVP-04A–07B2 implementation sequence remains evidence, not outstanding next work.
+Current sequence (2 December): maintain BASE regression; P2-F1–F3 and R1.1–R1.4d.4e bounded implementation/diagnostic work recorded through #177. See §2M and the [audit](roadmap-mvp-story-audit-2026-12-02.md). R1.4d.5a explicitly deferred; dependent 5b/R1.5 acceptance remains open. H runtime default, K/qwen3.5:9b provisional confirmation candidate, I challenger. Proposed next local review P3-F0 within existing MVP-06: reassess all 16 confirmed Phase 3 stories before proposing new code. A/B and Q01–Q08 remain separate initial MVP obligations; no formal Phase 2 exit and no Phase 3 exit until prerequisites and own criteria satisfied. Applicable D/07B3/DEC-03 governance remains required before real-user or untrusted deployment. Historical MVP-04A–07B2 implementation sequence remains evidence, not outstanding next work.
 
 **Coverage:** 43 unique Phase 0–1 stories: 28 confirmed/mixed (15 Phase 0; 13 Phase 1; I/P/M 13 / 15 / 0), 15 proposed-only (10 Phase 0; 5 Phase 1; I/P/M 1 / 10 / 4). All 43 canonical IDs appear exactly once as primary checklist/decision entries in §§3/6. This document does not execute tests, benchmarks, human review or deployment acceptance.
