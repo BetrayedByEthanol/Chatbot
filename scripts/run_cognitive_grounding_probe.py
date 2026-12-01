@@ -171,6 +171,8 @@ def run_attempt(case, work, request, model, variant, repeat, url, timeout, *, ga
     row = {"attempt_id": uuid4().hex, "case_id": case["id"], "model": model,
            "variant": variant, "repeat": repeat}
     diagnostic = {**row, "calls": 0, "schema_sha256": sha_json(request.schema),
+                  "ordered_schema_sha256": hashlib.sha256(json.dumps(request.schema).encode()).hexdigest(),
+                  "source_context_sha256": sha_json(project_case(case)),
                   "system_sha256": hashlib.sha256(request.messages[0].content.encode()).hexdigest(),
                   "evidence_sha256": sha_json([m.content for m in request.messages[1:]])}
 
@@ -182,6 +184,9 @@ def run_attempt(case, work, request, model, variant, repeat, url, timeout, *, ga
                 and payload["messages"] == [{"role": m.role, "content": m.content} for m in request.messages],
                 "unexpected outbound request")
         diagnostic["request_sha256"] = sha_json(payload)
+        # Reconstruct the Ollama gateway's JSON serialization from the
+        # detached request observer, retaining property order for I.
+        diagnostic["ordered_request_sha256"] = hashlib.sha256(json.dumps(payload).encode()).hexdigest()
         diagnostic["request"] = payload
 
     def response(text, structured):
