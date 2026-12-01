@@ -23,7 +23,7 @@ DEFAULT_CASES = ("R14-01", "R14-21", "R14-22", "R14-28",
                  "R14-30", "R14-33", "R14-37", "R14-40")
 MODELS = ("qwen2.5:7b", "qwen3.5:9b")
 DEFAULT_VARIANTS = ("G", "H", "I")
-VARIANTS = (*DEFAULT_VARIANTS, "J")
+VARIANTS = (*DEFAULT_VARIANTS, "J", "K")
 SCHEDULE_VERSION = "crossed-rotation.v2"
 
 
@@ -87,6 +87,8 @@ def matched_requests(case, variants=DEFAULT_VARIANTS):
     # Construct both exact controls even if only one is selected. Verify the
     # matched evidence independently of the I projection and schema.
     requested = set(variants) | {"G", "H"}
+    if "K" in requested:
+        requested.add("J")
     if "J" in requested:
         requested.add("I")
     requests = {v: structured_request(work, messages, guidance_variant=v)
@@ -136,6 +138,40 @@ def matched_requests(case, variants=DEFAULT_VARIANTS):
                 and candidate.episodes == control.episodes
                 and candidate.eligible_turns == control.eligible_turns,
                 "J changed scoped wire or evidence")
+    if "K" in requests:
+        from copy import deepcopy
+        from persona_agent.cognitive_pattern_wire import (
+            K_HISTORY_GUIDANCE, OLD_HISTORY_GUIDANCE, OLD_PATTERN_FIELDS, NEW_PATTERN_FIELDS,
+        )
+
+        control, candidate = requests["J"], requests["K"]
+        require(candidate.messages[1:] == control.messages[1:]
+                and candidate.spans == control.spans and candidate.turns == control.turns
+                and candidate.episodes == control.episodes
+                and candidate.eligible_turns == control.eligible_turns,
+                "K changed supplied evidence")
+        if len(control.episodes) < 2:
+            require(candidate.messages == control.messages
+                    and json.dumps(candidate.schema) == json.dumps(control.schema),
+                    "K must be identical to J when historical patterns are unavailable")
+        else:
+            expected_system = control.messages[0].content.replace(
+                OLD_PATTERN_FIELDS, NEW_PATTERN_FIELDS).replace(
+                OLD_HISTORY_GUIDANCE, K_HISTORY_GUIDANCE).replace(
+                "For patterns, supporting_episode_ids and counter_episode_ids copy E-number identifiers ",
+                "For patterns, episode_roles keys are exactly the E-number identifiers ",
+            )
+            require(candidate.messages[0].content == expected_system
+                    and candidate.messages[0] != control.messages[0],
+                    "K changed more than historical guidance")
+            before, after = deepcopy(control.schema), deepcopy(candidate.schema)
+            old_pattern = before["$defs"].pop("PatternProposal")
+            new_pattern = after["$defs"].pop("PatternProposal")
+            require(json.dumps(before) == json.dumps(after)
+                    and new_pattern != old_pattern,
+                    "K changed nonhistorical schema")
+            require(list(new_pattern["properties"]["episode_roles"]["properties"]) == list(candidate.episodes),
+                    "K role schema must cover every supplied episode")
     return work, {v: requests[v] for v in variants}
 
 
