@@ -65,9 +65,12 @@ def test_matched_requests_and_valid_canonical_export(probe, source, tmp_path):
                          "supporting_episode_ids": ["E1", "E2"]}]}
     rows, diagnostics = [], []
     for arm in probe.VARIANTS:
+        arm_raw = raw if arm != "K" else {**raw, "patterns": [{
+            "topic": "study", "hypothesis": "Two reported days of study",
+            "episode_roles": {"E1": "SUPPORT", "E2": "SUPPORT"}}]}
         row, report = probe.run_attempt(case, work, requests[arm], "fixture", arm, 1,
                                         "http://localhost:11434", 25,
-                                        gateway_factory=fake_gateway(raw, calls))
+                                        gateway_factory=fake_gateway(arm_raw, calls))
         assert row["status"] == "VALID"
         assert row["proposals"][0]["source_ref"] == "T1"
         assert row["proposals"][0]["evidence_quote"] == "I finished chapter one."
@@ -77,13 +80,17 @@ def test_matched_requests_and_valid_canonical_export(probe, source, tmp_path):
         assert report["calls"] == 1
         rows.append(row)
         diagnostics.append(report)
-    assert len(calls) == 4 and calls[0]["format"] == calls[1]["format"]
+    assert len(calls) == 5 and calls[0]["format"] == calls[1]["format"]
+    assert calls[4]["messages"][1:] == calls[3]["messages"][1:]
+    assert calls[4]["format"]["$defs"]["CognitiveProposal"] == calls[3]["format"]["$defs"]["CognitiveProposal"]
+    assert calls[4]["format"]["$defs"]["PatternProposal"] != calls[3]["format"]["$defs"]["PatternProposal"]
     assert json.dumps(calls[3]["format"]) == json.dumps(calls[2]["format"])
     assert calls[3]["messages"][1:] == calls[2]["messages"][1:]
     assert calls[2]["format"] != calls[1]["format"]
     assert calls[0]["messages"][1:] == calls[1]["messages"][1:]
     assert diagnostics[0]["evidence_sha256"] == diagnostics[1]["evidence_sha256"]
-    assert len({d["system_sha256"] for d in diagnostics}) == 4
+    assert len({d["system_sha256"] for d in diagnostics}) == 5
+    assert diagnostics[4]["evidence_sha256"] == diagnostics[3]["evidence_sha256"]
     assert diagnostics[3]["evidence_sha256"] == diagnostics[2]["evidence_sha256"]
     assert diagnostics[3]["ordered_schema_sha256"] == diagnostics[2]["ordered_schema_sha256"]
     assert len({d["source_context_sha256"] for d in diagnostics}) == 1
@@ -94,8 +101,8 @@ def test_matched_requests_and_valid_canonical_export(probe, source, tmp_path):
     counts = probe.export(output, json.dumps(source).encode(), selected, rows,
                           {"experiment_id": "test", "attempts": diagnostics},
                           ["fixture"], 1, 123, 1, variants=probe.VARIANTS)
-    assert counts == {"attempts": 4, "valid": 4, "rejected": 0,
-                      "ordinary_proposals": 4, "historical_patterns": 4}
+    assert counts == {"attempts": 5, "valid": 5, "rejected": 0,
+                      "ordinary_proposals": 5, "historical_patterns": 5}
     # Reuse the actual aggregator's inventory and batch reconstruction.
     import aggregate_cognitive_reviews as agg
     src, ss = agg.read(output / "normalized-source.json")
@@ -104,7 +111,7 @@ def test_matched_requests_and_valid_canonical_export(probe, source, tmp_path):
     originals = {name: agg.digest(output / name) for name in ("original-source.json", "probe-report.json")}
     loaded, mapping, packets, drafts, _ = agg.load_experiment(
         src, ss, attempts, ats, manifest, ms, originals, output / "batches")
-    assert len(loaded) == len(mapping) == len(drafts) == len(packets) == 4
+    assert len(loaded) == len(mapping) == len(drafts) == len(packets) == 5
     assert manifest["variants"] == list(probe.VARIANTS)
     assert all(packet["status"] == "UNREVIEWED" and len(packet["items"]) == 1
                for packet, _ in packets.values())
@@ -160,7 +167,7 @@ def test_probe_rejects_bad_source(probe, source, mutation):
         probe.select_source(source, ids)
 
 
-@pytest.mark.parametrize("variants", [("G","H"),("G","H","I"),("H","I"),("H","I","J"),("I","J")])
+@pytest.mark.parametrize("variants", [("G","H"),("G","H","I"),("H","I"),("H","I","J"),("I","J"),("J","K")])
 def test_probe_crosses_model_position_and_first_arm(probe, variants):
     from collections import Counter
     models=("m1","m2")
@@ -237,3 +244,23 @@ def test_probe_j_abstention_history_and_followup_export(probe, source, raw):
         assert row["status"]=="VALID" and diagnostic["calls"]==1
         results.append((row["proposals"],row["patterns"]))
     assert results[0]==results[1]
+
+
+def test_probe_k_no_history_is_exact_j_control(probe, source):
+    case=source["cases"][0]
+    case["episodes"]=[]
+    _,requests=probe.matched_requests(case,("J","K"))
+    assert requests["J"].messages==requests["K"].messages
+    assert json.dumps(requests["J"].schema)==json.dumps(requests["K"].schema)
+    assert requests["K"].schema["properties"]["patterns"]["maxItems"]==0
+
+
+def test_probe_k_rejects_incomplete_roles_without_salvage(probe, source):
+    case=source["cases"][0]
+    work,requests=probe.matched_requests(case,("J","K"))
+    raw={"proposals":[], "patterns":[{"topic":"study","hypothesis":"Two reported days",
+                                     "episode_roles":{"E1":"SUPPORT"}}]}
+    row,diag=probe.run_attempt(case,work,requests["K"],"fixture","K",1,
+                               "http://localhost:11434",25,gateway_factory=fake_gateway(raw,[]))
+    assert row["status"]=="REJECTED" and row["failure_code"]=="INVALID_PATTERN_ROLES"
+    assert "patterns" not in row and "proposals" not in row and diag["calls"]==1

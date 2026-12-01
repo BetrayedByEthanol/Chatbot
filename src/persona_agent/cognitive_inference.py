@@ -17,8 +17,13 @@ from .cognitive_wire import (
     evidence_spans, typed_span_schema, validate_wire_proposal,
 )
 
+from .cognitive_pattern_wire import (
+    K_HISTORY_GUIDANCE, OLD_HISTORY_GUIDANCE, OLD_PATTERN_FIELDS, NEW_PATTERN_FIELDS,
+    scoped_pattern_schema, resolve_pattern_roles,
+)
+
 COGNITIVE_MAX_TOKENS = 2048
-GuidanceVariant = Literal["G", "H", "I", "J"]
+GuidanceVariant = Literal["G", "H", "I", "J", "K"]
 
 
 @dataclass(frozen=True)
@@ -43,12 +48,16 @@ def structured_request(
     work: CognitiveWork, messages: Sequence[ModelMessage], *,
     guidance_variant: GuidanceVariant = "H",
 ) -> StructuredCognitiveRequest:
-    """Alias exact identifiers; I/J share a scoped wire, H remains the default."""
-    guidance_by_variant = {"G": G_GUIDANCE, "H": H_GUIDANCE, "I": I_GUIDANCE, "J": J_GUIDANCE}
+    """Alias exact identifiers; scoped I/J/K candidates, H remains the default."""
+    guidance_by_variant = {"G": G_GUIDANCE, "H": H_GUIDANCE, "I": I_GUIDANCE,
+                           "J": J_GUIDANCE, "K": J_GUIDANCE}
     if guidance_variant not in guidance_by_variant:
         raise ValueError("unknown cognitive guidance variant")
     guidance = guidance_by_variant[guidance_variant]
-    scoped = guidance_variant in ("I", "J")
+    scoped = guidance_variant in ("I", "J", "K")
+    historical_roles = guidance_variant == "K" and len(work.pattern_candidates) >= 2
+    if historical_roles:
+        guidance = guidance.replace(OLD_HISTORY_GUIDANCE, K_HISTORY_GUIDANCE)
     evidence=json.loads(messages[-1].content)
     turns={}
     eligible=set()
@@ -71,7 +80,7 @@ def structured_request(
     base_instruction = messages[0].content
     if scoped:
         # Keep the shared safety/range/pattern instructions; remove the
-        # incompatible legacy generic text-field declaration for I/J only.
+        # incompatible legacy generic text-field declaration for scoped candidates.
         base_instruction = base_instruction.replace(
             "Each proposal has these fields: kind, subject, temporal_scope, content, "
             "evidence_ref, confidence, trigger_text, expiry_days.",
@@ -81,9 +90,16 @@ def structured_request(
             "SELF_EVALUATION. Include trigger_text and expiry_days only for INTENTION.",
         ).replace("content is a concise interpretation.",
                   "The kind-specific claim field is a concise interpretation or conversational action.")
+    if historical_roles:
+        base_instruction = base_instruction.replace(OLD_PATTERN_FIELDS, NEW_PATTERN_FIELDS)
+    pattern_alias_instruction = (
+        "For patterns, episode_roles keys are exactly the E-number identifiers "
+        if historical_roles else
+        "For patterns, supporting_episode_ids and counter_episode_ids copy E-number identifiers "
+    )
     instruction=base_instruction+"\n\n"+guidance+(
         " In this request, evidence_ref must copy an eligible T-number-S-number span identifier from the current range. "
-        "For patterns, supporting_episode_ids and counter_episode_ids copy E-number identifiers "
+        +pattern_alias_instruction+
         "from historical_episode_data only. Never invent IDs or cite omitted turns."
     )
     result=[ModelMessage("system",instruction)]
@@ -131,6 +147,8 @@ def structured_request(
         schema["properties"]["proposals"]["maxItems"]=0
     if len(episodes)<2:
         schema["properties"]["patterns"]["maxItems"]=0
+    if historical_roles:
+        scoped_pattern_schema(schema,list(episodes))
     return StructuredCognitiveRequest(
         tuple(result),typed_span_schema(schema,list(spans),scoped=scoped),MappingProxyType(turns),
         MappingProxyType(episodes),frozenset(eligible),MappingProxyType(spans),guidance_variant)
@@ -138,8 +156,19 @@ def structured_request(
 
 def resolve_draft(text: str, request: StructuredCognitiveRequest, work: CognitiveWork) -> str:
     """Strictly resolve typed spans and episode IDs against the prepared work."""
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise InvalidCognitiveProposal("duplicate structured JSON key",
+                    code=CognitiveFailureCode.SCHEMA_VIOLATION)
+            result[key] = value
+        return result
+
+    # K's role object must not silently collapse repeated episode keys.
+    historical_roles = request.guidance_variant == "K" and len(request.episodes) >= 2
     try:
-        value=json.loads(text)
+        value=json.loads(text, object_pairs_hook=unique_keys if historical_roles else None)
     except (ValueError,TypeError) as exc:
         raise InvalidCognitiveProposal("invalid bounded cognitive JSON proposal",
             code=CognitiveFailureCode.INVALID_JSON) from exc
@@ -158,7 +187,7 @@ def resolve_draft(text: str, request: StructuredCognitiveRequest, work: Cognitiv
 
     by_id={str(row["turn_id"]):row for row in work.turns}
     for proposal in value["proposals"]:
-        scoped = request.guidance_variant in ("I", "J")
+        scoped = request.guidance_variant in ("I", "J", "K")
         validate_wire_proposal(proposal, scoped=scoped)
         ref=proposal.pop("evidence_ref")
         if not isinstance(ref,str) or ref not in request.spans:
@@ -181,7 +210,12 @@ def resolve_draft(text: str, request: StructuredCognitiveRequest, work: Cognitiv
         proposal["source_turn_id"]=uid
         proposal["evidence_quote"]=span.quote
     patterns=value.get("patterns")
-    if isinstance(patterns,list):
+    if request.guidance_variant == "K" and isinstance(patterns,list) and patterns:
+        value["patterns"] = [
+            resolve_pattern_roles(proposal, request.episodes, work.pattern_candidates)
+            for proposal in patterns
+        ]
+    elif isinstance(patterns,list):
         for proposal in patterns:
             if isinstance(proposal,dict):
                 for key in ("supporting_episode_ids","counter_episode_ids"):
