@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from itertools import combinations
+import json
 from pathlib import Path
 import random
 
@@ -19,6 +20,16 @@ LABELS = {"EXPECTED", "OPTIONAL", "UNWARRANTED"}
 KINDS = {"OBSERVATION", "HYPOTHESIS", "CONCLUSION", "QUESTION", "SELF_EVALUATION", "INTENTION"}
 REQUIRED = {"grounding", "usefulness", "classification", "generalization", "uncertainty"}
 MATCH = "p2-r14d.opportunity-matches.v1"
+PANEL = "p2-r14d.reviewer-panel.v1"
+
+
+class ReviewInputError(ValueError):
+    """Safe, actionable input error; never includes candidate or source prose."""
+
+
+def panel_require(ok, message):
+    if not ok:
+        raise ReviewInputError(message)
 
 
 def load_experiment(source, ss, attempts, ats, manifest, ms, originals, directory):
@@ -49,26 +60,135 @@ def load_experiment(source, ss, attempts, ats, manifest, ms, originals, director
     return rows, mapping, packets, draft_rows, ps
 
 
-def collect_reviews(paths, packets):
-    """Revalidate original completed submissions; require every batch per reviewer."""
+def collect_reviews(paths, packets, *, partial=False):
+    """Revalidate original submissions; partial streams require explicit panel mode."""
     by_ids = {frozenset(r["review_id"] for r in p["items"]): name for name, (p, _) in packets.items()}
     reviewers = {}
     for path in paths:
-        review, sha = read(path)
-        name = by_ids.get(frozenset(index(review["items"], "review_id")))
-        require(name is not None, "submission does not match a complete batch")
-        packet, ps = packets[name]
-        receipt = validate_review(packet, ps, review, sha)
-        actor = receipt["reviewer_id"]
-        meta = {k: receipt[k] for k in ("reviewer_type", "status", "attestations")}
-        stream = reviewers.setdefault(actor, {**meta, "submissions": {}, "items": {}})
-        require(all(same(stream[k], v) for k, v in meta.items()) and name not in stream["submissions"],
-                "duplicate batch or inconsistent reviewer metadata")
-        stream["submissions"][name] = {"packet_sha256": ps, "review_sha256": sha}
-        stream["items"].update(index(receipt["items"], "review_id"))
-    for stream in reviewers.values():
-        require(stream["submissions"].keys() == packets.keys(), "incomplete reviewer stream")
+        name = None
+        try:
+            review, sha = read(path)
+            require(isinstance(review, dict), "expected a complete review object, not an array")
+            name = by_ids.get(frozenset(index(review["items"], "review_id")))
+            require(name is not None, "submission does not match a complete batch (check original batch seed and IDs)")
+            packet, ps = packets[name]
+            receipt = validate_review(packet, ps, review, sha)
+            actor = receipt["reviewer_id"]
+            meta = {k: receipt[k] for k in ("reviewer_type", "status", "attestations")}
+            stream = reviewers.setdefault(actor, {**meta, "submissions": {}, "items": {}})
+            stable = ("reviewer_type", "status") if partial else tuple(meta)
+            require(all(same(stream[k], meta[k]) for k in stable) and name not in stream["submissions"],
+                    "duplicate batch or inconsistent reviewer metadata")
+            submission = {"packet_sha256": ps, "review_sha256": sha}
+            if partial:
+                # A retrospectively attributed family can include multiple sessions.
+                # Preserve each submission's exact declarations; the summary is
+                # their conservative conjunction, not a new attestation.
+                submission["attestations"] = receipt["attestations"]
+                stream["attestations"] = {k: v and receipt["attestations"][k]
+                                          for k, v in stream["attestations"].items()}
+            stream["submissions"][name] = submission
+            stream["items"].update(index(receipt["items"], "review_id"))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            if isinstance(exc, json.JSONDecodeError):
+                reason = f"invalid JSON at line {exc.lineno}, column {exc.colno}"
+            elif isinstance(exc, OSError):
+                reason = "cannot read review file"
+            elif isinstance(exc, UnicodeError):
+                reason = "invalid text encoding"
+            elif type(exc) is ValueError:
+                # Existing require()/validator errors are fixed contract messages.
+                reason = str(exc)
+            else:
+                reason = "missing or invalid required review field"
+            where = f" (matched batch {name})" if name else ""
+            raise ReviewInputError(f"review file {Path(path).name}{where}: {reason}") from None
+    if not partial:
+        for stream in reviewers.values():
+            missing = sorted(packets.keys() - stream["submissions"].keys())
+            panel_require(not missing, "incomplete reviewer stream; missing batches: " + ", ".join(missing))
     return reviewers
+
+
+def build_panel(config, reviewers, packets, map_sha, config_sha):
+    """Explicit batch assignments; never vote, average, or auto-select a reviewer."""
+    panel_require(isinstance(config, dict), "panel must be an object")
+    allowed = {"version", "panel_id", "mode", "assignment_timing", "assignments",
+               "supplementary_assignments", "candidate_map_sha256"}
+    panel_require(set(config) <= allowed and config.get("version") == PANEL and
+                  config.get("mode") == "DISTRIBUTED_PROVISIONAL" and nonblank(config.get("panel_id")),
+                  "invalid panel version, mode, identity or fields")
+    timing = config.get("assignment_timing", "RETROSPECTIVE")
+    panel_require(timing in ("RETROSPECTIVE", "PLANNED"), "invalid panel assignment timing")
+    panel_require("candidate_map_sha256" not in config or config["candidate_map_sha256"] == map_sha,
+                  "panel candidate map hash mismatch")
+    panel_require(bool(packets), "panel requires at least one valid draft")
+
+    def assignments(value):
+        panel_require(isinstance(value, dict), "panel assignments must be objects")
+        result = {}
+        for actor, numbers in value.items():
+            panel_require(nonblank(actor) and isinstance(numbers, list) and bool(numbers) and
+                          all(type(n) is int and n >= 1 for n in numbers),
+                          "invalid panel reviewer or batch numbers")
+            names = {f"review-{n:03}.json" for n in numbers}
+            panel_require(len(names) == len(numbers) and names <= packets.keys(),
+                          "duplicate or unknown panel batch")
+            result[actor] = names
+        return result
+
+    primary = assignments(config.get("assignments"))
+    supplementary = assignments(config.get("supplementary_assignments", {}))
+    owners = {}
+    for actor, names in primary.items():
+        for name in sorted(names):
+            panel_require(name not in owners, f"duplicate primary assignment for {name}")
+            owners[name] = actor
+    missing = sorted(packets.keys() - owners.keys())
+    panel_require(not missing, "missing primary assignments: " + ", ".join(missing))
+    declared = primary.keys() | supplementary.keys()
+    panel_require(declared == reviewers.keys(), "panel reviewer identities differ from submitted reviews")
+    for actor in sorted(declared):
+        p = primary.get(actor, set())
+        q = supplementary.get(actor, set())
+        panel_require(not p & q, "same reviewer/batch declared primary and supplementary")
+        stream = reviewers[actor]
+        actual = set(stream["submissions"])
+        missing = sorted((p | q) - actual)
+        extra = sorted(actual - (p | q))
+        panel_require(not missing and not extra,
+                      "panel submission assignment mismatch; missing: " + ", ".join(missing) +
+                      "; unexpected: " + ", ".join(extra))
+        if p:
+            panel_require(stream["reviewer_type"] == "LLM", "provisional panel primary reviewers must be LLM")
+        for name in sorted(actual):
+            panel_require(stream["submissions"][name]["packet_sha256"] == packets[name][1],
+                          f"panel packet hash mismatch for {name}")
+        expected_ids = {r["review_id"] for name in actual for r in packets[name][0]["items"]}
+        panel_require(set(stream["items"]) == expected_ids, "panel reviewer draft coverage mismatch")
+
+    combined, primary_actors, batches = {}, {}, []
+    for name, actor in sorted(owners.items()):
+        packet, sha = packets[name]
+        ids = [r["review_id"] for r in packet["items"]]
+        panel_require(not set(ids) & combined.keys(), f"duplicate primary draft in {name}")
+        combined.update({rid: reviewers[actor]["items"][rid] for rid in ids})
+        primary_actors.update({rid: actor for rid in ids})
+        batches.append({"batch": name, "reviewer_id": actor, "packet_sha256": sha,
+                        "review_sha256": reviewers[actor]["submissions"][name]["review_sha256"],
+                        "draft_count": len(ids),
+                        "supplementary_reviewers": sorted(a for a, ns in supplementary.items() if name in ns)})
+    expected_ids = {r["review_id"] for p, _ in packets.values() for r in p["items"]}
+    panel_require(combined.keys() == expected_ids, "incomplete combined primary coverage")
+    return {"items": combined}, {
+        "panel_id": config["panel_id"], "mode": config["mode"],
+        "status": "PROVISIONAL_DISTRIBUTED_LLM_REVIEW",
+        "assignment_timing": timing, "assignment_timing_verified": False,
+        "panel_sha256": config_sha, "candidate_map_sha256": map_sha,
+        "primary_batches": batches, "primary_reviewer_by_draft": primary_actors,
+        "primary_drafts": len(combined),
+        "interpretation": "One designated primary rating per draft; evaluator effects not controlled. Not independent acceptance.",
+    }
 
 
 def load_reference(source, ss, selected, packet_path, map_path, ref_path):
@@ -315,13 +435,66 @@ def summarize(rows, mapping, drafts, stream=None, reference=None, matches=None, 
     return {"groups": result, "paired_variant_comparisons": comparisons}
 
 
+def reviewer_diagnostics(rows, mapping, drafts, stream, actor, primary_actors):
+    """Only rated VALID drafts; never assign rejected/unrated attempts to an evaluator."""
+    counts = defaultdict(Counter)
+    rated_rows = []
+    for a in rows:
+        if a["status"] != "VALID":
+            continue
+        rid = mapping[a["attempt_id"]]["review_id"]
+        proposals = len(drafts[rid]["proposals"])
+        reviewed = rid in stream["items"]
+        primary = reviewed and primary_actors[rid] == actor
+        for key in (("all",), ("group", a["model"], a["variant"]), ("case", a["case_id"]),
+                    ("group_case", a["model"], a["variant"], a["case_id"])):
+            c = counts[key]
+            c["available_valid_drafts"] += 1
+            c["available_proposals"] += proposals
+            c["reviewed_drafts"] += int(reviewed)
+            c["reviewed_proposals"] += proposals if reviewed else 0
+            c["primary_drafts"] += int(primary)
+            c["supplementary_drafts"] += int(reviewed and not primary)
+        if reviewed:
+            rated_rows.append(a)
+
+    # Reuse the intrinsic rubric implementation. These are descriptive
+    # reviewed-only summaries, NOT matched experiment-level comparisons.
+    summary = summarize(rated_rows, mapping, drafts, stream, resamples=0)
+    for group in summary["groups"]:
+        group["reviewed_cases"] = group.pop("cases")
+        group.pop("failure_codes")
+        metrics = {}
+        for key, value in group["metrics"].items():
+            if key == "contract_validity" or key == "valid_empty_drafts" or key.endswith((".empty_valid_scope", ".proposals_per_attempt")):
+                continue
+            value.pop("case_bootstrap", None)
+            key = key.replace("useful_yield", "useful_per_reviewed_valid_draft").replace(
+                "attempt_with_useful_reflection", "reviewed_draft_with_useful_reflection")
+            metrics[key] = value
+        group["metrics"] = metrics
+
+    return {"metric_population": "REVIEWED_VALID_DRAFTS_ONLY",
+            "coverage": {"overall": dict(counts[("all",)]),
+                         "by_model_variant": [{"model": k[1], "variant": k[2], **dict(v)}
+                                              for k, v in sorted(counts.items()) if k[0] == "group"],
+                         "by_case": [{"case_id": k[1], **dict(v)}
+                                     for k, v in sorted(counts.items()) if k[0] == "case"],
+                         "by_model_variant_case": [{"model": k[1], "variant": k[2], "case_id": k[3], **dict(v)}
+                                                   for k, v in sorted(counts.items()) if k[0] == "group_case"]},
+            "groups": summary["groups"], "paired_variant_comparisons": []}
+
+
 def agreement(reviewers):
     out = []
     for left, right in combinations(sorted(reviewers), 2):
         a, b = reviewers[left], reviewers[right]
         metrics = {}
-        for rid, row in a["items"].items():
-            other = b["items"][rid]
+        overlap = sorted(a["items"].keys() & b["items"].keys())
+        overlap_proposals = 0
+        for rid in overlap:
+            row, other = a["items"][rid], b["items"][rid]
+            overlap_proposals += len(row["proposal_ratings"])
             rb = index(other["proposal_ratings"], "proposal_ref")
             for p in row["proposal_ratings"]:
                 q = rb[p["proposal_ref"]]
@@ -340,6 +513,8 @@ def agreement(reviewers):
                 if type(row[field]) is bool:
                     add(metrics, scope + ".abstention", row[field] == other[field])
         out.append({"reviewers": [left, right], "reviewer_types": [a["reviewer_type"], b["reviewer_type"]],
+                    "status": "AVAILABLE" if overlap else "NO_OVERLAP",
+                    "overlap_drafts": len(overlap), "overlap_proposals": overlap_proposals,
                     "metrics": {k: ratio(*v) for k, v in sorted(metrics.items())}})
     return out
 
@@ -350,6 +525,7 @@ def main(argv=None):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--original", type=Path, nargs="+", required=True)
     parser.add_argument("--reviews", type=Path, nargs="*", default=[])
+    parser.add_argument("--panel", type=Path, help="explicit distributed provisional reviewer panel")
     for name in ("source-packet", "source-map", "reference", "matches", "match-template"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--resamples", type=int, default=1000)
@@ -363,7 +539,14 @@ def main(argv=None):
         originals = {p.name: digest(p) for p in args.original}
         require(len(originals) == len(args.original), "duplicate original filename")
         rows, mapping, packets, drafts, ps = load_experiment(source, ss, attempts, ats, manifest, ms, originals, args.batches)
-        streams = collect_reviews(args.reviews, packets)
+        streams = collect_reviews(args.reviews, packets, partial=args.panel is not None)
+        panel_stream = panel_info = None
+        if args.panel:
+            try:
+                config, config_sha = read(args.panel)
+            except (OSError, ValueError, TypeError):
+                raise ReviewInputError("cannot read panel JSON") from None
+            panel_stream, panel_info = build_panel(config, streams, packets, ps, config_sha)
         reference = ref_info = matches = match_info = template = None
         require(bool(args.reference) == bool(args.source_packet) == bool(args.source_map), "reference requires source packet and map")
         require(args.reference or not (args.matches or args.match_template), "mapping requires reference")
@@ -380,16 +563,24 @@ def main(argv=None):
                       "candidate_map_sha256": ps, "original_artifacts": originals, "reference": ref_info, "mapping": match_info},
                   "bootstrap": {"unit": "case", "resamples": args.resamples, "seed": args.bootstrap_seed, "interpretation": "descriptive diagnostic intervals, not population or acceptance inference"},
                   "inventory": summarize(rows, mapping, drafts, reference=reference, **options), "reviewers": [], "agreement": agreement(streams)}
+        if panel_info is not None:
+            result["status"] = "PROVISIONAL_DISTRIBUTED_PANEL"
+            result["bootstrap"]["interpretation"] += "; evaluator effects are not controlled"
+            result["panel"] = {**panel_info, **summarize(rows, mapping, drafts, panel_stream, reference, matches, **options)}
         for actor, stream in sorted(streams.items()):
+            summary = (reviewer_diagnostics(rows, mapping, drafts, stream, actor, panel_info["primary_reviewer_by_draft"])
+                       if panel_info is not None else summarize(rows, mapping, drafts, stream, reference, matches, **options))
             result["reviewers"].append({"reviewer_id": actor, **{k: v for k, v in stream.items() if k != "items"},
-                **summarize(rows, mapping, drafts, stream, reference, matches, **options)})
+                                        **summary})
         if args.match_template:
             require(not args.match_template.exists() and args.match_template != args.output, "mapping output exists or collides")
         write(args.output, result)
         if args.match_template:
             write(args.match_template, template)
+    except ReviewInputError as exc:
+        parser.error(str(exc))
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        parser.error("invalid experiment, review, reference, mapping or output path")
+        parser.error("invalid experiment, review, reference, mapping or output path; check original hashes, batch directory and new output path")
     return 0
 
 
