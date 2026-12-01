@@ -214,14 +214,20 @@ def test_transport_diagnostic_no_retry(monkeypatch):
 
 
 @pytest.mark.parametrize("case",["valid","empty","intention","alias","quote","schema","subject","limit","stale_lease"])
+@pytest.mark.parametrize("variant",["H","I"])
 def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
-    dsn,monkeypatch,case,
+    dsn,monkeypatch,case,variant,
 ):
     import psycopg
     from test_phase2_cognition import seed,turns,call,platform,claim,cancel_pending
     from persona_agent.cognitive_engine import schedule_cognition,run_cognition
     from persona_agent.operation_contracts import StaleOperation
     from persona_agent.operation_control import reap_stale_operations
+    if variant=="I":
+        # Exercise I through the real leased worker without changing the
+        # production default until behavioral evaluation.
+        monkeypatch.setattr("persona_agent.cognitive_engine.structured_request",
+                            lambda work,messages: structured_request(work,messages,guidance_variant="I"))
     user,instance,_=seed(dsn)
     conv=uuid4()
     history=turns(dsn,user,instance,conv,4)
@@ -234,12 +240,15 @@ def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
             body=json.loads(req.data)
             seen.append(body)
             assert body["options"]["num_predict"]==2048
-            from persona_agent.cognitive_wire import H_GUIDANCE
-            assert H_GUIDANCE in body["messages"][0]["content"]
+            from persona_agent.cognitive_wire import H_GUIDANCE,I_GUIDANCE
+            assert (I_GUIDANCE if variant=="I" else H_GUIDANCE) in body["messages"][0]["content"]
             assert body["format"]["$defs"]["CognitiveProposal"]["anyOf"][0]["properties"][
                 "evidence_ref"]["enum"]==["T1-S1","T2-S1","T3-S1"]
             evidence=json.loads(body["messages"][-1]["content"])
-            assert evidence[0]["evidence_spans"][0]["text"]==evidence[0]["user"]
+            if variant=="I":
+                assert evidence["current_claim_evidence"]["spans"][0]["text"]==evidence["conversation_context_only"][0]["user"]
+            else:
+                assert evidence[0]["evidence_spans"][0]["text"]==evidence[0]["user"]
             value={"proposals":[proposal()]}
             if case=="empty":
                 value={"proposals":[]}
@@ -254,6 +263,8 @@ def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
             elif case=="intention":
                 value={"proposals":[dict(proposal(),kind="INTENTION",subject="PERSONA",
                                          trigger_text="garden discussion",expiry_days=7)]}
+                if variant=="I":
+                    value["proposals"][0]["persona_followup"]=value["proposals"][0].pop("content")
             elif case=="stale_lease":
                 conn.execute("UPDATE operations SET lease_until=clock_timestamp()-interval '1 second' WHERE operation_id=%s",
                              (lease.operation_id,))
@@ -287,7 +298,9 @@ def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
         rows=conn.execute(
             "SELECT evidence_turn_id,evidence_quote FROM cognitive_reflections WHERE operation_id=%s",
             (lease.operation_id,)).fetchall()
-        assert rows==([(history[0].turn_id,json.loads(seen[0]["messages"][-1]["content"])[0]["user"])]
+        input_data=json.loads(seen[0]["messages"][-1]["content"])
+        context=input_data["conversation_context_only"] if variant=="I" else input_data
+        assert rows==([(history[0].turn_id,context[0]["user"])]
                       if case in ("valid","intention") else [])
         status=conn.execute("SELECT status FROM operations WHERE operation_id=%s",
                             (lease.operation_id,)).fetchone()[0]
