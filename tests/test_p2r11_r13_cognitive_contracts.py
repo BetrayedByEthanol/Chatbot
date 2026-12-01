@@ -234,6 +234,8 @@ def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
             body=json.loads(req.data)
             seen.append(body)
             assert body["options"]["num_predict"]==2048
+            from persona_agent.cognitive_wire import H_GUIDANCE
+            assert H_GUIDANCE in body["messages"][0]["content"]
             assert body["format"]["$defs"]["CognitiveProposal"]["anyOf"][0]["properties"][
                 "evidence_ref"]["enum"]==["T1-S1","T2-S1","T3-S1"]
             evidence=json.loads(body["messages"][-1]["content"])
@@ -388,8 +390,35 @@ def test_structured_prompt_matches_benchmarked_g_greeting():
     work=replace(work,turns=tuple(dict(row,sequence=n,source_eligible=True,
                     input_text=user,response_text=assistant,delivery_status="DELIVERED")
                     for n,(row,(user,assistant)) in enumerate(zip(work.turns,pairs),1)))
-    request=structured_request(work,_messages(work,span_wire=True))
+    request=structured_request(work,_messages(work,span_wire=True),guidance_variant="G")
     assert hashlib.sha256(request.messages[0].content.encode()).hexdigest()=="54dfc88f7d44f37662130ad410bf8aec8d4b8bbd87ba46f1f79491be122146a8"
     legacy=_messages(work)[0].content
     assert "evidence_quote" in legacy and "must be JSON null" in legacy
     assert "evidence_ref" not in legacy
+
+
+@pytest.mark.parametrize("eligible,historical", [(True,True),(True,False),(False,True),(False,False)])
+def test_grounding_candidate_changes_only_system_guidance(eligible,historical):
+    from persona_agent.cognitive_wire import G_GUIDANCE,H_GUIDANCE
+    work,messages=fixture(eligible=eligible,historical=historical)
+    control=structured_request(work,messages,guidance_variant="G")
+    candidate=structured_request(work,messages)
+    assert candidate.messages[0].content==control.messages[0].content.replace(G_GUIDANCE,H_GUIDANCE)
+    assert candidate.messages[0].content!=control.messages[0].content
+    assert H_GUIDANCE.startswith(G_GUIDANCE.rsplit("\n",1)[0]+"\n")
+    assert candidate.messages[1:]==control.messages[1:]
+    assert candidate.schema==control.schema
+    assert candidate.spans==control.spans
+    assert candidate.turns==control.turns and candidate.eligible_turns==control.eligible_turns
+    assert candidate.episodes==control.episodes
+    raw=json.dumps({"proposals":[proposal()] if eligible else [],
+                    "patterns":[{"topic":"garden","hypothesis":"Tentative tendency",
+                    "supporting_episode_ids":["E1","E2"],"counter_episode_ids":["E3"]}] if historical else []})
+    assert resolve_draft(raw,candidate,work)==resolve_draft(raw,control,work)
+    # This tests the representation, not whether any generated claim is grounded.
+
+
+def test_grounding_candidate_rejects_unknown_guidance_variant():
+    work,messages=fixture()
+    with pytest.raises(ValueError,match="unknown cognitive guidance variant"):
+        structured_request(work,messages,guidance_variant="unknown")
