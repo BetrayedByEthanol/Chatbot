@@ -13,10 +13,12 @@ from .cognitive_contracts import (
 )
 from .conversation_contracts import ModelMessage
 from .cognitive_wire import (
-    EvidenceSpan, G_GUIDANCE, H_GUIDANCE, evidence_spans, typed_span_schema, validate_wire_proposal,
+    EvidenceSpan, G_GUIDANCE, H_GUIDANCE, I_GUIDANCE, claim_text_field,
+    evidence_spans, typed_span_schema, validate_wire_proposal,
 )
 
 COGNITIVE_MAX_TOKENS = 2048
+GuidanceVariant = Literal["G", "H", "I"]
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,7 @@ class StructuredCognitiveRequest:
     episodes: Mapping[str,str]
     eligible_turns: frozenset[str]
     spans: Mapping[str,EvidenceSpan]
+    guidance_variant: GuidanceVariant = "H"
 
 
 def _restrict(field: dict, aliases: list[str]) -> None:
@@ -38,12 +41,14 @@ def _restrict(field: dict, aliases: list[str]) -> None:
 
 def structured_request(
     work: CognitiveWork, messages: Sequence[ModelMessage], *,
-    guidance_variant: Literal["G", "H"] = "H",
+    guidance_variant: GuidanceVariant = "H",
 ) -> StructuredCognitiveRequest:
-    """Alias exact identifiers; G is retained only as an offline prompt control."""
-    if guidance_variant not in ("G", "H"):
+    """Alias exact identifiers; I is a scoped candidate, H remains the default."""
+    guidance_by_variant = {"G": G_GUIDANCE, "H": H_GUIDANCE, "I": I_GUIDANCE}
+    if guidance_variant not in guidance_by_variant:
         raise ValueError("unknown cognitive guidance variant")
-    guidance = G_GUIDANCE if guidance_variant == "G" else H_GUIDANCE
+    guidance = guidance_by_variant[guidance_variant]
+    scoped = guidance_variant == "I"
     evidence=json.loads(messages[-1].content)
     turns={}
     eligible=set()
@@ -63,7 +68,20 @@ def structured_request(
         turn["turn_id"]=alias
 
     episodes={}
-    instruction=messages[0].content+"\n\n"+guidance+(
+    base_instruction = messages[0].content
+    if scoped:
+        # Keep the shared safety/range/pattern instructions; remove the
+        # incompatible legacy generic text-field declaration for I only.
+        base_instruction = base_instruction.replace(
+            "Each proposal has these fields: kind, subject, temporal_scope, content, "
+            "evidence_ref, confidence, trigger_text, expiry_days.",
+            "Each proposal has evidence_ref, subject, kind, temporal_scope, confidence "
+            "and the kind-specific claim field. Use content for ordinary interpretations "
+            "and questions, persona_followup for INTENTION, persona_assessment for "
+            "SELF_EVALUATION. Include trigger_text and expiry_days only for INTENTION.",
+        ).replace("content is a concise interpretation.",
+                  "The kind-specific claim field is a concise interpretation or conversational action.")
+    instruction=base_instruction+"\n\n"+guidance+(
         " In this request, evidence_ref must copy an eligible T-number-S-number span identifier from the current range. "
         "For patterns, supporting_episode_ids and counter_episode_ids copy E-number identifiers "
         "from historical_episode_data only. Never invent IDs or cite omitted turns."
@@ -77,7 +95,28 @@ def structured_request(
             episodes[alias]=str(candidate.episode_id)
             entry["episode_id"]=alias
             entry["source_turn_id"]=f"H{i}"
+        if scoped:
+            history = {"evidence_scope": "patterns_only", **history}
         result.append(ModelMessage("user",json.dumps(history,ensure_ascii=False)))
+    if scoped:
+        # Preserve chronology, speaker labels, and exact eligible source text.
+        # Move the existing catalog out of the dialogue and into a distinct
+        # admissible evidence namespace. No source summary or new inference.
+        catalog = []
+        for turn in evidence:
+            entries = turn.pop("evidence_spans", [])
+            catalog.extend({"evidence_ref": entry["evidence_ref"],
+                            "turn_id": turn["turn_id"], "text": entry["text"]}
+                           for entry in entries)
+            if turn["turn_id"] not in eligible:
+                turn["user"] = ""
+                turn["assistant"] = None
+        evidence = {
+            "conversation_context_only": evidence,
+            "current_claim_evidence": {
+                "speaker": "USER", "allowed_output": "proposals", "spans": catalog,
+            },
+        }
     result.append(ModelMessage("user",json.dumps(evidence,ensure_ascii=False)))
 
     schema=CognitiveDraft.model_json_schema()
@@ -93,8 +132,8 @@ def structured_request(
     if len(episodes)<2:
         schema["properties"]["patterns"]["maxItems"]=0
     return StructuredCognitiveRequest(
-        tuple(result),typed_span_schema(schema,list(spans)),MappingProxyType(turns),
-        MappingProxyType(episodes),frozenset(eligible),MappingProxyType(spans))
+        tuple(result),typed_span_schema(schema,list(spans),scoped=scoped),MappingProxyType(turns),
+        MappingProxyType(episodes),frozenset(eligible),MappingProxyType(spans),guidance_variant)
 
 
 def resolve_draft(text: str, request: StructuredCognitiveRequest, work: CognitiveWork) -> str:
@@ -119,7 +158,8 @@ def resolve_draft(text: str, request: StructuredCognitiveRequest, work: Cognitiv
 
     by_id={str(row["turn_id"]):row for row in work.turns}
     for proposal in value["proposals"]:
-        validate_wire_proposal(proposal)
+        scoped = request.guidance_variant == "I"
+        validate_wire_proposal(proposal, scoped=scoped)
         ref=proposal.pop("evidence_ref")
         if not isinstance(ref,str) or ref not in request.spans:
             raise InvalidCognitiveProposal("cognitive evidence references unknown span",
@@ -135,6 +175,9 @@ def resolve_draft(text: str, request: StructuredCognitiveRequest, work: Cognitiv
                 or not 1<=len(span.quote)<=400 or not span.quote.strip()):
             raise InvalidCognitiveProposal("invalid cognitive evidence span mapping",
                                            code=CognitiveFailureCode.INVALID_SPAN_MAPPING)
+        field = claim_text_field(proposal["kind"], scoped=scoped)
+        if field != "content":
+            proposal["content"] = proposal.pop(field)
         proposal["source_turn_id"]=uid
         proposal["evidence_quote"]=span.quote
     patterns=value.get("patterns")

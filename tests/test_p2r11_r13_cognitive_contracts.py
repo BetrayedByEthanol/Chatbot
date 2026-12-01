@@ -214,14 +214,20 @@ def test_transport_diagnostic_no_retry(monkeypatch):
 
 
 @pytest.mark.parametrize("case",["valid","empty","intention","alias","quote","schema","subject","limit","stale_lease"])
+@pytest.mark.parametrize("variant",["H","I"])
 def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
-    dsn,monkeypatch,case,
+    dsn,monkeypatch,case,variant,
 ):
     import psycopg
     from test_phase2_cognition import seed,turns,call,platform,claim,cancel_pending
     from persona_agent.cognitive_engine import schedule_cognition,run_cognition
     from persona_agent.operation_contracts import StaleOperation
     from persona_agent.operation_control import reap_stale_operations
+    if variant=="I":
+        # Exercise I through the real leased worker without changing the
+        # production default until behavioral evaluation.
+        monkeypatch.setattr("persona_agent.cognitive_engine.structured_request",
+                            lambda work,messages: structured_request(work,messages,guidance_variant="I"))
     user,instance,_=seed(dsn)
     conv=uuid4()
     history=turns(dsn,user,instance,conv,4)
@@ -234,12 +240,15 @@ def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
             body=json.loads(req.data)
             seen.append(body)
             assert body["options"]["num_predict"]==2048
-            from persona_agent.cognitive_wire import H_GUIDANCE
-            assert H_GUIDANCE in body["messages"][0]["content"]
+            from persona_agent.cognitive_wire import H_GUIDANCE,I_GUIDANCE
+            assert (I_GUIDANCE if variant=="I" else H_GUIDANCE) in body["messages"][0]["content"]
             assert body["format"]["$defs"]["CognitiveProposal"]["anyOf"][0]["properties"][
                 "evidence_ref"]["enum"]==["T1-S1","T2-S1","T3-S1"]
             evidence=json.loads(body["messages"][-1]["content"])
-            assert evidence[0]["evidence_spans"][0]["text"]==evidence[0]["user"]
+            if variant=="I":
+                assert evidence["current_claim_evidence"]["spans"][0]["text"]==evidence["conversation_context_only"][0]["user"]
+            else:
+                assert evidence[0]["evidence_spans"][0]["text"]==evidence[0]["user"]
             value={"proposals":[proposal()]}
             if case=="empty":
                 value={"proposals":[]}
@@ -254,6 +263,8 @@ def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
             elif case=="intention":
                 value={"proposals":[dict(proposal(),kind="INTENTION",subject="PERSONA",
                                          trigger_text="garden discussion",expiry_days=7)]}
+                if variant=="I":
+                    value["proposals"][0]["persona_followup"]=value["proposals"][0].pop("content")
             elif case=="stale_lease":
                 conn.execute("UPDATE operations SET lease_until=clock_timestamp()-interval '1 second' WHERE operation_id=%s",
                              (lease.operation_id,))
@@ -287,7 +298,9 @@ def test_real_leased_path_resolves_before_commit_and_rejects_without_watermark(
         rows=conn.execute(
             "SELECT evidence_turn_id,evidence_quote FROM cognitive_reflections WHERE operation_id=%s",
             (lease.operation_id,)).fetchall()
-        assert rows==([(history[0].turn_id,json.loads(seen[0]["messages"][-1]["content"])[0]["user"])]
+        input_data=json.loads(seen[0]["messages"][-1]["content"])
+        context=input_data["conversation_context_only"] if variant=="I" else input_data
+        assert rows==([(history[0].turn_id,context[0]["user"])]
                       if case in ("valid","intention") else [])
         status=conn.execute("SELECT status FROM operations WHERE operation_id=%s",
                             (lease.operation_id,)).fetchone()[0]
@@ -392,6 +405,11 @@ def test_structured_prompt_matches_benchmarked_g_greeting():
                     for n,(row,(user,assistant)) in enumerate(zip(work.turns,pairs),1)))
     request=structured_request(work,_messages(work,span_wire=True),guidance_variant="G")
     assert hashlib.sha256(request.messages[0].content.encode()).hexdigest()=="54dfc88f7d44f37662130ad410bf8aec8d4b8bbd87ba46f1f79491be122146a8"
+    h=structured_request(work,_messages(work,span_wire=True),guidance_variant="H")
+    assert hashlib.sha256(h.messages[0].content.encode()).hexdigest()=="10560588287174b705c38242643f2444f5f2c6b95d06e35ba16b538b343ce852"
+    i=structured_request(work,_messages(work,span_wire=True),guidance_variant="I")
+    assert "Each proposal has these fields: kind, subject, temporal_scope, content," not in i.messages[0].content
+    assert "persona_followup for INTENTION" in i.messages[0].content
     legacy=_messages(work)[0].content
     assert "evidence_quote" in legacy and "must be JSON null" in legacy
     assert "evidence_ref" not in legacy
@@ -422,3 +440,140 @@ def test_grounding_candidate_rejects_unknown_guidance_variant():
     work,messages=fixture()
     with pytest.raises(ValueError,match="unknown cognitive guidance variant"):
         structured_request(work,messages,guidance_variant="unknown")
+
+
+@pytest.mark.parametrize("eligible,historical", [(True,True),(True,False),(False,True),(False,False)])
+def test_scoped_i_separates_same_evidence_and_preserves_canonical_bounds(eligible,historical):
+    work,messages=fixture(eligible=eligible,historical=historical)
+    control=structured_request(work,messages,guidance_variant="H")
+    scoped=structured_request(work,messages,guidance_variant="I")
+    assert scoped.guidance_variant=="I"
+    assert scoped.spans==control.spans
+    assert scoped.turns==control.turns and scoped.eligible_turns==control.eligible_turns
+    assert scoped.episodes==control.episodes
+    data=json.loads(scoped.messages[-1].content)
+    assert set(data)=={"conversation_context_only","current_claim_evidence"}
+    context=data["conversation_context_only"]
+    catalog=data["current_claim_evidence"]
+    assert catalog["speaker"]=="USER" and catalog["allowed_output"]=="proposals"
+    assert catalog["spans"]==[
+        {"evidence_ref":ref,"turn_id":span.turn_alias,"text":span.quote}
+        for ref,span in scoped.spans.items()]
+    for row in context:
+        assert "evidence_spans" not in row
+        if row["turn_id"] not in scoped.eligible_turns:
+            assert row["user"]=="" and row["assistant"] is None
+    if historical:
+        history=json.loads(scoped.messages[-2].content)
+        assert history.pop("evidence_scope")=="patterns_only"
+        assert history==json.loads(control.messages[-2].content)
+    else:
+        assert len(scoped.messages)==2
+    assert scoped.schema["properties"]==control.schema["properties"]
+    assert scoped.schema["$defs"]["PatternProposal"]==control.schema["$defs"]["PatternProposal"]
+    old_branches=control.schema["$defs"]["CognitiveProposal"]["anyOf"]
+    new_branches=scoped.schema["$defs"]["CognitiveProposal"]["anyOf"]
+    assert len(new_branches)==len(old_branches)==3
+    for old,new,field in zip(old_branches,new_branches,
+                             ("content","persona_followup","persona_assessment"),strict=True):
+        props=new["properties"]
+        assert list(props)[:3]==["evidence_ref","subject","kind"]
+        assert new["required"][:3]==["evidence_ref","subject","kind"]
+        assert new["additionalProperties"] is False
+        assert set(props)==(set(old["properties"])-{"content"})|{field}
+        assert set(new["required"])==(set(old["required"])-{"content"})|{field}
+        for key in ("evidence_ref","subject","kind"):
+            assert props[key].get("enum")==old["properties"][key].get("enum")
+        assert props[field]["minLength"]==1 and props[field]["maxLength"]==600
+    if not eligible:
+        assert scoped.schema["properties"]["proposals"]["maxItems"]==0
+
+
+def test_scoped_i_retains_eligible_context_but_never_exposes_omitted_text():
+    work,messages=fixture()
+    context=json.loads(messages[-1].content)
+    context[0]["assistant"]="Eligible context response"
+    context[0]["experience_attention"]="USER_MARKED_IMPORTANT"
+    context[1]["user"]="withdrawn user text"
+    context[1]["assistant"]="withdrawn assistant text"
+    request=structured_request(work,(*messages[:-1],ModelMessage("user",json.dumps(context))),
+                               guidance_variant="I")
+    serialized=request.messages[-1].content
+    assert "withdrawn" not in serialized
+    data=json.loads(serialized)
+    assert data["conversation_context_only"][0]["assistant"]=="Eligible context response"
+    assert data["conversation_context_only"][0]["experience_attention"]=="USER_MARKED_IMPORTANT"
+    assert all(p["text"]!="Eligible context response" for p in data["current_claim_evidence"]["spans"])
+
+
+@pytest.mark.parametrize("kind,subject,field", [
+    ("OBSERVATION","USER","content"),("HYPOTHESIS","USER","content"),
+    ("CONCLUSION","CONVERSATION","content"),("QUESTION","CONVERSATION","content"),
+    ("SELF_EVALUATION","PERSONA","persona_assessment"),
+    ("INTENTION","PERSONA","persona_followup"),("INTENTION","CONVERSATION","persona_followup"),
+])
+def test_scoped_i_restores_exact_canonical_proposal(kind,subject,field):
+    work,messages=fixture()
+    control=structured_request(work,messages,guidance_variant="H")
+    scoped=structured_request(work,messages,guidance_variant="I")
+    p=dict(proposal(),kind=kind,subject=subject)
+    if kind=="INTENTION":
+        p.update(trigger_text="garden discussion",expiry_days=7)
+    q=dict(p)
+    q[field]=q.pop("content")
+    raw={"proposals":[p],"patterns":[{"topic":"garden","hypothesis":"Tentative tendency",
+         "supporting_episode_ids":["E1","E2"],"counter_episode_ids":["E3"]}]}
+    expected=CognitiveDraft.model_validate_json(resolve_draft(json.dumps(raw),control,work))
+    raw["proposals"]=[q]
+    actual=CognitiveDraft.model_validate_json(resolve_draft(json.dumps(raw),scoped,work))
+    assert actual==expected
+    assert actual.proposals[0].evidence_quote==work.turns[0]["input_text"]
+
+
+@pytest.mark.parametrize("mutation,code",[
+    ("legacy_content",CognitiveFailureCode.SCHEMA_VIOLATION),
+    ("mixed_fields",CognitiveFailureCode.SCHEMA_VIOLATION),
+    ("wrong_actor_field",CognitiveFailureCode.SCHEMA_VIOLATION),
+    ("user_subject",CognitiveFailureCode.TYPED_SUBJECT_OR_KIND),
+    ("episode_ref",CognitiveFailureCode.UNKNOWN_SPAN),
+    ("omitted_ref",CognitiveFailureCode.UNKNOWN_SPAN),
+    ("invalid_expiry",CognitiveFailureCode.TYPED_INTENTION_METADATA),
+])
+def test_scoped_i_rejects_mixed_wire_and_ineligible_evidence(mutation,code):
+    work,messages=fixture()
+    request=structured_request(work,messages,guidance_variant="I")
+    p=dict(proposal(),kind="INTENTION",subject="PERSONA",trigger_text="garden discussion",expiry_days=7)
+    p["persona_followup"]=p.pop("content")
+    if mutation=="legacy_content":
+        p["content"]=p.pop("persona_followup")
+    elif mutation=="mixed_fields":
+        p["content"]="extra"
+    elif mutation=="wrong_actor_field":
+        p["persona_assessment"]=p.pop("persona_followup")
+    elif mutation=="user_subject":
+        p["subject"]="USER"
+    elif mutation=="episode_ref":
+        p["evidence_ref"]="E1"
+    elif mutation=="omitted_ref":
+        p["evidence_ref"]="T2-S1"
+    else:
+        p["expiry_days"]=True
+    with pytest.raises(InvalidCognitiveProposal) as err:
+        resolve_draft(json.dumps({"proposals":[p]}),request,work)
+    assert err.value.code==code
+
+
+def test_scoped_i_still_checks_snapshot_and_supports_historical_only_draft():
+    from dataclasses import replace
+    work,messages=fixture()
+    request=structured_request(work,messages,guidance_variant="I")
+    changed=replace(work,turns=(dict(work.turns[0],source_eligible=False),*work.turns[1:]))
+    with pytest.raises(InvalidCognitiveProposal) as err:
+        resolve_draft(json.dumps({"proposals":[proposal()]}),request,changed)
+    assert err.value.code==CognitiveFailureCode.INELIGIBLE_SOURCE
+    work,messages=fixture(eligible=False)
+    request=structured_request(work,messages,guidance_variant="I")
+    raw={"proposals":[],"patterns":[{"topic":"garden","hypothesis":"Tentative tendency",
+                                    "supporting_episode_ids":["E1","E2"]}]}
+    draft=CognitiveDraft.model_validate_json(resolve_draft(json.dumps(raw),request,work))
+    assert not draft.proposals and len(draft.patterns)==1

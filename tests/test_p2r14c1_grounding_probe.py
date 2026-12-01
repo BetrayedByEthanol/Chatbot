@@ -64,7 +64,7 @@ def test_matched_requests_and_valid_canonical_export(probe, source, tmp_path):
            "patterns": [{"topic": "study", "hypothesis": "Two reported days of study",
                          "supporting_episode_ids": ["E1", "E2"]}]}
     rows, diagnostics = [], []
-    for arm in ("G", "H"):
+    for arm in probe.VARIANTS:
         row, report = probe.run_attempt(case, work, requests[arm], "fixture", arm, 1,
                                         "http://localhost:11434", 25,
                                         gateway_factory=fake_gateway(raw, calls))
@@ -77,17 +77,21 @@ def test_matched_requests_and_valid_canonical_export(probe, source, tmp_path):
         assert report["calls"] == 1
         rows.append(row)
         diagnostics.append(report)
-    assert len(calls) == 2 and calls[0]["format"] == calls[1]["format"]
+    assert len(calls) == 3 and calls[0]["format"] == calls[1]["format"]
+    assert calls[2]["format"] != calls[1]["format"]
     assert calls[0]["messages"][1:] == calls[1]["messages"][1:]
     assert diagnostics[0]["evidence_sha256"] == diagnostics[1]["evidence_sha256"]
-    assert diagnostics[0]["system_sha256"] != diagnostics[1]["system_sha256"]
+    assert len({d["system_sha256"] for d in diagnostics}) == 3
+    assert len({d["source_context_sha256"] for d in diagnostics}) == 1
+    assert diagnostics[2]["evidence_sha256"] != diagnostics[1]["evidence_sha256"]
+    assert diagnostics[2]["ordered_schema_sha256"] != diagnostics[1]["ordered_schema_sha256"]
 
     output = tmp_path / "probe"
     counts = probe.export(output, json.dumps(source).encode(), selected, rows,
                           {"experiment_id": "test", "attempts": diagnostics},
-                          ["fixture"], 1, 123, 1)
-    assert counts == {"attempts": 2, "valid": 2, "rejected": 0,
-                      "ordinary_proposals": 2, "historical_patterns": 2}
+                          ["fixture"], 1, 123, 1, variants=probe.VARIANTS)
+    assert counts == {"attempts": 3, "valid": 3, "rejected": 0,
+                      "ordinary_proposals": 3, "historical_patterns": 3}
     # Reuse the actual aggregator's inventory and batch reconstruction.
     import aggregate_cognitive_reviews as agg
     src, ss = agg.read(output / "normalized-source.json")
@@ -96,7 +100,8 @@ def test_matched_requests_and_valid_canonical_export(probe, source, tmp_path):
     originals = {name: agg.digest(output / name) for name in ("original-source.json", "probe-report.json")}
     loaded, mapping, packets, drafts, _ = agg.load_experiment(
         src, ss, attempts, ats, manifest, ms, originals, output / "batches")
-    assert len(loaded) == len(mapping) == len(drafts) == len(packets) == 2
+    assert len(loaded) == len(mapping) == len(drafts) == len(packets) == 3
+    assert manifest["variants"] == list(probe.VARIANTS)
     assert all(packet["status"] == "UNREVIEWED" and len(packet["items"]) == 1
                for packet, _ in packets.values())
     for packet, _ in packets.values():
@@ -109,13 +114,14 @@ def test_matched_requests_and_valid_canonical_export(probe, source, tmp_path):
 
 
 @pytest.mark.parametrize("ref,expected", [("E1", "UNKNOWN_SPAN"), ("T2-S1", "UNKNOWN_SPAN")])
-def test_probe_retains_rejected_attempt_without_empty_review(probe, source, ref, expected):
+@pytest.mark.parametrize("variant", ["H", "I"])
+def test_probe_retains_rejected_attempt_without_empty_review(probe, source, ref, expected, variant):
     case = source["cases"][0]
     work, requests = probe.matched_requests(case)
     raw = {"proposals": [{"kind": "OBSERVATION", "subject": "USER", "content": "Claim",
                           "evidence_ref": ref, "confidence": 0.8}]}
     calls = []
-    row, diagnostic = probe.run_attempt(case, work, requests["H"], "fixture", "H", 1,
+    row, diagnostic = probe.run_attempt(case, work, requests[variant], "fixture", variant, 1,
                                         "http://localhost:11434", 25,
                                         gateway_factory=fake_gateway(raw, calls))
     assert row["status"] == "REJECTED" and row["failure_code"] == expected
@@ -148,3 +154,51 @@ def test_probe_rejects_bad_source(probe, source, mutation):
         source["cases"][0]["turns"][1]["user"] = "withdrawn"
     with pytest.raises(ValueError):
         probe.select_source(source, ids)
+
+
+@pytest.mark.parametrize("variants", [("G","H"),("G","H","I"),("H","I")])
+def test_probe_crosses_model_position_and_first_arm(probe, variants):
+    from collections import Counter
+    models=("m1","m2")
+    cycle=len(models)*len(variants)
+    counts=Counter()
+    for block in range(cycle):
+        order=probe.ordered_block(models,variants,block)
+        assert len(order)==len(models)
+        assert {m for m,_ in order}==set(models)
+        for position,(model,arms) in enumerate(order):
+            assert len(arms)==len(variants) and set(arms)==set(variants)
+            counts[model,position,arms[0]]+=1
+    assert len(counts)==len(models)*len(models)*len(variants)
+    assert set(counts.values())=={1}
+    # A model's first arm must not be a constant as in the v1 scheduler.
+    assert {arms[0] for block in range(cycle)
+            for model,arms in probe.ordered_block(models,variants,block) if model=="m1"}==set(variants)
+
+
+def test_probe_three_arms_reverses_cyclic_order(probe):
+    from itertools import permutations
+    models=("m1","m2")
+    variants=("G","H","I")
+    sequences={model:set() for model in models}
+    for block in range(2*len(models)*len(variants)):
+        for model,arms in probe.ordered_block(models,variants,block):
+            sequences[model].add(arms)
+    assert all(orders==set(permutations(variants)) for orders in sequences.values())
+
+
+def test_probe_i_persona_followup_exports_canonical_content(probe, source):
+    case=source["cases"][0]
+    work,requests=probe.matched_requests(case,("H","I"))
+    assert set(requests)=={"H","I"}
+    raw={"proposals":[{"kind":"INTENTION","subject":"PERSONA",
+                       "evidence_ref":"T3-S1","persona_followup":"Ask about the course next time.",
+                       "confidence":0.9,"trigger_text":"discussion of the course","expiry_days":7}]}
+    row,diag=probe.run_attempt(case,work,requests["I"],"fixture","I",1,
+                               "http://localhost:11434",25,gateway_factory=fake_gateway(raw,[]))
+    assert row["status"]=="VALID" and diag["calls"]==1
+    p=row["proposals"][0]
+    assert p["content"]==raw["proposals"][0]["persona_followup"]
+    assert p["source_ref"]=="T3" and p["trigger_text"]=="discussion of the course"
+    assert "persona_followup" not in p
+    assert p["evidence_quote"]=="Next time ask how the course went."

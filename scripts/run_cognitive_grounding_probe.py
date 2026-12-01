@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Matched synthetic G/H grounding probe using the actual structured Cognitive path.
+"""Matched synthetic G/H/I grounding probe using the actual structured Cognitive path.
 
 No database, model repair calls, automatic semantic scores or owner admission.
 Only explicitly synthetic inputs; keep reports, seeds and maps private.
@@ -22,7 +22,8 @@ from review_cognitive_candidates import digest, index, prepare, require, validat
 DEFAULT_CASES = ("R14-01", "R14-21", "R14-22", "R14-28",
                  "R14-30", "R14-33", "R14-37", "R14-40")
 MODELS = ("qwen2.5:7b", "qwen3.5:9b")
-VARIANTS = ("G", "H")
+VARIANTS = ("G", "H", "I")
+SCHEDULE_VERSION = "crossed-rotation.v2"
 
 
 def sha_json(value):
@@ -76,19 +77,70 @@ def work_for(case):
                          source_digest=sha_json(ctx), turns=turns, pattern_candidates=episodes)
 
 
-def matched_requests(case):
+def matched_requests(case, variants=VARIANTS):
     from persona_agent.cognitive_engine import _messages
     from persona_agent.cognitive_inference import structured_request
 
     work = work_for(case)
     messages = _messages(work, span_wire=True)
-    requests = {v: structured_request(work, messages, guidance_variant=v) for v in VARIANTS}
+    # Construct both exact controls even if only one is selected. Verify the
+    # matched evidence independently of the I projection and schema.
+    requested = set(variants) | {"G", "H"}
+    requests = {v: structured_request(work, messages, guidance_variant=v)
+                for v in VARIANTS if v in requested}
     g, h = requests["G"], requests["H"]
     require(g.schema == h.schema and g.messages[1:] == h.messages[1:]
             and g.spans == h.spans and g.turns == h.turns and g.episodes == h.episodes
             and g.eligible_turns == h.eligible_turns and g.messages[0] != h.messages[0],
             "G/H must differ only in system guidance")
-    return work, requests
+    if "I" in requests:
+        scoped = requests["I"]
+        require(scoped.spans == h.spans and scoped.turns == h.turns
+                and scoped.episodes == h.episodes and scoped.eligible_turns == h.eligible_turns,
+                "I must use the identical eligible evidence catalog")
+        expected_turns = json.loads(h.messages[-1].content)
+        expected_spans = []
+        for turn in expected_turns:
+            expected_spans.extend({**span, "turn_id": turn["turn_id"]}
+                                  for span in turn.pop("evidence_spans", []))
+            if turn["turn_id"] not in h.eligible_turns:
+                turn["user"] = ""
+                turn["assistant"] = None
+        actual = json.loads(scoped.messages[-1].content)
+        require(actual == {"conversation_context_only": expected_turns,
+                           "current_claim_evidence": {"speaker": "USER",
+                               "allowed_output": "proposals", "spans": expected_spans}},
+                "I changed eligible conversation evidence")
+        require(len(scoped.messages) == len(h.messages), "I changed message count")
+        if work.pattern_candidates:
+            expected_history = {"evidence_scope": "patterns_only",
+                                **json.loads(h.messages[-2].content)}
+            require(json.loads(scoped.messages[-2].content) == expected_history,
+                    "I changed historical evidence")
+        require(scoped.schema != h.schema and scoped.messages[0] != h.messages[0],
+                "I must exercise the scoped wire and guidance")
+    return work, {v: requests[v] for v in variants}
+
+
+def ordered_block(models, variants, block):
+    """Cross model position and arm order using independent rotation periods.
+
+    Over len(models)*len(variants) blocks, each arm is first once at
+    every model position for each model. Alternate direction each full
+    cycle to balance preceding arms. Short runs retain residual imbalance.
+    """
+    def rotate(items, offset):
+        items = tuple(items)
+        offset %= len(items)
+        return items[offset:] + items[:offset]
+
+    model_order = rotate(models, block)
+    arm_block = block // len(models)
+    base_arms = tuple(variants)
+    if (arm_block // len(variants)) % 2:
+        base_arms = base_arms[::-1]
+    return tuple((model, rotate(base_arms, arm_block + models.index(model)))
+                 for model in model_order)
 
 
 def canonical_export(draft, request, context):
@@ -119,6 +171,8 @@ def run_attempt(case, work, request, model, variant, repeat, url, timeout, *, ga
     row = {"attempt_id": uuid4().hex, "case_id": case["id"], "model": model,
            "variant": variant, "repeat": repeat}
     diagnostic = {**row, "calls": 0, "schema_sha256": sha_json(request.schema),
+                  "ordered_schema_sha256": hashlib.sha256(json.dumps(request.schema).encode()).hexdigest(),
+                  "source_context_sha256": sha_json(project_case(case)),
                   "system_sha256": hashlib.sha256(request.messages[0].content.encode()).hexdigest(),
                   "evidence_sha256": sha_json([m.content for m in request.messages[1:]])}
 
@@ -130,6 +184,9 @@ def run_attempt(case, work, request, model, variant, repeat, url, timeout, *, ga
                 and payload["messages"] == [{"role": m.role, "content": m.content} for m in request.messages],
                 "unexpected outbound request")
         diagnostic["request_sha256"] = sha_json(payload)
+        # Reconstruct the Ollama gateway's JSON serialization from the
+        # detached request observer, retaining property order for I.
+        diagnostic["ordered_request_sha256"] = hashlib.sha256(json.dumps(payload).encode()).hexdigest()
         diagnostic["request"] = payload
 
     def response(text, structured):
@@ -179,7 +236,8 @@ def checkout():
     return git("rev-parse", "HEAD")
 
 
-def export(output, original_bytes, source, rows, report, models, repeats, seed, batch_size):
+def export(output, original_bytes, source, rows, report, models, repeats, seed, batch_size, *,
+           variants=("G", "H")):
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     original = output / "original-source.json"
     with original.open("xb") as f:
@@ -206,7 +264,7 @@ def export(output, original_bytes, source, rows, report, models, repeats, seed, 
                 "experiment_id": report["experiment_id"],
                 "source_sha256": source_sha, "attempts_sha256": attempts_sha,
                 "original_artifacts": originals, "case_ids": [c["id"] for c in source["cases"]],
-                "models": list(models), "variants": list(VARIANTS),
+                "models": list(models), "variants": list(variants),
                 "repeats": list(range(1, repeats+1)), "counts": counts}
     validate_inventory(source, source_sha, attempts, attempts_sha, manifest, originals)
     write(manifest_path, manifest)
@@ -230,6 +288,7 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--models", nargs="+", default=MODELS)
     parser.add_argument("--cases", nargs="+", default=DEFAULT_CASES)
+    parser.add_argument("--variants", nargs="+", choices=VARIANTS, default=VARIANTS)
     parser.add_argument("--repeats", type=int, choices=range(1, 6), default=2)
     parser.add_argument("--seed", type=int, required=True, help="private review blinding seed")
     parser.add_argument("--batch-size", type=int, default=12)
@@ -239,32 +298,37 @@ def main(argv=None):
     require(not args.output_dir.exists(), "choose a new output directory")
     require(0 < args.timeout <= 300 and args.batch_size > 0, "invalid timeout or batch size")
     require(len(set(args.models)) == len(args.models), "duplicate model tag")
+    require(len(args.variants) >= 2 and len(set(args.variants)) == len(args.variants),
+            "select at least two distinct variants")
     original_bytes = args.source.read_bytes()
     source = select_source(json.loads(original_bytes), args.cases)
     revision = checkout()
     models = model_metadata(args.ollama_url, args.models)
     rows, diagnostics = [], []
     for n, case in enumerate(source["cases"]):
-        work, requests = matched_requests(case)
+        work, requests = matched_requests(case, args.variants)
         for repeat in range(1, args.repeats + 1):
-            # Counterbalance model and arm order to reduce warm-up/order confounding.
-            model_order = args.models if (n + repeat) % 2 else args.models[::-1]
-            for m, model in enumerate(model_order):
-                arms = VARIANTS if (n + repeat + m) % 2 else VARIANTS[::-1]
-                for variant in arms:
+            block = n * args.repeats + repeat - 1
+            for m, (model, arms) in enumerate(ordered_block(args.models, args.variants, block)):
+                for position, variant in enumerate(arms):
                     row, details = run_attempt(case, work, requests[variant], model,
                                                variant, repeat, args.ollama_url, args.timeout)
+                    details.update(block=block, model_position=m, arm_position=position,
+                                   call_index=len(diagnostics))
                     rows.append(row)
                     diagnostics.append(details)
                     print(case["id"], model, variant, repeat, row["status"], flush=True)
     require(checkout() == revision and model_metadata(args.ollama_url, args.models) == models,
             "checkout or model metadata changed during experiment")
-    report = {"version": "p2-r14c1.grounding-probe.v1", "experiment_id": uuid4().hex,
+    report = {"version": "p2-r14c1.grounding-probe.v2", "experiment_id": uuid4().hex,
+              "schedule_version": SCHEDULE_VERSION, "variants": list(args.variants),
+              "repeats": args.repeats,
               "revision": revision, "ollama": models, "timeout": args.timeout,
               "status": "DIAGNOSTIC_ONLY", "semantic_accepted": None,
               "attempts": diagnostics, "runner_sha256": digest(Path(__file__))}
     counts = export(args.output_dir, original_bytes, source, rows, report,
-                    args.models, args.repeats, args.seed, args.batch_size)
+                    args.models, args.repeats, args.seed, args.batch_size,
+                    variants=args.variants)
     print(json.dumps(counts, indent=2))
     return 0
 
