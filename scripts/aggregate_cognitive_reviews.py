@@ -462,7 +462,10 @@ def reviewer_diagnostics(rows, mapping, drafts, stream, actor, primary_actors):
     # reviewed-only summaries, NOT matched experiment-level comparisons.
     summary = summarize(rated_rows, mapping, drafts, stream, resamples=0)
     for group in summary["groups"]:
-        group["reviewed_cases"] = group.pop("cases")
+        group.pop("cases")
+        group["reviewed_cases"] = sum(1 for k, v in counts.items()
+                                      if k[0] == "group_case" and k[1:3] == (group["model"], group["variant"])
+                                      and v["reviewed_drafts"] > 0)
         group.pop("failure_codes")
         metrics = {}
         for key, value in group["metrics"].items():
