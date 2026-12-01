@@ -28,6 +28,16 @@ Wire contract: OBSERVATION, HYPOTHESIS, CONCLUSION and QUESTION permit USER, CON
 For every ordinary proposal, choose exactly one evidence_ref from the eligible current-turn evidence_spans catalog. Select the span that actually supports the claim, not merely a related topic. Do not copy a quotation or output source_turn_id or evidence_quote. The host resolves the selected span to its original exact user substring and turn. A single span must be sufficient for the narrow claim. Historical patterns still use episode aliases E1, E2, etc.; never cite history through an unrelated current-turn span. Omitted turns and assistant text cannot be cited."""
 
 
+# R1.4c.1 candidate H changes only the ordinary grounding guidance. Keep G
+# byte-for-byte available for matched offline comparison. The typed wire,
+# evidence catalog, canonical contract and owner admission remain unchanged.
+H_GUIDANCE = G_GUIDANCE.rsplit("\n", 1)[0] + """
+Ordinary grounding: choose an eligible current-turn evidence_ref BEFORE composing the claim. Read the selected USER span in conversational context: other turns can resolve who or what is being discussed and whether a report was corrected, but cannot supply missing substantive evidence for the claim. The span must support the central interpretation, including the actual actor, event, scope and any proposed cause. Choose the whole eligible turn when a shorter span omits necessary qualifications. If material support requires multiple turns or historical episodes, narrow to a useful claim supported by one current span, or omit it. Never attach a merely topical quote to a broader synthesis. A question about past behavior is evidence of the inquiry, not of that behavior. Use patterns with episode aliases E1, E2, etc. for supported recurring experiences; a current user report of a past event can still support a narrow ordinary observation.
+A hypothesis must have a concrete evidential basis; words like "may" and lower confidence do not make an invented explanation grounded. A useful QUESTION can explore uncertainty, but its premise must be supported; do not smuggle an invented cause or goal into a question. Keep the speaker and actor straight: a user's first-person report or tentative plan is not the persona's experience or intention.
+Illustrations only, never evidence: "I missed breakfast yesterday" supports one reported missed breakfast, not a habit or unconscious avoidance. "Actually I finished only chapter one" supports the corrected progress, not a motive for the earlier mistake. "I want to compare past runs" supports the user's inquiry; it cannot establish a recurring running obstacle. If nothing useful is grounded, return no ordinary proposals; assess historical patterns separately.
+Use exactly one eligible span ID per ordinary proposal. Do not copy quotations or output source_turn_id or evidence_quote. The host restores the exact original user substring. Omitted turns, assistant text and historical episode aliases are not ordinary evidence spans."""
+
+
 @dataclass(frozen=True)
 class EvidenceSpan:
     turn_alias: str
