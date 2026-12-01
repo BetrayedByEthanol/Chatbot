@@ -6,14 +6,14 @@ No network, database access, or repair inference is performed here.
 import json
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Mapping, Sequence
+from typing import Literal, Mapping, Sequence
 
 from .cognitive_contracts import (
     CognitiveDraft, CognitiveFailureCode, CognitiveWork, InvalidCognitiveProposal,
 )
 from .conversation_contracts import ModelMessage
 from .cognitive_wire import (
-    EvidenceSpan, G_GUIDANCE, evidence_spans, typed_span_schema, validate_wire_proposal,
+    EvidenceSpan, G_GUIDANCE, H_GUIDANCE, evidence_spans, typed_span_schema, validate_wire_proposal,
 )
 
 COGNITIVE_MAX_TOKENS = 2048
@@ -37,9 +37,13 @@ def _restrict(field: dict, aliases: list[str]) -> None:
 
 
 def structured_request(
-    work: CognitiveWork, messages: Sequence[ModelMessage],
+    work: CognitiveWork, messages: Sequence[ModelMessage], *,
+    guidance_variant: Literal["G", "H"] = "H",
 ) -> StructuredCognitiveRequest:
-    """Alias exact host-generated identifier fields, never rewrite user text."""
+    """Alias exact identifiers; G is retained only as an offline prompt control."""
+    if guidance_variant not in ("G", "H"):
+        raise ValueError("unknown cognitive guidance variant")
+    guidance = G_GUIDANCE if guidance_variant == "G" else H_GUIDANCE
     evidence=json.loads(messages[-1].content)
     turns={}
     eligible=set()
@@ -59,7 +63,7 @@ def structured_request(
         turn["turn_id"]=alias
 
     episodes={}
-    instruction=messages[0].content+"\n\n"+G_GUIDANCE+(
+    instruction=messages[0].content+"\n\n"+guidance+(
         " In this request, evidence_ref must copy an eligible T-number-S-number span identifier from the current range. "
         "For patterns, supporting_episode_ids and counter_episode_ids copy E-number identifiers "
         "from historical_episode_data only. Never invent IDs or cite omitted turns."
