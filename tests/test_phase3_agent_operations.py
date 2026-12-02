@@ -841,3 +841,163 @@ def test_reconfirmed_prerequisite_does_not_revive_old_agent_grant(dsn):
     lease=call(dsn,run_one_agent_step,worker_id="new-pinned-grant")
     assert lease.operation_id==renewed.operation_id
     assert call(dsn,reconcile_agent_step,platform(user),renewed.operation_id).resolution=="VERIFIED"
+
+# P3-F1.2a uses real owner-approved tasks, runs and operations. No direct
+# state mutation or injected result data in the qualification read.
+def qualified_staged(dsn, *, input_text=None, max_words=5):
+    from persona_agent.task_contracts import CreateTaskCommand
+    from persona_agent.task_state import create_task
+    from persona_agent.task_outcome_contracts import TextStatisticsCriterion
+    method = agent_method()
+    criterion = TextStatisticsCriterion(
+        input_text=method.steps[0].instruction if input_text is None else input_text,
+        max_words=max_words,
+    )
+    user,_,instance,conv,template=published(dsn,defined=method)
+    configured_pool(dsn)
+    goal=make_goal(dsn,user,instance,conv)
+    text="Create a task to return these exact text statistics."
+    source=turn(dsn,user,instance,conv,text)
+    task=CreateTaskCommand(
+        instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+        conversation_id=conv,evidence_turn_id=source.turn_id,evidence_quote=text,
+        task_id=uuid4(),goal_id=goal,expected_goal_version=1,title="Text statistics",
+        action_description="Return the approved text statistics",
+        completion_criterion=criterion.render(),
+        evidence_requirement="Claim-fenced registered result and exact criterion check",
+        executor="AGENT",capability=SLOW_TOOL,
+    )
+    call(dsn,create_task,actor(user),approve_task(dsn,user,instance,task))
+    run=start_command(dsn,user,instance,conv,template,task=task.task_id)
+    call(dsn,start_procedure_run,actor(user),run)
+    return user,instance,conv,goal,task.task_id,run.run_id,criterion
+
+
+def qualify(dsn,user,instance,task,operation,criterion):
+    from persona_agent.task_outcome import read_agent_task_outcome
+    from persona_agent.task_outcome_contracts import ReadAgentTaskOutcome
+    return call(dsn,read_agent_task_outcome,
+        TrustedPlatformActor(user_id=user,source_id="task.outcome_verification.v1"),
+        ReadAgentTaskOutcome(instance_id=instance,task_id=task,
+                             operation_id=operation,criterion=criterion))
+
+
+def test_task_criterion_is_qualified_only_after_fenced_reconciliation(dsn):
+    from persona_agent.goal_state import list_goals
+    from persona_agent.task_outcome import read_agent_task_outcome
+    from persona_agent.task_outcome_contracts import ReadAgentTaskOutcome
+    user,instance,conv,goal,task,run,criterion=qualified_staged(dsn)
+    cmd=authorization(dsn,user,instance,conv,run)
+    call(dsn,schedule_agent_step,actor(user),cmd)
+    assert qualify(dsn,user,instance,task,cmd.operation_id,criterion).reason=="OPERATION_NOT_COMPLETED"
+    lease=call(dsn,run_one_agent_step,worker_id="task-criterion")
+    assert lease.operation_id==cmd.operation_id
+    assert qualify(dsn,user,instance,task,cmd.operation_id,criterion).reason=="RESULT_NOT_RECONCILED"
+    accepted=call(dsn,reconcile_agent_step,platform(user),cmd.operation_id)
+    assert accepted.resolution=="VERIFIED"
+    assessment=qualify(dsn,user,instance,task,cmd.operation_id,criterion)
+    assert assessment.disposition=="MATCHED"
+    assert assessment.proof.step_event_id==accepted.step_event_id
+    assert assessment.proof.claim_generation==lease.claim_generation
+    assert assessment.proof.prerequisites==()
+    assert not assessment.task_completion_changed and not assessment.dispatch_authorized
+    wrong=criterion.model_copy(update={"max_words":6})
+    assert qualify(dsn,user,instance,task,cmd.operation_id,wrong).reason=="UNSUPPORTED_CRITERION"
+    state=call(dsn,read_procedure_run,actor(user),instance,run)
+    run_status(dsn,user,instance,conv,run,state.version,"FINISH")
+    assert qualify(dsn,user,instance,task,cmd.operation_id,criterion).disposition=="MATCHED"
+    assert call(dsn,list_tasks,actor(user),instance,goal)[0].status=="PLANNED"
+    assert call(dsn,list_goals,actor(user),instance)[0].status=="ACTIVE"
+    request=ReadAgentTaskOutcome(instance_id=instance,task_id=task,
+                                 operation_id=cmd.operation_id,criterion=criterion)
+    with pytest.raises(PermissionDenied):
+        call(dsn,read_agent_task_outcome,actor(user),request)
+    with pytest.raises(PermissionDenied):
+        call(dsn,read_agent_task_outcome,platform(user),request)
+    with pytest.raises(PermissionDenied):
+        qualify(dsn,uuid4(),instance,task,cmd.operation_id,criterion)
+    with pytest.raises(PermissionDenied):
+        qualify(dsn,user,instance,uuid4(),cmd.operation_id,criterion)
+
+
+@pytest.mark.parametrize("case",["OTHER_INPUT","OTHER_LIMIT","WRONG_OUTPUT","FREE_TEXT"])
+def test_operation_success_is_not_proof_of_arbitrary_task_criteria(dsn,case):
+    from persona_agent.task_outcome_contracts import TextStatisticsCriterion
+    if case=="FREE_TEXT":
+        user,instance,conv,goal,task,run=staged(dsn)
+        criterion=TextStatisticsCriterion(input_text=agent_method().steps[0].instruction,max_words=5)
+    else:
+        user,instance,conv,goal,task,run,criterion=qualified_staged(
+            dsn,input_text="A different approved text" if case=="OTHER_INPUT" else None,
+            max_words=6 if case=="OTHER_LIMIT" else 5,
+        )
+    cmd=authorization(dsn,user,instance,conv,run)
+    call(dsn,schedule_agent_step,actor(user),cmd)
+    if case=="WRONG_OUTPUT":
+        lease=call(dsn,run_one_agent_step,worker_id="task-mismatch",
+                   executor=lambda *_:"Incorrect but nonempty registered result")
+    else:
+        lease=call(dsn,run_one_agent_step,worker_id="task-mismatch")
+    assert lease.operation_id==cmd.operation_id
+    assert call(dsn,reconcile_agent_step,platform(user),cmd.operation_id).resolution=="VERIFIED"
+    observed=qualify(dsn,user,instance,task,cmd.operation_id,criterion)
+    expected={
+        "OTHER_INPUT":("UNKNOWN","INPUT_NOT_APPROVED"),
+        "OTHER_LIMIT":("UNKNOWN","INPUT_NOT_APPROVED"),
+        "FREE_TEXT":("UNKNOWN","UNSUPPORTED_CRITERION"),
+        "WRONG_OUTPUT":("MISMATCH","OUTPUT_MISMATCH"),
+    }[case]
+    assert (observed.disposition,observed.reason)==expected
+    assert (observed.proof is not None)==(case=="WRONG_OUTPUT")
+    assert call(dsn,list_tasks,actor(user),instance,goal)[0].status=="PLANNED"
+
+
+@pytest.mark.parametrize("revocation",["MEMORY","STEP"])
+def test_task_qualification_rechecks_corrected_evidence(dsn,revocation):
+    from workflow_evidence_helpers import link_memory,invalidate
+    from test_phase3_runs import correction
+    from persona_agent.procedure_run_state import correct_procedure_step
+    user,instance,conv,goal,task,run,criterion=qualified_staged(dsn)
+    cmd=authorization(dsn,user,instance,conv,run)
+    saved=link_memory(dsn,user,instance,conv,cmd.evidence_turn_id) if revocation=="MEMORY" else None
+    call(dsn,schedule_agent_step,actor(user),cmd)
+    lease=call(dsn,run_one_agent_step,worker_id="task-correction")
+    assert lease.operation_id==cmd.operation_id
+    assert call(dsn,reconcile_agent_step,platform(user),cmd.operation_id).resolution=="VERIFIED"
+    assert qualify(dsn,user,instance,task,cmd.operation_id,criterion).disposition=="MATCHED"
+    if revocation=="MEMORY":
+        invalidate(dsn,user,instance,saved)
+    else:
+        state=call(dsn,read_procedure_run,actor(user),instance,run)
+        step=state.steps[0]
+        fix=correction(dsn,user,instance,conv,run,state.version,step.step_id,step.version,
+                       step.last_step_event_id)
+        call(dsn,correct_procedure_step,actor(user),fix)
+    read=qualify(dsn,user,instance,task,cmd.operation_id,criterion)
+    assert read.disposition=="UNKNOWN" and read.proof is None
+    assert operation_row(dsn,cmd.operation_id)[0]=="COMPLETED"
+
+
+def test_task_qualification_does_not_reuse_reconfirmed_prerequisite(dsn):
+    from test_phase3_tasks import edge,report_done,confirm_done,correction_command
+    from persona_agent.task_state import correct_task_outcome
+    user,instance,conv,goal,task,run,criterion=qualified_staged(dsn)
+    prereq,_,_=make_task(dsn,user,instance,conv,goal,2,title="Prerequisite")
+    linked=edge(dsn,user,instance,conv,task,prereq,3)
+    report=report_done(dsn,user,instance,conv,prereq,1)
+    confirmed=confirm_done(dsn,user,instance,conv,prereq,report.version,report.report_id)
+    cmd=authorization(dsn,user,instance,conv,run,task_version=linked.version)
+    call(dsn,schedule_agent_step,actor(user),cmd)
+    lease=call(dsn,run_one_agent_step,worker_id="task-dependency")
+    assert lease.operation_id==cmd.operation_id
+    assert call(dsn,reconcile_agent_step,platform(user),cmd.operation_id).resolution=="VERIFIED"
+    matched=qualify(dsn,user,instance,task,cmd.operation_id,criterion)
+    assert matched.disposition=="MATCHED"
+    assert matched.proof.prerequisites[0].confirmation_id==confirmed.confirmation_id
+    corrected=call(dsn,correct_task_outcome,actor(user),correction_command(
+        dsn,user,instance,conv,prereq,confirmed.version,confirmation_id=confirmed.confirmation_id))
+    assert qualify(dsn,user,instance,task,cmd.operation_id,criterion).reason=="PREREQUISITES_CHANGED"
+    fresh=report_done(dsn,user,instance,conv,prereq,corrected.version)
+    replacement=confirm_done(dsn,user,instance,conv,prereq,fresh.version,fresh.report_id)
+    assert replacement.confirmation_id!=confirmed.confirmation_id
+    assert qualify(dsn,user,instance,task,cmd.operation_id,criterion).reason=="PREREQUISITES_CHANGED"
