@@ -27,6 +27,10 @@ def render_candidate(row):
             prefix=("Previous goal approved. " if previous=="APPROVED"
                     else "Previous goal declined. ")
         prefix+=f"Goal {row['related_position']} of {row['related_count']}. "
+    if criterion is None and row.get("suggestion_origin_response_id") is not None:
+        return (f"Suggested goal: {outcome}. Nothing is active yet. "
+                "If you'd like to pursue it, tell me how to measure success, "
+                f"starting with 'For this goal, success means ...'. Or reply '{REJECT}'.")
     if criterion is None:
         return (prefix+f"Draft goal: {outcome}. This goal is not active yet. "
                 "Tell me how to measure success, starting with 'For this goal, success means ...'."
@@ -151,6 +155,10 @@ def _candidate_sources_current(cur,row,*,approval_turn_id=None):
     if row.get("contextual_signal_id") is not None:
         from .goal_contextual_capture import current_contextual_origin
         return current_contextual_origin(cur,row) is not None
+    if row.get("suggestion_origin_response_id") is not None:
+        return suggestion_origin_current(cur,row,allow_generated=(
+            row["version"]==1 and approval_turn_id==row["source_turn_id"]
+            and row["proposal_turn_id"]==row["source_turn_id"]))
     return True
 
 
@@ -255,7 +263,7 @@ def _new_group(cur,actor,context,scoped,action):
 
 def _insert_candidate(cur,actor,context,scoped,response_id,*,goal_id,version,
                       outcome,criterion,source_turn,source_quote,group=None,
-                      position=None,previous_decision=None,contextual=None):
+                      position=None,previous_decision=None,contextual=None,suggestion=None):
     from .goal_state import _publish
     group_id=group["group_id"] if group else None
     row={
@@ -271,8 +279,15 @@ def _insert_candidate(cur,actor,context,scoped,response_id,*,goal_id,version,
         "contextual_signal_id":contextual.signal_id if contextual else None,
         "contextual_reference_signal_id":contextual.reference_signal_id if contextual else None,
         "contextual_request_turn_id":contextual.request_turn_id if contextual else None,
+        "suggestion_origin_response_id":suggestion["suggestion_origin_response_id"] if suggestion else None,
+        "suggestion_signal_id":suggestion["suggestion_signal_id"] if suggestion else None,
+        "suggestion_confidence":suggestion["suggestion_confidence"] if suggestion else None,
     }
-    created=_publish(cur,actor,context.instance_id,"goal.conversation_candidate.proposed.v1",{
+    publisher=actor
+    if suggestion is not None and version==1:
+        from .lifecycle import TrustedPlatformActor
+        publisher=TrustedPlatformActor(user_id=actor.user_id,source_id="goal.conversation_suggestion.v1")
+    created=_publish(cur,publisher,context.instance_id,"goal.conversation_candidate.proposed.v1",{
         "goal_id":str(goal_id),"candidate_version":version,
         "source_turn_id":str(source_turn),"proposal_turn_id":str(context.turn_id),
         "proposal_response_id":str(response_id),"has_success_criterion":criterion is not None,
@@ -280,6 +295,11 @@ def _insert_candidate(cur,actor,context,scoped,response_id,*,goal_id,version,
         **({"contextual_signal_id":str(contextual.signal_id),
             "contextual_reference_signal_id":str(contextual.reference_signal_id),
             "contextual_request_turn_id":str(contextual.request_turn_id)} if contextual else {}),
+        **({"suggestion_origin_response_id":str(row["suggestion_origin_response_id"]),
+            "suggestion_signal_id":str(row["suggestion_signal_id"]),
+            "suggestion_confidence":float(row["suggestion_confidence"]),
+            "origin_kind":"PERSONA_SUGGESTED",
+            "authorizes_execution":False} if suggestion else {}),
     },scoped["source_input_event_id"])
     cur.execute(
         """INSERT INTO goal_conversation_candidates(
@@ -287,13 +307,15 @@ def _insert_candidate(cur,actor,context,scoped,response_id,*,goal_id,version,
                source_turn_id,source_quote,proposal_turn_id,proposal_response_id,proposal_sequence,
                title,desired_outcome,success_criterion,horizon,created_event_id,
                related_group_id,related_position,previous_group_decision,
-               contextual_signal_id,contextual_reference_signal_id,contextual_request_turn_id
-           ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'OPEN',%s,%s,%s,%s,%s,%s,%s)""",
+               contextual_signal_id,contextual_reference_signal_id,contextual_request_turn_id,
+               suggestion_origin_response_id,suggestion_signal_id,suggestion_confidence
+           ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'OPEN',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (goal_id,version,actor.user_id,context.instance_id,context.conversation_id,
          context.selection_generation,source_turn,source_quote,context.turn_id,response_id,
          scoped["sequence"],outcome,outcome,criterion,created,group_id,position,previous_decision,
          row["contextual_signal_id"],row["contextual_reference_signal_id"],
-         row["contextual_request_turn_id"]))
+         row["contextual_request_turn_id"],row["suggestion_origin_response_id"],
+         row["suggestion_signal_id"],row["suggestion_confidence"]))
     return row
 
 
@@ -315,6 +337,104 @@ def _finish_with_source_fence(cur,actor,context,text,*,prior=None,new=None):
         if row is not None and not _candidate_sources_current(cur,row,approval_turn_id=context.turn_id):
             raise VersionConflict("Goal dialogue evidence changed before commit")
     return text
+
+
+def _suggestion_source_signal(cur,uid,iid,cid,turn_id,generation,outcome,quote):
+    """A rule-inferred, authenticated current objective, not model authority."""
+    from .goal_suggestion_contracts import suggestion_outcome
+    cur.execute(
+        """SELECT s.signal_id,s.label,t.input_text
+           FROM current_dialogue_intents s
+           JOIN conversation_turns t ON t.turn_id=s.turn_id
+             AND t.user_id=s.user_id AND t.instance_id=s.instance_id
+             AND t.conversation_id=s.conversation_id
+             AND t.source_input_event_id=s.source_event_id
+             AND t.sequence=s.turn_sequence
+           JOIN events e ON e.event_id=s.source_event_id AND e.user_id=s.user_id
+             AND e.instance_id=s.instance_id
+           WHERE s.user_id=%s AND s.instance_id=%s AND s.conversation_id=%s
+             AND s.turn_id=%s AND t.selection_generation=%s
+             AND s.intent_kind='OBJECTIVE' AND s.epistemic_status='RULE_INFERRED'
+             AND s.proposal_status='UNREVIEWED' AND s.related_signal_id IS NULL
+             AND s.confidence>=0.85
+             AND e.event_type='conversation.user_text.received.v1'
+             AND e.trust_level='AUTHENTICATED_USER' AND e.payload->>'turn_id'=%s""",
+        (uid,iid,cid,turn_id,generation,str(turn_id)))
+    signal=cur.fetchone()
+    if (signal is None or signal["input_text"]!=quote or signal["label"]!=outcome
+        or suggestion_outcome(quote)!=outcome):
+        return None
+    return signal["signal_id"]
+
+
+def suggestion_origin_current(cur,row,*,allow_generated=False):
+    """Retain the original platform offer through criterion-only revisions."""
+    uid,iid,cid=row["user_id"],row["instance_id"],row["conversation_id"]
+    signal=_suggestion_source_signal(cur,uid,iid,cid,row["source_turn_id"],
+        row["selection_generation"],row["desired_outcome"],row["source_quote"])
+    if (signal is None or signal!=row["suggestion_signal_id"]
+        or row["suggestion_confidence"] is None or float(row["suggestion_confidence"])<0.85):
+        return False
+    if allow_generated:
+        # Only the initial response transaction may precede delivery.
+        return True
+    cur.execute(
+        """SELECT p.*,r.response_text AS original_text,
+                  response_lineage_current(r.response_id,r.user_id,r.instance_id) AS response_current
+           FROM goal_conversation_candidates p
+           JOIN conversation_responses r ON r.response_id=p.proposal_response_id
+             AND r.user_id=p.user_id AND r.instance_id=p.instance_id
+             AND r.conversation_id=p.conversation_id AND r.turn_id=p.proposal_turn_id
+             AND r.selection_generation=p.selection_generation
+           WHERE p.goal_id=%s AND p.version=1 AND p.user_id=%s AND p.instance_id=%s
+             AND p.conversation_id=%s AND p.suggestion_origin_response_id=%s
+             AND p.proposal_response_id=p.suggestion_origin_response_id
+             AND p.source_turn_id=p.proposal_turn_id AND r.delivery_status='DELIVERED'""",
+        (row["goal_id"],uid,iid,cid,row["suggestion_origin_response_id"]))
+    original=cur.fetchone()
+    return (original is not None and original["response_current"]
+            and original["source_turn_id"]==row["source_turn_id"]
+            and original["source_quote"]==row["source_quote"]
+            and original["desired_outcome"]==row["desired_outcome"]
+            and original["selection_generation"]==row["selection_generation"]
+            and original["suggestion_signal_id"]==signal
+            and original["suggestion_confidence"]==row["suggestion_confidence"]
+            and original["original_text"]==render_candidate(original))
+
+
+def admit_persona_suggestion(cur,actor,context,scoped,response_id,candidate):
+    """Offer one inert candidate on the clean foreground response path."""
+    from .goal_suggestion_contracts import validate_suggestion
+    text=scoped["input_text"]
+    outcome=validate_suggestion(text,candidate)
+    if outcome is None or scoped["sequence"]!=1:
+        return None
+    uid,iid,cid=actor.user_id,context.instance_id,context.conversation_id
+    signal=_suggestion_source_signal(cur,uid,iid,cid,context.turn_id,
+        context.selection_generation,outcome,text)
+    if signal is None:
+        return None
+    # Advisory exact-outcome suppression, not global execution serialization.
+    cur.execute(
+        """SELECT 1 FROM goal_records
+           WHERE user_id=%s AND instance_id=%s AND status<>'ABANDONED'
+             AND lower(btrim(desired_outcome))=lower(%s)
+           UNION ALL
+           SELECT 1 FROM goal_conversation_candidates
+           WHERE user_id=%s AND instance_id=%s AND (
+                 (conversation_id=%s AND status='PENDING')
+                 OR (version=1 AND suggestion_origin_response_id IS NOT NULL
+                     AND created_at>=clock_timestamp()-interval '7 days'
+                     AND lower(btrim(desired_outcome))=lower(%s)))
+           LIMIT 1""",(uid,iid,outcome,uid,iid,cid,outcome))
+    if cur.fetchone() is not None:
+        return None
+    row=_insert_candidate(cur,actor,context,scoped,response_id,
+        goal_id=uuid5(NAMESPACE_URL,f"persona-agent/goal-candidate/{context.turn_id}"),
+        version=1,outcome=outcome,criterion=None,source_turn=context.turn_id,source_quote=text,
+        suggestion={"suggestion_origin_response_id":response_id,"suggestion_signal_id":signal,
+                    "suggestion_confidence":candidate.confidence})
+    return _finish_with_source_fence(cur,actor,context,render_candidate(row),new=row)
 
 
 def apply_goal_dialogue(cur,actor,context,scoped,response_id,action):
@@ -395,10 +515,15 @@ def apply_goal_dialogue(cur,actor,context,scoped,response_id,action):
             contextual=current_contextual_origin(cur,prior)
             if contextual is None:
                 raise VersionConflict("contextual Goal source changed")
+        suggestion=None
+        if prior and action.kind=="CRITERION" and prior["suggestion_origin_response_id"] is not None:
+            suggestion={name:prior[name] for name in (
+                "suggestion_origin_response_id","suggestion_signal_id","suggestion_confidence")}
         row=_insert_candidate(cur,actor,context,scoped,response_id,
             goal_id=goal_id,version=version,outcome=outcome,criterion=criterion,
             source_turn=source_turn,source_quote=source_quote,group=group,
-            position=prior["related_position"] if prior else None,contextual=contextual)
+            position=prior["related_position"] if prior else None,contextual=contextual,
+            suggestion=suggestion)
     return _finish_with_source_fence(cur,actor,context,render_candidate(row),prior=prior,new=row)
 
 
@@ -422,6 +547,7 @@ def list_goal_candidates(connection,actor,instance_id,*,limit=60):
                           p.desired_outcome,p.success_criterion,p.horizon,p.status,p.decision_turn_id,
                           p.related_group_id,p.related_position,jsonb_array_length(g.drafts) AS related_count,
                           p.contextual_signal_id,p.contextual_reference_signal_id,p.contextual_request_turn_id,
+                          p.suggestion_origin_response_id,p.suggestion_signal_id,p.suggestion_confidence,
                           p.user_id,p.instance_id,p.source_quote,
                           (p.status='PENDING' AND p.success_criterion IS NOT NULL
                            AND workflow_source_current(p.user_id,p.instance_id,p.conversation_id,
@@ -466,6 +592,8 @@ def list_goal_candidates(connection,actor,instance_id,*,limit=60):
             for row in cur.fetchall():
                 if row["approval_available"] and row["contextual_signal_id"] is not None:
                     row["approval_available"]=current_contextual_origin(cur,row) is not None
+                if row["approval_available"] and row["suggestion_origin_response_id"] is not None:
+                    row["approval_available"]=suggestion_origin_current(cur,row)
                 for field in ("user_id","instance_id","source_quote"):
                     row.pop(field)
                 result.append(GoalCandidateView.model_validate(row))

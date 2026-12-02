@@ -680,3 +680,5 @@ Current sequence (2 December): maintain BASE regression; P2-F1–F3 and R1.1–R
 [P3-F2.2a candidate](p3-f22a-related-goal-capture.md): PR #185 final technical CI passed. Migration 0081 and independent related-candidate regression require fresh CI. Formal Phase 2/3 and deployment gates unchanged.
 
 [P3-F2.2b.1 candidate](p3-f22b1-contextual-goal-capture.md): PR #186 corrected technical CI passed. Migration 0082 and contextual intent/approval regressions require fresh CI. Formal Phase 2/3 and deployment gates unchanged.
+
+[P3-F2.2b.2 candidate](p3-f22b2-persona-goal-suggestions.md): PR #187 corrected CI passed. Migration 0083 and optional suggestion/approval regressions require fresh CI. Formal Phase 2/3 and deployment gates unchanged.

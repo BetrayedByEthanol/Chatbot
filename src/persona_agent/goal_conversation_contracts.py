@@ -181,3 +181,6 @@ class GoalCandidateView(BaseModel):
     contextual_signal_id:UUID|None=None
     contextual_reference_signal_id:UUID|None=None
     contextual_request_turn_id:UUID|None=None
+    suggestion_origin_response_id:UUID|None=None
+    suggestion_signal_id:UUID|None=None
+    suggestion_confidence:float|None=Field(default=None,ge=0.85,le=1)

@@ -667,3 +667,156 @@ def test_contextual_draft_withdrawal_fences_undelivered_response(dsn):
     assert goals(dsn,user,instance)==()
     _,reply=answer(dsn,user,instance,conv,APPROVE)
     assert "no current goal proposal" in reply.text and goals(dsn,user,instance)==()
+
+# P3-F2.2b.2: optional model-recommended Goal drafts, not commitments.
+SUGGESTION_SOURCE="I want to learn conversational Portuguese."
+
+
+@pytest.mark.parametrize("source,quote,confidence,expected",[
+    (SUGGESTION_SOURCE,SUGGESTION_SOURCE,0.92,"learn conversational Portuguese"),
+    (SUGGESTION_SOURCE,SUGGESTION_SOURCE,0.60,None),
+    (SUGGESTION_SOURCE,"learn conversational Portuguese",0.99,None),
+    (SUGGESTION_SOURCE,"I want to learn Spanish.",0.99,None),
+    ("I want to learn Portuguese and Spanish.","I want to learn Portuguese and Spanish.",0.99,None),
+    ("I want to know the time.","I want to know the time.",0.99,None),
+    ("I want to exercise but not today.","I want to exercise but not today.",0.99,None),
+    ("What if I wanted to exercise?","What if I wanted to exercise?",0.99,None),
+    ("Don't create a goal yet.","Don't create a goal yet.",0.99,None),
+])
+def test_goal_suggestion_needs_exact_clear_objective(source,quote,confidence,expected):
+    from persona_agent.goal_suggestion_contracts import ModelGoalSuggestion,validate_suggestion
+    proposal=ModelGoalSuggestion(evidence_quote=quote,confidence=confidence)
+    assert validate_suggestion(source,proposal)==expected
+
+
+class SuggestionModel(OrdinaryDiscussionModel):
+    def __init__(self,*,quote=SUGGESTION_SOURCE,confidence=0.92,during=None):
+        super().__init__()
+        self.suggestion_calls=0
+        self.quote=quote
+        self.confidence=confidence
+        self.during=during
+
+    def generate_with_goal_suggestion(self,messages):
+        from persona_agent.conversation_contracts import ModelReply,ModelGoalSuggestion
+        self.suggestion_calls+=1
+        if self.during:
+            self.during()
+        suggestion=(ModelGoalSuggestion(evidence_quote=self.quote,confidence=self.confidence)
+                    if self.quote is not None else None)
+        return ModelReply("persona-suggestion-test","We can discuss what would make this practical.",
+                          goal_suggestion=suggestion)
+
+
+def test_persona_goal_suggestion_is_inert_until_user_criterion_and_approval(dsn):
+    import psycopg
+    from persona_agent.response_orchestrator import respond_to_user_text
+    actor,call,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    model=SuggestionModel()
+    source,reply=answer(dsn,user,instance,conv,SUGGESTION_SOURCE,model=model)
+    assert model.suggestion_calls==1 and model.calls==0
+    assert reply.text.startswith("Suggested goal: learn conversational Portuguese.")
+    assert APPROVE not in reply.text and REJECT in reply.text
+    first,=candidates(dsn,user,instance)
+    assert first.suggestion_origin_response_id==reply.response_id
+    assert first.suggestion_signal_id is not None and first.success_criterion is None
+    assert not first.approval_available and first.status=="PENDING"
+    assert goals(dsn,user,instance)==()
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        row=conn.execute(
+            """SELECT e.trust_level,e.source_id,e.payload,s.intent_kind
+               FROM goal_conversation_candidates p
+               JOIN events e ON e.event_id=p.created_event_id
+               JOIN conversation_intent_signals s ON s.signal_id=p.suggestion_signal_id
+               WHERE p.goal_id=%s""",(first.goal_id,)).fetchone()
+        assert row[:2]==("TRUSTED_PLATFORM","goal.conversation_suggestion.v1")
+        assert row[2]["authorizes_execution"] is False and row[3]=="OBJECTIVE"
+    replay=call(dsn,respond_to_user_text,actor(user),source.turn_id,NoModel())
+    assert replay.replayed and replay.response_id==reply.response_id
+    _,proposed=answer(dsn,user,instance,conv,"Success means finish ten conversation exercises.")
+    assert APPROVE in proposed.text and goals(dsn,user,instance)==()
+    latest,old=candidates(dsn,user,instance)
+    assert latest.suggestion_origin_response_id==old.suggestion_origin_response_id==reply.response_id
+    assert latest.suggestion_signal_id==old.suggestion_signal_id
+    assert latest.approval_available
+    answer(dsn,user,instance,conv,APPROVE)
+    only,=goals(dsn,user,instance)
+    assert only.goal_id==first.goal_id and only.creation_authority=="USER_APPROVED"
+    assert only.success_criterion=="finish ten conversation exercises"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        for table in ("goal_tasks","operations"):
+            assert conn.execute(f"SELECT count(*) FROM {table} WHERE user_id=%s AND instance_id=%s",
+                                (user,instance)).fetchone()==(0,)
+
+
+@pytest.mark.parametrize("decision",[REJECT,APPROVE,"Yes."])
+def test_persona_goal_suggestion_cannot_be_approved_without_criterion(dsn,decision):
+    _,_,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    answer(dsn,user,instance,conv,SUGGESTION_SOURCE,model=SuggestionModel())
+    answer(dsn,user,instance,conv,decision,model=OrdinaryDiscussionModel())
+    assert goals(dsn,user,instance)==()
+    first,=candidates(dsn,user,instance)
+    assert first.status==("REJECTED" if decision==REJECT else "SUPERSEDED")
+    model=SuggestionModel()
+    _,reply=answer(dsn,user,instance,uuid4(),SUGGESTION_SOURCE,model=model)
+    assert "Suggested goal:" not in reply.text
+    assert len(candidates(dsn,user,instance))==1
+
+
+@pytest.mark.parametrize("quote,confidence",[(None,0.92),("invented evidence",0.99),
+                                             (SUGGESTION_SOURCE,0.60)])
+def test_invalid_or_absent_goal_offer_keeps_ordinary_reply(dsn,quote,confidence):
+    _,_,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    model=SuggestionModel(quote=quote,confidence=confidence)
+    _,reply=answer(dsn,user,instance,uuid4(),SUGGESTION_SOURCE,model=model)
+    assert model.suggestion_calls==1 and model.calls==0
+    assert reply.text=="We can discuss what would make this practical."
+    assert goals(dsn,user,instance)==() and candidates(dsn,user,instance)==()
+
+
+def test_persona_suggestion_respects_conversation_boundary(dsn):
+    _,_,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    model=SuggestionModel()
+    conv=uuid4()
+    answer(dsn,user,instance,conv,"Don't create a goal yet.",model=model)
+    _,reply=answer(dsn,user,instance,conv,SUGGESTION_SOURCE,model=model)
+    assert model.suggestion_calls==0 and model.calls==2
+    assert "Suggested goal:" not in reply.text and candidates(dsn,user,instance)==()
+
+
+@pytest.mark.parametrize("case",["undelivered","withdrawn"])
+def test_persona_suggestion_cannot_continue_undelivered_or_withdrawn_evidence(dsn,case):
+    from workflow_evidence_helpers import link_memory,invalidate
+    _,_,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source,_=answer(dsn,user,instance,conv,SUGGESTION_SOURCE,model=SuggestionModel(),
+                    deliver=case!="undelivered")
+    if case=="undelivered":
+        _,reply=answer(dsn,user,instance,conv,"Success means finish ten conversation exercises.")
+    else:
+        saved=link_memory(dsn,user,instance,conv,source.turn_id)
+        answer(dsn,user,instance,conv,"Success means finish ten conversation exercises.")
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+        _,reply=answer(dsn,user,instance,conv,APPROVE)
+    assert "no current goal proposal" in reply.text and goals(dsn,user,instance)==()
+
+
+def test_stale_model_suggestion_cannot_commit_candidate(dsn):
+    from persona_agent.conversation_contracts import StaleConversation
+    actor,call,seed,turn=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    def supersede():
+        turn(dsn,user,instance,conv,"Let's discuss something else.")
+    model=SuggestionModel(during=supersede)
+    with pytest.raises(StaleConversation):
+        answer(dsn,user,instance,conv,SUGGESTION_SOURCE,model=model)
+    assert model.suggestion_calls==1
+    assert candidates(dsn,user,instance)==() and goals(dsn,user,instance)==()
