@@ -29,6 +29,7 @@ from .runtime import PermissionDenied, VersionConflict
 from .workflow_evidence import current as evidence_current,lock_scope,require_current,require_command_source
 from .task_state import (
     _active_goal_chain, _confirmation_state, _graph_read_lock, _task,
+    require_current_recurring_window,
 )
 
 
@@ -224,6 +225,7 @@ def start_procedure_run(connection: Connection, actor: TrustedActor,
             )
             if unmet.get(command.task_id):
                 raise VersionConflict("task dependencies not satisfied")
+            require_current_recurring_window(cur,actor,command.instance_id,command.task_id)
         encoded=json.dumps([s.model_dump(mode="json") for s in steps],
                            sort_keys=True,separators=(",",":"))
         digest=hashlib.sha256(encoded.encode()).hexdigest()

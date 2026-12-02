@@ -664,3 +664,5 @@ Current sequence (2 December): maintain BASE regression; P2-F1–F3 and R1.1–R
 ### P3-F0 static review continuation (2 December 2026)
 
 [Phase 3 review and proposed regression sequence](p3-f0-implementation-gap-review.md) inspected the 16 confirmed Phase 3 stories against current source and existing test definitions. Local execution remains blocked by GitHub DNS. No new test PASS or acceptance status is recorded. Proposed next local increment P3-F1.1 reproduces the lifetime task ceiling and preserves recurring evidence across cycles; subsequent increments address owner outcome closure, alignment, capture, strategy and procedure continuity. All formal prerequisites (including Phase 2 exit and independent MVP Q) remain unchanged.
+
+[P3-F1.1 candidate](p3-f11-recurring-goal-lifecycle.md): recurring lifecycle regression and ordinary/cycle budget split. Local PostgreSQL execution unavailable; candidate CI not yet accepted. Keep existing formal gates and deferred P2 work unchanged.
