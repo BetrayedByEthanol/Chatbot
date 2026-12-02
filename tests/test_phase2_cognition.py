@@ -1035,6 +1035,12 @@ def test_approved_cognitive_goal_reappraisal_after_reflection_rejection(dsn):
 # cognitive offer. Reuse real leased cognition and existing Goal approval.
 PROACTIVE_REPORT="I still miss study sessions."
 PROACTIVE_REPLY="That sounds frustrating to keep dealing with."
+PROACTIVE_USER_CONTEXT=[
+    DISCOVERY_REPORT,
+    "My study notes are already organized.",
+    "I forgot the planned times twice this week.",
+    "Thanks.",
+]
 
 
 class NeutralHistoryModel:
@@ -1049,6 +1055,7 @@ class ProactiveGoalModel:
         self.during=during
         self.proactive_calls=0
         self.plain_calls=0
+        self.proactive_messages=None
 
     def generate(self,messages):
         self.plain_calls+=1
@@ -1057,9 +1064,13 @@ class ProactiveGoalModel:
     def generate_with_cognitive_goal_suggestion(self,messages):
         from persona_agent.cognitive_goal_contracts import CognitiveGoalDraft
         self.proactive_calls+=1
+        self.proactive_messages=messages
         assert messages[-1].content==PROACTIVE_REPORT
         assert "Optional cognitive Goal discovery evidence" in messages[0].content
-        assert DISCOVERY_REPORT in messages[0].content
+        evidence=json.loads(messages[0].content.split(
+            "constraints omitted from ordinary history): ",1)[1])
+        assert evidence["user_context"]==PROACTIVE_USER_CONTEXT
+        assert evidence["observation_evidence_quote"]==DISCOVERY_REPORT
         if self.during:
             self.during()
         draft=(CognitiveGoalDraft(outcome=DISCOVERY_OUTCOME,evidence_quote=self.quote)
@@ -1185,4 +1196,59 @@ def test_retracted_reflection_during_proactive_inference_retries_ordinary_respon
     _,reply=answer(dsn,user,instance,conv,PROACTIVE_REPORT,model=model)
     assert (model.proactive_calls,model.plain_calls)==(1,1)
     assert reply.text==PROACTIVE_REPLY
+    assert candidates(dsn,user,instance)==() and goals(dsn,user,instance)==()
+
+def test_proactive_discovery_includes_complete_source_with_one_turn_window(dsn):
+    """The ordinary history window must not silently narrow discovery evidence."""
+    from persona_agent.conversation import respond_to_text
+    from test_mvp06a_goal_conversation import candidates,goals,helpers
+    _,_,_,turn=helpers()
+    user,instance,conv,history,reflection=proactive_discussion(dsn)
+    request=turn(dsn,user,instance,conv,PROACTIVE_REPORT)
+    model=ProactiveGoalModel()
+    reply=call(dsn,respond_to_text,actor(user),request.turn_id,model,
+               adaptive_goal_dialogue=True,max_turns=1,max_context_chars=12000)
+    assert (model.proactive_calls,model.plain_calls)==(1,0)
+    # None of the earlier statements are in ordinary user messages. The
+    # model's assertion above verifies all four in the evidence block.
+    assert [m.content for m in model.proactive_messages if m.role=="user"]==[PROACTIVE_REPORT]
+    assert reply.text.startswith(PROACTIVE_REPLY+"\n\nSuggested goal:")
+    first,=candidates(dsn,user,instance)
+    assert first.cognitive_reflection_id==reflection
+    assert goals(dsn,user,instance)==()
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        ids,reusable=conn.execute(
+            "SELECT source_turn_ids,reusable FROM conversation_response_raw_lineage WHERE response_id=%s",
+            (reply.response_id,)).fetchone()
+        assert set(ids)=={request.turn_id,*(t.turn_id for t in history)}
+        assert reusable is False
+
+
+def test_proactive_full_source_block_is_atomic_against_context_budget(dsn):
+    """A budget fitting the quote alone is not sufficient for discovery."""
+    from persona_agent.conversation import prepare_text_context
+    from persona_agent.cognitive_goal_discovery import prepare_proactive_context
+    from test_mvp06a_goal_conversation import candidates,goals,helpers
+    _,_,_,turn=helpers()
+    user,instance,conv,_,_=proactive_discussion(dsn)
+    request=turn(dsn,user,instance,conv,PROACTIVE_REPORT)
+    base=call(dsn,prepare_text_context,actor(user),request.turn_id,
+              max_turns=1,max_context_chars=12000)
+    enriched=call(dsn,prepare_proactive_context,actor(user),base,max_context_chars=12000)
+    assert enriched.cognitive_goal_source is not None
+    assert list(enriched.cognitive_goal_source.user_context)==PROACTIVE_USER_CONTEXT
+    evidence=json.loads(enriched.messages[0].content.split(
+        "constraints omitted from ordinary history): ",1)[1])
+    assert evidence["user_context"]==PROACTIVE_USER_CONTEXT
+    full_size=sum(len(m.content) for m in enriched.messages)
+    # Precisely one character too small: no partial evidence, altered
+    # messages, cognitive fence, or candidate may survive the rejection.
+    rejected=call(dsn,prepare_proactive_context,actor(user),base,
+                  max_context_chars=full_size-1)
+    assert rejected is base
+    assert rejected.cognitive_goal_source is None and rejected.cognitive_goal_fence is None
+    assert rejected.messages==base.messages and rejected.raw_context_fence==base.raw_context_fence
+    exact=call(dsn,prepare_proactive_context,actor(user),base,max_context_chars=full_size)
+    assert exact.messages==enriched.messages
+    assert exact.cognitive_goal_source==enriched.cognitive_goal_source
     assert candidates(dsn,user,instance)==() and goals(dsn,user,instance)==()
