@@ -146,7 +146,12 @@ def _candidate_sources_current(cur,row,*,approval_turn_id=None):
         if row.get("group_source_turn_id") is None:
             return False
         turns.add(row["group_source_turn_id"])
-    return all(source_current(cur,uid,iid,cid,turn_id) for turn_id in turns)
+    if not all(source_current(cur,uid,iid,cid,turn_id) for turn_id in turns):
+        return False
+    if row.get("contextual_signal_id") is not None:
+        from .goal_contextual_capture import current_contextual_origin
+        return current_contextual_origin(cur,row) is not None
+    return True
 
 
 def approved_conversation_origin_current(cur,user_id,instance_id,goal_id,
@@ -250,35 +255,45 @@ def _new_group(cur,actor,context,scoped,action):
 
 def _insert_candidate(cur,actor,context,scoped,response_id,*,goal_id,version,
                       outcome,criterion,source_turn,source_quote,group=None,
-                      position=None,previous_decision=None):
+                      position=None,previous_decision=None,contextual=None):
     from .goal_state import _publish
     group_id=group["group_id"] if group else None
     row={
         "goal_id":goal_id,"version":version,"user_id":actor.user_id,
         "instance_id":context.instance_id,"conversation_id":context.conversation_id,
-        "source_turn_id":source_turn,"proposal_turn_id":context.turn_id,
+        "selection_generation":context.selection_generation,
+        "source_turn_id":source_turn,"source_quote":source_quote,"proposal_turn_id":context.turn_id,
         "desired_outcome":outcome,"success_criterion":criterion,
         "related_group_id":group_id,"related_position":position,
         "related_count":len(group["drafts"]) if group else None,
         "group_source_turn_id":group["source_turn_id"] if group else None,
         "previous_group_decision":previous_decision,
+        "contextual_signal_id":contextual.signal_id if contextual else None,
+        "contextual_reference_signal_id":contextual.reference_signal_id if contextual else None,
+        "contextual_request_turn_id":contextual.request_turn_id if contextual else None,
     }
     created=_publish(cur,actor,context.instance_id,"goal.conversation_candidate.proposed.v1",{
         "goal_id":str(goal_id),"candidate_version":version,
         "source_turn_id":str(source_turn),"proposal_turn_id":str(context.turn_id),
         "proposal_response_id":str(response_id),"has_success_criterion":criterion is not None,
         **({"related_group_id":str(group_id),"related_position":position} if group else {}),
+        **({"contextual_signal_id":str(contextual.signal_id),
+            "contextual_reference_signal_id":str(contextual.reference_signal_id),
+            "contextual_request_turn_id":str(contextual.request_turn_id)} if contextual else {}),
     },scoped["source_input_event_id"])
     cur.execute(
         """INSERT INTO goal_conversation_candidates(
                goal_id,version,user_id,instance_id,conversation_id,selection_generation,
                source_turn_id,source_quote,proposal_turn_id,proposal_response_id,proposal_sequence,
                title,desired_outcome,success_criterion,horizon,created_event_id,
-               related_group_id,related_position,previous_group_decision
-           ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'OPEN',%s,%s,%s,%s)""",
+               related_group_id,related_position,previous_group_decision,
+               contextual_signal_id,contextual_reference_signal_id,contextual_request_turn_id
+           ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'OPEN',%s,%s,%s,%s,%s,%s,%s)""",
         (goal_id,version,actor.user_id,context.instance_id,context.conversation_id,
          context.selection_generation,source_turn,source_quote,context.turn_id,response_id,
-         scoped["sequence"],outcome,outcome,criterion,created,group_id,position,previous_decision))
+         scoped["sequence"],outcome,outcome,criterion,created,group_id,position,previous_decision,
+         row["contextual_signal_id"],row["contextual_reference_signal_id"],
+         row["contextual_request_turn_id"]))
     return row
 
 
@@ -313,6 +328,21 @@ def apply_goal_dialogue(cur,actor,context,scoped,response_id,action):
     prior=None
     group=None
     drafts=()
+    if action.kind=="CONTEXTUAL_PROPOSE":
+        from .goal_contextual_capture import resolve_contextual_goal
+        _retire_unusable(cur,actor,context,event_id)
+        origin=resolve_contextual_goal(
+            cur,actor.user_id,context.instance_id,context.conversation_id,
+            context.selection_generation,context.turn_id,new_request=True)
+        if origin is None:
+            return ("I'm not sure which outcome you want to make a goal. "
+                    "Please restate the intended goal in your own words.")
+        row=_insert_candidate(cur,actor,context,scoped,response_id,
+            goal_id=uuid5(NAMESPACE_URL,f"persona-agent/goal-candidate/{context.turn_id}"),
+            version=1,outcome=origin.outcome,criterion=None,
+            source_turn=origin.source_turn_id,source_quote=origin.source_quote,
+            contextual=origin)
+        return _finish_with_source_fence(cur,actor,context,render_candidate(row),new=row)
     if action.kind not in ("PROPOSE","PROPOSE_GROUP"):
         prior=_adjacent(cur,actor,instance_id=context.instance_id,
             conversation_id=context.conversation_id,turn_id=context.turn_id,
@@ -359,10 +389,16 @@ def apply_goal_dialogue(cur,actor,context,scoped,response_id,action):
         source_quote=prior["source_quote"] if action.kind=="CRITERION" else scoped["input_text"]
         goal_id=prior["goal_id"] if prior else uuid5(NAMESPACE_URL,f"persona-agent/goal-candidate/{context.turn_id}")
         version=prior["version"]+1 if prior else 1
+        contextual=None
+        if prior and action.kind=="CRITERION" and prior["contextual_signal_id"] is not None:
+            from .goal_contextual_capture import current_contextual_origin
+            contextual=current_contextual_origin(cur,prior)
+            if contextual is None:
+                raise VersionConflict("contextual Goal source changed")
         row=_insert_candidate(cur,actor,context,scoped,response_id,
             goal_id=goal_id,version=version,outcome=outcome,criterion=criterion,
             source_turn=source_turn,source_quote=source_quote,group=group,
-            position=prior["related_position"] if prior else None)
+            position=prior["related_position"] if prior else None,contextual=contextual)
     return _finish_with_source_fence(cur,actor,context,render_candidate(row),prior=prior,new=row)
 
 
@@ -385,6 +421,8 @@ def list_goal_candidates(connection,actor,instance_id,*,limit=60):
                           p.source_turn_id,p.proposal_turn_id,p.proposal_response_id,
                           p.desired_outcome,p.success_criterion,p.horizon,p.status,p.decision_turn_id,
                           p.related_group_id,p.related_position,jsonb_array_length(g.drafts) AS related_count,
+                          p.contextual_signal_id,p.contextual_reference_signal_id,p.contextual_request_turn_id,
+                          p.user_id,p.instance_id,p.source_quote,
                           (p.status='PENDING' AND p.success_criterion IS NOT NULL
                            AND workflow_source_current(p.user_id,p.instance_id,p.conversation_id,
                                p.source_turn_id,p.proposal_turn_id)
@@ -423,4 +461,12 @@ def list_goal_candidates(connection,actor,instance_id,*,limit=60):
                    ORDER BY p.created_at DESC,p.goal_id,p.version DESC LIMIT %s""",
                 (actor.user_id,instance_id,limit),
             )
-            return tuple(GoalCandidateView.model_validate(row) for row in cur.fetchall())
+            from .goal_contextual_capture import current_contextual_origin
+            result=[]
+            for row in cur.fetchall():
+                if row["approval_available"] and row["contextual_signal_id"] is not None:
+                    row["approval_available"]=current_contextual_origin(cur,row) is not None
+                for field in ("user_id","instance_id","source_quote"):
+                    row.pop(field)
+                result.append(GoalCandidateView.model_validate(row))
+            return tuple(result)

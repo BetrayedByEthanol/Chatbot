@@ -478,3 +478,7 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 ### P3-F2.2a candidate (natural related Goal capture)
 
 [Related Goal capture](p3-f22a-related-goal-capture.md) builds on merged PR #185 and green final CI. Bounded natural habit and compound requests yield independent sequential approval-pending drafts, linked by co-requested group. Broader semantic capture/decomposition remains F2.2b. CI pending.
+
+### P3-F2.2b.1 candidate (contextual semantic Goal capture)
+
+[Contextual Goal capture](p3-f22b1-contextual-goal-capture.md) builds on merged PR #186 and green corrected CI. Explicit draft requests reuse current source-linked Conversation OBJECTIVE signals, preserve ordinary intent/dialogue and require separate criteria/approval. Broader semantic proposals remain a later increment. CI pending.

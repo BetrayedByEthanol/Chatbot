@@ -457,3 +457,213 @@ def test_refined_criterion_withdrawal_invalidates_approved_goal_origin(dsn):
     invalidate(dsn,user,instance,saved,"EXPIRE")
     assert alignment_projection(dsn,user,instance,first.goal_id)[:2]==("REVIEW","SOURCE_UNVERIFIED")
     assert goals(dsn,user,instance)[0].status=="ACTIVE"
+
+# P3-F2.2b.1 — convert current semantic discussion cues only on request.
+CONTEXT_REQUEST="Let's make that a goal."
+
+
+@pytest.mark.parametrize("text",[
+    CONTEXT_REQUEST,"Please make this a goal.","Could we turn that into a goal?",
+    "Can we make this a goal?","Let’s turn this into a goal.",
+])
+def test_contextual_goal_request_is_not_approval(text):
+    assert parse_goal_dialogue(text).kind=="CONTEXTUAL_PROPOSE"
+
+
+@pytest.mark.parametrize("text",[
+    "Maybe we could make that a goal.","What if we make that a goal?",
+    "Don't make that a goal.","Yes, that sounds good.","Make that a goal and do it.",
+])
+def test_contextual_request_abstains_on_ambiguity(text):
+    assert parse_goal_dialogue(text) is None
+
+
+@pytest.mark.parametrize("text,label,status,expected",[
+    ("I want to learn conversational Portuguese.","learn conversational Portuguese","RULE_INFERRED",
+     "learn conversational Portuguese"),
+    ("Lately I've been thinking about walking more.","walking more","MODEL_PROPOSED","walking more"),
+    ("Lately I've been thinking about learning Portuguese.","Lately I've been thinking about learning Portuguese.",
+     "MODEL_PROPOSED","learning Portuguese"),
+    ("Maybe I should reduce sweets.","reduce sweets","MODEL_PROPOSED",None),
+    ("I want to walk more but not now.","walk more but not now","RULE_INFERRED",None),
+    ("I want to read and publish a report.","read and publish a report","RULE_INFERRED",None),
+    ("I want to learn Portuguese.","invented goal","RULE_INFERRED",None),
+    ("Set a goal to read more.","read more","RULE_INFERRED",None),
+])
+def test_contextual_outcome_remains_exact_source_grounded(text,label,status,expected):
+    from persona_agent.goal_contextual_capture import contextual_outcome
+    assert contextual_outcome(text,label,status)==expected
+
+
+def test_contextual_outcome_import_does_not_require_psycopg():
+    """Catch dependency regressions even in the PostgreSQL-enabled suite."""
+    import subprocess
+    import sys
+
+    code = """
+import sys
+import importlib.abc
+
+class RejectPsycopg(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "psycopg" or fullname.startswith("psycopg."):
+            raise ImportError("pure contextual contract must not import Psycopg")
+        return None
+
+sys.meta_path.insert(0, RejectPsycopg())
+from persona_agent.goal_contextual_capture import contextual_outcome
+assert contextual_outcome(
+    "I want to learn conversational Portuguese.",
+    "learn conversational Portuguese",
+    "RULE_INFERRED",
+) == "learn conversational Portuguese"
+assert "psycopg" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=15)
+
+
+class OrdinaryDiscussionModel:
+    def __init__(self):
+        self.calls=0
+    def generate(self,messages):
+        from persona_agent.conversation_contracts import ModelReply
+        self.calls+=1
+        return ModelReply("contextual-discussion-test","We can discuss what would make this practical.")
+
+
+@pytest.mark.parametrize("model_assisted",[False,True])
+def test_contextual_objective_adoption_reuses_existing_intent_signal(dsn,model_assisted):
+    import psycopg
+    from persona_agent.response_orchestrator import respond_to_user_text
+    from test_mvp01b_model_intent import EnrichedModel,candidate
+    actor,call,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source_text=("Lately I've been thinking about learning Portuguese."
+                 if model_assisted else "I want to learn conversational Portuguese.")
+    model=(EnrichedModel(candidate(quote=source_text)) if model_assisted
+           else OrdinaryDiscussionModel())
+    source,reply=answer(dsn,user,instance,conv,source_text,model=model)
+    assert goals(dsn,user,instance)==() and candidates(dsn,user,instance)==()
+    if model_assisted:
+        assert model.enriched_calls==1 and model.plain_calls==0
+    else:
+        assert model.calls==1
+    request,draft=answer(dsn,user,instance,conv,CONTEXT_REQUEST)
+    assert "Draft goal:" in draft.text and "Portuguese" in draft.text and APPROVE not in draft.text
+    first,=candidates(dsn,user,instance)
+    assert first.contextual_signal_id==first.contextual_reference_signal_id
+    assert first.contextual_request_turn_id==request.turn_id
+    assert first.source_turn_id==source.turn_id and first.success_criterion is None
+    assert goals(dsn,user,instance)==()
+    _,proposed=answer(dsn,user,instance,conv,"Success means finish ten conversation exercises.")
+    assert APPROVE in proposed.text
+    latest,old=candidates(dsn,user,instance)
+    assert latest.contextual_signal_id==old.contextual_signal_id==first.contextual_signal_id
+    assert latest.contextual_request_turn_id==request.turn_id
+    approval,approved=answer(dsn,user,instance,conv,APPROVE)
+    only,=goals(dsn,user,instance)
+    assert only.goal_id==first.goal_id and only.creation_authority=="USER_APPROVED"
+    assert only.success_criterion=="finish ten conversation exercises"
+    assert only.parent_goal_id is None
+    replay=call(dsn,respond_to_user_text,actor(user),approval.turn_id,NoModel())
+    assert replay.replayed and replay.response_id==approved.response_id
+    assert len(goals(dsn,user,instance))==1
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        pins=conn.execute(
+            """SELECT source_turn_ids FROM conversation_response_raw_lineage
+               WHERE response_id=%s""",(draft.response_id,)).fetchone()[0]
+        assert source.turn_id in pins and request.turn_id in pins
+        for table in ("goal_tasks","operations"):
+            assert conn.execute(f"SELECT count(*) FROM {table} WHERE user_id=%s AND instance_id=%s",
+                                (user,instance)).fetchone()==(0,)
+
+
+def test_contextual_goal_follows_one_explicitly_linked_request(dsn):
+    _,_,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source,_=answer(dsn,user,instance,conv,"I want to learn conversational Portuguese.",
+                    model=OrdinaryDiscussionModel())
+    reference,_=answer(dsn,user,instance,conv,"Could we plan the next step?",
+                       model=OrdinaryDiscussionModel())
+    _,draft=answer(dsn,user,instance,conv,CONTEXT_REQUEST)
+    first,=candidates(dsn,user,instance)
+    assert "Portuguese" in draft.text and first.source_turn_id==source.turn_id
+    assert first.contextual_reference_signal_id!=first.contextual_signal_id
+    assert goals(dsn,user,instance)==()
+
+
+@pytest.mark.parametrize("case",["ambiguous","correction","topic","undelivered","foreign","withdrawn",
+                                 "ungrounded_model","hypothetical","expired"])
+def test_contextual_goal_abstains_without_unique_current_reference(dsn,case):
+    import psycopg
+    from test_mvp01b_model_intent import EnrichedModel,candidate
+    from workflow_evidence_helpers import link_memory,invalidate
+    actor,call,seed,turn=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    text="I want to learn conversational Portuguese."
+    model=OrdinaryDiscussionModel()
+    if case=="ungrounded_model":
+        text="Lately I've been thinking about learning Portuguese."
+        model=EnrichedModel(candidate(quote="invented objective"))
+    elif case=="hypothetical":
+        text="What if I wanted to learn Portuguese?"
+    source,_=answer(dsn,user,instance,conv,text,model=model,deliver=case!="undelivered")
+    if case=="ambiguous":
+        answer(dsn,user,instance,conv,"I want to improve my drawing.",model=OrdinaryDiscussionModel())
+    elif case=="correction":
+        answer(dsn,user,instance,conv,"Actually, I meant Spanish.",model=OrdinaryDiscussionModel())
+    elif case=="topic":
+        answer(dsn,user,instance,conv,"Let's discuss Nginx.",model=OrdinaryDiscussionModel())
+    elif case=="foreign":
+        conv=uuid4()
+    elif case=="withdrawn":
+        saved=link_memory(dsn,user,instance,conv,source.turn_id)
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+    elif case=="expired":
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            conn.execute("UPDATE conversation_turns SET created_at=clock_timestamp()-interval '2 days' WHERE turn_id=%s",
+                         (source.turn_id,))
+    _,reply=answer(dsn,user,instance,conv,CONTEXT_REQUEST)
+    assert "Please restate" in reply.text
+    assert goals(dsn,user,instance)==() and candidates(dsn,user,instance)==()
+
+
+def test_contextual_request_withdrawal_survives_criterion_revision(dsn):
+    from workflow_evidence_helpers import link_memory,invalidate
+    from test_phase3_goals import alignment_projection
+    _,_,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    answer(dsn,user,instance,conv,"I want to learn conversational Portuguese.",
+           model=OrdinaryDiscussionModel())
+    request,_=answer(dsn,user,instance,conv,CONTEXT_REQUEST)
+    saved=link_memory(dsn,user,instance,conv,request.turn_id)
+    answer(dsn,user,instance,conv,"Success means finish ten conversation exercises.")
+    answer(dsn,user,instance,conv,APPROVE)
+    goal,=goals(dsn,user,instance)
+    assert alignment_projection(dsn,user,instance,goal.goal_id)[:2]==("ELIGIBLE","VALIDATED")
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    assert alignment_projection(dsn,user,instance,goal.goal_id)[:2]==("REVIEW","SOURCE_UNVERIFIED")
+    assert goals(dsn,user,instance)[0].status=="ACTIVE"
+
+def test_contextual_draft_withdrawal_fences_undelivered_response(dsn):
+    from persona_agent.conversation import acknowledge_text_delivery
+    from persona_agent.conversation_contracts import InvalidatedResponse
+    from workflow_evidence_helpers import link_memory,invalidate
+    actor,call,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source,_=answer(dsn,user,instance,conv,"I want to learn conversational Portuguese.",
+                    model=OrdinaryDiscussionModel())
+    saved=link_memory(dsn,user,instance,conv,source.turn_id)
+    _,draft=answer(dsn,user,instance,conv,CONTEXT_REQUEST,deliver=False)
+    assert "Draft goal:" in draft.text
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    with pytest.raises(InvalidatedResponse):
+        call(dsn,acknowledge_text_delivery,actor(user),draft.response_id)
+    assert goals(dsn,user,instance)==()
+    _,reply=answer(dsn,user,instance,conv,APPROVE)
+    assert "no current goal proposal" in reply.text and goals(dsn,user,instance)==()

@@ -1618,9 +1618,19 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                 entity_changed=(text!=entity_answer.text)
                 text=entity_answer.text
             response_id=uuid4()
+            goal_raw_fence=None
             if writes_goal:
                 from .goal_conversation import apply_goal_dialogue
                 text=apply_goal_dialogue(cursor,actor,context,scoped,response_id,goal_action)
+                from .goal_contextual_capture import contextual_response_dependencies
+                goal_dependencies=contextual_response_dependencies(
+                    cursor,actor.user_id,context.instance_id,context.conversation_id,
+                    context.turn_id,response_id)
+                if goal_dependencies is not None:
+                    goal_raw_fence,broad=goal_dependencies
+                    if broad:
+                        historical=merge_read_fences(historical,capture_historical_read_fence(
+                            cursor,actor.user_id,context.instance_id))
             if writes_guidance:
                 # Canonical guidance is read/rendered at commit. A broad
                 # evidence fence guards bound instructions across delivery;
@@ -1716,7 +1726,7 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             from .raw_context import persist_raw_context_lineage,require_raw_context_fence
             persist_raw_context_lineage(cursor,response_id=response_id,user_id=actor.user_id,
                 instance_id=context.instance_id,conversation_id=context.conversation_id,
-                fence=context.raw_context_fence)
+                fence=goal_raw_fence or context.raw_context_fence)
             cursor.execute(
                 "UPDATE conversation_turns SET status='RESPONDED',"
                 "updated_at=clock_timestamp() WHERE turn_id=%s",
@@ -1955,10 +1965,11 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             # The exact raw fence is independent of unrelated Memory
             # revisions. Check it after normal owner/event writes, under
             # the shared revision lock, before any response becomes visible.
-            if context.raw_context_fence is not None:
+            raw_fence=goal_raw_fence or context.raw_context_fence
+            if raw_fence is not None:
                 require_raw_context_fence(cursor,actor.user_id,context.instance_id,
-                                          context.conversation_id,context.raw_context_fence)
-            if writes_guidance and historical is not None:
+                                          context.conversation_id,raw_fence)
+            if (writes_guidance or goal_raw_fence is not None) and historical is not None:
                 require_historical_read_fence(cursor,actor.user_id,context.instance_id,historical)
             if context.subjective_projection is not None:
                 from .subjective_context import require_subjective_projection
