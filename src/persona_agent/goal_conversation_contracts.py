@@ -25,7 +25,7 @@ class GoalDraft(BaseModel):
 
 @dataclass(frozen=True)
 class GoalDialogueAction:
-    kind: Literal["PROPOSE","PROPOSE_GROUP","REFINE","CRITERION","APPROVE","REJECT"]
+    kind: Literal["PROPOSE","PROPOSE_GROUP","CONTEXTUAL_PROPOSE","REFINE","CRITERION","APPROVE","REJECT"]
     outcome: str | None=None
     criterion: str | None=None
     drafts:tuple[GoalDraft,...]=()
@@ -37,6 +37,12 @@ _REQUEST=re.compile(
     r"(?P<outcome>[^.;!?\r\n\t]{1,120}?)"
     r"(?:; success means (?P<criterion>[^.;!?\r\n\t]{1,160}))?[.!]?",
     re.I,
+)
+_CONTEXTUAL_REQUEST=re.compile(
+    r"(?:(?:please |let(?:'s| us) )?make (?:that|this) a goal[.!]?|"
+    r"let(?:'s| us) turn (?:that|this) into a goal[.!]?|"
+    r"(?:can|could) we (?:make (?:that|this) a goal|"
+    r"turn (?:that|this) into a goal)[.?]?)",re.I,
 )
 _CRITERION=re.compile(r"(?:for this goal, )?success means (?P<criterion>[^.;!?\r\n\t]{1,160})[.!]?",re.I)
 _UNCERTAIN=re.compile(r"\b(?:maybe|perhaps|hypothetically|not sure|not a commitment|if|unless|but|or)\b",re.I)
@@ -126,6 +132,8 @@ def parse_goal_dialogue(text: str) -> GoalDialogueAction | None:
         return GoalDialogueAction("APPROVE")
     if phrase=="don't save this goal" or phrase=="do not save this goal":
         return GoalDialogueAction("REJECT")
+    if _CONTEXTUAL_REQUEST.fullmatch(value):
+        return GoalDialogueAction("CONTEXTUAL_PROPOSE")
     criterion=_CRITERION.fullmatch(value)
     if criterion:
         content=criterion["criterion"].strip()
@@ -170,3 +178,6 @@ class GoalCandidateView(BaseModel):
     related_group_id:UUID|None=None
     related_position:int|None=Field(default=None,ge=1,le=MAX_RELATED_GOALS)
     related_count:int|None=Field(default=None,ge=2,le=MAX_RELATED_GOALS)
+    contextual_signal_id:UUID|None=None
+    contextual_reference_signal_id:UUID|None=None
+    contextual_request_turn_id:UUID|None=None

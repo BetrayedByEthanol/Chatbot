@@ -331,3 +331,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F2.1 candidate](p3-f21-goal-contribution-alignment.md) addresses US-047/058 through current, persisted contribution evidence at ALIGN and P0 Background execution. No classification or formal gate change.
 
 [P3-F2.2a candidate](p3-f22a-related-goal-capture.md) adds bounded natural and related Goal capture for US-098/046 without inferred commitments, dependencies or execution grants. No story classifications changed.
+
+[P3-F2.2b.1 candidate](p3-f22b1-contextual-goal-capture.md) advances US-098/046 through explicit contextual adoption of current rule/model objective signals. No classification change or execution authority.
