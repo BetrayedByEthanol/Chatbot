@@ -1819,3 +1819,60 @@ def test_goal_review_rejects_future_window_wrong_scope_and_stale_version(dsn):
             except VersionConflict:
                 return None
         assert sum(r is not None for r in pool.map(commit,(first,second)))==1
+
+def test_goal_review_cannot_extend_parent_window(dsn):
+    from persona_agent.goal_contracts import GoalOutcomeWindow
+    from persona_agent.goal_outcome import review_goal_outcome
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source=turn(dsn,user,instance,conv,"Review my main and intermediate goals later.")
+    # Parent has a future evaluation start, child has no narrower dates.
+    parent=CreateGoalCommand(instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+        conversation_id=conv,evidence_turn_id=source.turn_id,
+        evidence_quote="Review my main and intermediate goals later.",
+        goal_id=uuid4(),title="Main outcome",desired_outcome="Improve my skill",
+        success_criterion="Agreed independent skill review",horizon="MEDIUM",
+        evaluation_start_at=datetime.now(timezone.utc)+timedelta(days=1))
+    call(dsn,create_goal,actor(user),authorize(dsn,user,instance,parent))
+    child_source=turn(dsn,user,instance,conv,"Add the intermediate goal.")
+    child=CreateGoalCommand(instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+        conversation_id=conv,evidence_turn_id=child_source.turn_id,evidence_quote="Add the intermediate goal.",
+        goal_id=uuid4(),parent_goal_id=parent.goal_id,expected_parent_version=1,
+        title="Intermediate outcome",desired_outcome="Practice the skill",
+        success_criterion="User reviews the practice session",horizon="SHORT")
+    call(dsn,create_goal,actor(user),authorize(dsn,user,instance,child))
+    review=outcome_review(dsn,user,instance,conv,child.goal_id,1,outcome_window(dsn,child.goal_id),
+                          disposition="UNKNOWN",basis="INSUFFICIENT_EVIDENCE")
+    with pytest.raises(VersionConflict):
+        call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,review))
+
+
+def test_new_report_recorded_after_assessment_requires_reassessment(dsn):
+    from persona_agent.goal_contracts import ReadGoalOutcome
+    from persona_agent.goal_outcome import read_goal_outcome,review_goal_outcome
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source=turn(dsn,user,instance,conv,"I want to improve my eating habits.")
+    goal,_,_=root(dsn,user,instance,conv,source)
+    # Authenticated evidence existed in the interval, but Goal owner has not
+    # recorded it when the initial UNKNOWN assessment is reviewed.
+    later=turn(dsn,user,instance,conv,"I did not meet my meal target.")
+    window=outcome_window(dsn,goal)
+    cmd=outcome_review(dsn,user,instance,conv,goal,1,window,
+                       disposition="UNKNOWN",basis="INSUFFICIENT_EVIDENCE")
+    saved=call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,cmd))
+    read=ReadGoalOutcome(instance_id=instance,goal_id=goal,window=window)
+    assert call(dsn,read_goal_outcome,actor(user),read).state=="CURRENT"
+    evidence=RecordGoalEvidenceCommand(instance_id=instance,expected_generation=1,
+        idempotency_key=uuid4().hex,conversation_id=conv,evidence_turn_id=later.turn_id,
+        evidence_quote="I did not meet my meal target.",goal_id=goal,expected_goal_version=saved.goal_version,
+        evidence_kind="OBSTACLE",evidence_id=uuid4())
+    result=call(dsn,record_goal_evidence,actor(user),evidence)
+    stale=call(dsn,read_goal_outcome,actor(user),read)
+    assert stale.state=="REQUIRES_REASSESSMENT" and stale.disposition=="UNKNOWN"
+    replacement=outcome_review(dsn,user,instance,conv,goal,result.goal_version,window,
+        disposition="NOT_MET",report_ids=(evidence.evidence_id,),
+        expected_previous_assessment_id=saved.entity_id)
+    call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,replacement))
+    current=call(dsn,read_goal_outcome,actor(user),read)
+    assert current.disposition=="NOT_MET" and current.epistemic_status=="USER_CONFIRMED"

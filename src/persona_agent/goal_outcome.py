@@ -17,7 +17,7 @@ from .goal_contracts import (
     GoalAgentCompletionPin,GoalCommandResult,GoalOutcomeView,
     ReadGoalOutcome,ReviewGoalOutcomeCommand,
 )
-from .goal_state import _command,_goal,_publish,_read_selected,_version
+from .goal_state import _MAX_SUBGOAL_DEPTH,_command,_goal,_publish,_read_selected,_version
 from .operation_contracts import require_idle
 from .runtime import PermissionDenied,VersionConflict
 from .task_outcome_contracts import TextStatisticsCriterion
@@ -38,6 +38,39 @@ def one_time_text_statistics_goal_fields(criterion:TextStatisticsCriterion)->dic
 
 def _digest(value:str)->str:
     return sha256(value.encode("utf-8")).hexdigest()
+
+
+def _locked_lineage(cur,actor,instance_id,goal_id,*,write):
+    """Lock directly approved ancestry in UUID order; historical review may
+    remain valid for inactive goals. Do not treat parent attainment as proof.
+    """
+    cur.execute(
+        """WITH RECURSIVE chain AS (
+               SELECT goal_id,parent_goal_id,depth,0 AS distance
+               FROM goal_records WHERE goal_id=%s AND user_id=%s AND instance_id=%s
+               UNION ALL
+               SELECT g.goal_id,g.parent_goal_id,g.depth,c.distance+1
+               FROM chain c JOIN goal_records g ON g.goal_id=c.parent_goal_id
+               WHERE g.user_id=%s AND g.instance_id=%s AND c.distance<%s
+           ) SELECT * FROM chain ORDER BY distance""",
+        (goal_id,actor.user_id,instance_id,actor.user_id,instance_id,_MAX_SUBGOAL_DEPTH),
+    )
+    chain=cur.fetchall()
+    if not chain:
+        raise PermissionDenied("Goal assessment outside authenticated scope")
+    if (chain[-1]["parent_goal_id"] is not None
+        or chain[0]["depth"]!=len(chain)-1
+        or len({row["goal_id"] for row in chain})!=len(chain)):
+        raise VersionConflict("invalid Goal assessment ancestry")
+    locked={gid:_goal(cur,actor,instance_id,gid,
+                      lock="UPDATE" if write and gid==goal_id else "SHARE")
+            for gid in sorted(row["goal_id"] for row in chain)}
+    lineage=tuple(locked[row["goal_id"]] for row in chain)
+    for i,(before,after) in enumerate(zip(chain,lineage)):
+        if (before["parent_goal_id"]!=after["parent_goal_id"]
+            or before["depth"]!=after["depth"] or after["depth"]!=len(lineage)-i-1):
+            raise VersionConflict("Goal assessment ancestry changed")
+    return lineage
 
 
 def _window_current(cur,goal,window)->bool:
@@ -155,9 +188,13 @@ def _pin(row):
             if row["completion_id"] is not None else None)
 
 
-def _evidence_current(cur,actor,goal,window,report_ids,agent_pin):
-    if not _window_current(cur,goal,window) or not _goal_source_current(cur,goal):
+def _evidence_current(cur,actor,lineage,window,report_ids,agent_pin):
+    # Direct user-approved goal and all ancestors must remain source-current,
+    # and the interval must be contained in every approved window.
+    if any(not _window_current(cur,goal,window) or not _goal_source_current(cur,goal)
+           for goal in lineage):
         return False
+    goal=lineage[0]
     actual=_report_ids(cur,goal,window)
     if actual is None or set(actual)!=set(report_ids):
         return False
@@ -175,13 +212,14 @@ def review_goal_outcome(connection:Connection,actor:TrustedActor,
         # corrections. Goal owner holds the target row exclusively to
         # serialize new evidence and same-window review revisions.
         _graph_read_lock(cur,who,cmd.instance_id)
-        goal=_goal(cur,who,cmd.instance_id,cmd.goal_id)
+        lineage=_locked_lineage(cur,who,cmd.instance_id,cmd.goal_id,write=True)
+        goal=lineage[0]
         _version(goal,cmd.expected_goal_version)
         previous=_latest(cur,goal,cmd.window)
         previous_id=previous["assessment_id"] if previous else None
         if previous_id!=cmd.expected_previous_assessment_id:
             raise VersionConflict("review must explicitly supersede the latest assessment for this window")
-        if not _evidence_current(cur,who,goal,cmd.window,cmd.report_ids,cmd.agent_completion):
+        if not _evidence_current(cur,who,lineage,cmd.window,cmd.report_ids,cmd.agent_completion):
             raise VersionConflict("Goal outcome evidence or approved window requires reassessment")
         assessment=uuid4()
         version=goal["version"]+1
@@ -227,7 +265,7 @@ def review_goal_outcome(connection:Connection,actor:TrustedActor,
         # back together if the review or its evidence has been withdrawn.
         lock_scope(cur,who.user_id,cmd.instance_id)
         require_command_source(cur,who,cmd)
-        if not _evidence_current(cur,who,goal,cmd.window,cmd.report_ids,cmd.agent_completion):
+        if not _evidence_current(cur,who,lineage,cmd.window,cmd.report_ids,cmd.agent_completion):
             raise VersionConflict("Goal outcome evidence changed before commit")
         return GoalCommandResult(goal_id=cmd.goal_id,goal_version=version,
             event_id=evt,entity_id=assessment,action="OUTCOME_REVIEWED")
@@ -244,7 +282,8 @@ def read_goal_outcome(connection:Connection,actor:TrustedActor,
         with connection.cursor(row_factory=dict_row) as cur:
             _read_selected(cur,actor,command.instance_id)
             _graph_read_lock(cur,actor,command.instance_id)
-            goal=_goal(cur,actor,command.instance_id,command.goal_id,lock="SHARE")
+            lineage=_locked_lineage(cur,actor,command.instance_id,command.goal_id,write=False)
+            goal=lineage[0]
             base=dict(goal_id=command.goal_id,goal_version=goal["version"],
                       goal_status=goal["status"],window=command.window)
             row=_latest(cur,goal,command.window)
@@ -257,7 +296,7 @@ def read_goal_outcome(connection:Connection,actor:TrustedActor,
                 and row["criterion_sha256"]==_digest(goal["success_criterion"])
                 and source_current(cur,actor.user_id,command.instance_id,
                       row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"])
-                and _evidence_current(cur,actor,goal,command.window,reports,pin))
+                and _evidence_current(cur,actor,lineage,command.window,reports,pin))
             historical=dict(assessment_id=row["assessment_id"],
                             recorded_disposition=row["disposition"])
             if not valid:
