@@ -521,3 +521,37 @@ def test_goal_proposal_retains_exact_input_pins_after_worker_completion(dsn,monk
     result=call(dsn,review_pending_subgoal,goals.semantic_reviewer(user),
                 goals.semantic_command(instance,proposal),NeverReview())
     assert result.decision=="SUPERSEDED" and result.alignment is None
+
+def test_accepted_background_contribution_retains_current_input_pins(dsn,monkeypatch):
+    from persona_agent.goal_contracts import RecordGoalEvidenceCommand
+    from persona_agent.goal_state import record_goal_evidence
+    from workflow_evidence_helpers import link_memory,invalidate
+    user,instance,root=closed_goal(dsn,monkeypatch)
+    conv=uuid4()
+    source=goals.turn(dsn,user,instance,conv,"I finished reading a chapter today.")
+    evidence=uuid4()
+    call(dsn,record_goal_evidence,goals.actor(user),RecordGoalEvidenceCommand(
+        instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+        conversation_id=conv,evidence_turn_id=source.turn_id,
+        evidence_quote="I finished reading a chapter today.",
+        goal_id=root,expected_goal_version=1,evidence_kind="SUCCESS_REPORTED",evidence_id=evidence))
+    saved=link_memory(dsn,user,instance,conv,source.turn_id)
+    ready(dsn,user,instance)
+    staged=call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1)
+    prioritize_goal_operation(dsn,staged.operation_id)
+    assert call(dsn,run_one_goal_evaluation,OpportunityModel(outcome()),
+                worker_id="accepted-contribution-pins")=="PROPOSED"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        child,pins=conn.execute(
+            """SELECT p.proposed_goal_id,p.input_evidence_ids
+               FROM goal_subgoal_proposals p JOIN goal_autonomy_jobs j
+                 ON j.proposal_id=p.proposal_id
+               WHERE j.operation_id=%s AND p.status='ACCEPTED'""",
+            (staged.operation_id,)).fetchone()
+    assert pins==[evidence]
+    decision,reason,versions=goals.alignment_projection(dsn,user,instance,child)
+    assert (decision,reason)==("ELIGIBLE","VALIDATED")
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    decision,reason,unchanged=goals.alignment_projection(dsn,user,instance,child)
+    assert (decision,reason)==("REVIEW","SOURCE_UNVERIFIED")
+    assert unchanged==versions

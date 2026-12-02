@@ -9,6 +9,7 @@ import json
 from uuid import UUID
 
 from .alignment_owner_checks import validate_task_batch
+from .goal_alignment import goal_alignment
 
 
 def process_alignment(cur,epoch:dict)->str:
@@ -139,6 +140,20 @@ def process_alignment(cur,epoch:dict)->str:
     )
     if cur.fetchone() is not None:
         return "SOURCE_UNVERIFIED"
+    # The task batch might have been validated before an ancestor approval,
+    # proposal input or contribution review was withdrawn. Recheck each
+    # distinct eligible Goal and the *full* ancestry version map under the
+    # late Memory fence; do not make a historical stale check executable.
+    cur.execute(
+        """SELECT DISTINCT goal_id,goal_versions
+           FROM background_alignment_task_checks
+           WHERE user_id=%s AND instance_id=%s AND background_epoch=%s
+             AND decision='ELIGIBLE'""",scope,
+    )
+    for pinned in cur.fetchall():
+        decision,_,versions=goal_alignment(cur,epoch["user_id"],epoch["instance_id"],pinned["goal_id"])
+        if decision!="ELIGIBLE" or versions!=pinned["goal_versions"]:
+            return "SOURCE_UNVERIFIED"
     # Audit the precise result, NOT a generic "alignment complete" boolean.
     # The certificate and the existing P0 ready row share one transaction
     # with the preparation stage event/outbox in the calling coordinator.

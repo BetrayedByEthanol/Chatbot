@@ -404,3 +404,123 @@ def test_generic_reaper_suspended_never_claimed_p2_can_be_safely_retired(dsn,mon
         (old.operation_id,fresh.operation_id),
     )==[(old.operation_id,"INVALIDATED",1),
         (fresh.operation_id,"AUTHORIZED",3)]
+
+def reviewed_child_work(dsn,monkeypatch):
+    """Create real Goal review, Task, run, and separate P2 grant."""
+    import test_phase3_goals as goals
+    from test_phase3_runs import published,start_command
+    from test_phase3_agent_operations import configured_pool,agent_method
+    from persona_agent.goal_contracts import CreateGoalCommand
+    from persona_agent.goal_state import create_goal
+    from persona_agent.goal_decomposition import propose_derived_subgoal
+    from persona_agent.goal_semantic_review import review_pending_subgoal
+    from persona_agent.task_contracts import CreateTaskCommand
+    from persona_agent.task_state import create_task
+    from test_phase3_tasks import approve as approve_task
+    from persona_agent.procedure_run_state import start_procedure_run
+    _close_fixture_turns(dsn,monkeypatch)
+    user,_,instance,conv,template=published(dsn,defined=agent_method())
+    configured_pool(dsn)
+    statement="I want to read 3 books per month."
+    source=goals.turn(dsn,user,instance,conv,statement)
+    root=CreateGoalCommand(instance_id=instance,expected_generation=1,
+        idempotency_key=uuid4().hex,conversation_id=conv,evidence_turn_id=source.turn_id,
+        evidence_quote=statement,goal_id=uuid4(),title="Read regularly",
+        desired_outcome="Read 3 books per month",
+        success_criterion="Read at least 3 books per month",horizon="MEDIUM")
+    approved=goals.authorize(dsn,user,instance,root)
+    call(dsn,create_goal,user_actor(user),approved)
+    proposal=goals.generalized_command(dsn,instance,root.goal_id,
+        outcome="Read 15 pages per day",criterion="Read 15 pages per day")
+    pending=call(dsn,propose_derived_subgoal,goals.goal_evaluator(user),proposal)
+    assert pending.status=="PENDING_REVIEW"
+    review=call(dsn,review_pending_subgoal,goals.semantic_reviewer(user),
+        goals.semantic_command(instance,proposal.proposal_id),
+        goals.FakeSemanticGateway(goals.semantic_finding()))
+    assert review.decision=="ACCEPTED"
+    child=proposal.proposed_goal_id
+    message="Please create a task to analyze a local reading instruction."
+    task_source=goals.turn(dsn,user,instance,conv,message)
+    task=CreateTaskCommand(instance_id=instance,expected_generation=1,
+        idempotency_key=uuid4().hex,conversation_id=conv,evidence_turn_id=task_source.turn_id,
+        evidence_quote=message,task_id=uuid4(),goal_id=child,expected_goal_version=1,
+        title="Inspect reading instruction",action_description="Analyze the local reading instruction and count words",
+        executor="AGENT",capability=SLOW_TOOL,completion_criterion="Return bounded text statistics",
+        evidence_requirement="Claim-fenced registered result")
+    call(dsn,create_task,user_actor(user),approve_task(dsn,user,instance,task))
+    run=start_command(dsn,user,instance,conv,template,task=task.task_id)
+    call(dsn,start_procedure_run,user_actor(user),run)
+    return user,instance,conv,root.goal_id,approved.approval_turn_id,child,task.task_id,run.run_id
+
+
+@pytest.mark.parametrize("withdraw_after",["no_grant","success","scan","seal","claim"])
+def test_reviewed_subgoal_alignment_requires_live_root_and_separate_grant(dsn,monkeypatch,withdraw_after):
+    from workflow_evidence_helpers import link_memory,invalidate
+    from persona_agent.runtime import VersionConflict
+    from persona_agent.operation_scheduler import claim_operation
+    from persona_agent.procedure_agent_state import _read_authorized_execution
+    from psycopg.rows import dict_row
+    from test_phase4_preparation import tick
+    user,instance,conv,parent,approval,child,task,run=reviewed_child_work(dsn,monkeypatch)
+    saved=link_memory(dsn,user,instance,conv,approval)
+    approved=prepare_approval(dsn,user,instance,conv,run)
+    if withdraw_after!="no_grant":
+        call(dsn,authorize_background_agent_step,user_actor(user),approved)
+    # The semantic review and Task/run approval do not constitute P2 grant.
+    call(dsn,enter_background,user_actor(user),EnterBackgroundCommand(
+        instance_id=instance,expected_generation=1,expected_presence_revision=0,
+        reason=BackgroundReason.EXPLICIT_DEPARTURE,idempotency_key=uuid4().hex))
+    drive_to_critical(dsn,user,instance,limit=96)
+    assert drive_critical(dsn,user,instance,limit=48).stage=="ALIGNMENT_PENDING"
+    first=tick(dsn,user,instance)
+    assert first.stage=="ALIGNMENT_PENDING"
+    assert check(dsn,
+        """SELECT decision,reason,goal_versions FROM background_alignment_task_checks
+           WHERE user_id=%s AND instance_id=%s AND task_id=%s""",(user,instance,task)
+    )==[("ELIGIBLE","VALIDATED",{str(parent):2,str(child):2})]
+    if withdraw_after=="scan":
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+        assert advance_to_readiness(dsn,user,instance).stage=="BLOCKED"
+        assert check(dsn,"SELECT count(*) FROM background_ready_epochs WHERE user_id=%s",(user,))==[(0,)]
+        return
+    assert advance_to_readiness(dsn,user,instance).stage=="READY"
+    if withdraw_after=="no_grant":
+        assert call(dsn,dispatch_one_background_step,producer(user),instance,1) is None
+        return
+    if withdraw_after=="seal":
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+        with pytest.raises(VersionConflict,match="Goal contribution"):
+            call(dsn,dispatch_one_background_step,producer(user),instance,1)
+        assert check(dsn,"SELECT count(*) FROM operations WHERE operation_id=%s",
+                     (approved.operation_id,))==[(0,)]
+        return
+    operation=call(dsn,dispatch_one_background_step,producer(user),instance,1)
+    assert operation.operation_id==approved.operation_id
+    if withdraw_after=="success":
+        lease=call(dsn,run_one_agent_step,worker_id="delegated-alignment-success")
+        assert lease.operation_id==approved.operation_id
+        result=call(dsn,reconcile_agent_step,
+            TrustedPlatformActor(user_id=user,source_id="p4-test-result"),approved.operation_id)
+        assert result.resolution=="VERIFIED"
+        assert check(dsn,"SELECT status FROM operations WHERE operation_id=%s",
+                     (approved.operation_id,))==[("COMPLETED",)]
+        assert check(dsn,"SELECT status FROM goal_tasks WHERE task_id=%s",(task,))==[("PLANNED",)]
+        assert check(dsn,"SELECT status FROM goal_records WHERE goal_id IN (%s,%s) ORDER BY goal_id",
+                     (parent,child))==[("ACTIVE",),("ACTIVE",)]
+        return
+    lease=call(dsn,claim_operation,worker_id="delegated-alignment",capabilities=(SLOW_TOOL,),
+               operation_types=(PROCEDURE_AGENT_OPERATION,),lease_seconds=120)
+    assert lease.operation_id==approved.operation_id
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with conn.transaction(),conn.cursor(row_factory=dict_row) as cur:
+            with pytest.raises(VersionConflict,match="Goal contribution"):
+                _read_authorized_execution(cur,lease)
+    assert check(dsn,"SELECT count(*) FROM procedure_agent_operation_results WHERE operation_id=%s",
+                 (approved.operation_id,))==[(0,)]
+    # Settle the deliberately interrupted claim through P0; no tool executed.
+    current=check(dsn,"SELECT version FROM operations WHERE operation_id=%s",(approved.operation_id,))[0][0]
+    call(dsn,cancel_operation,user_actor(user),CancelOperationCommand(
+        operation_id=approved.operation_id,expected_version=current,idempotency_key=uuid4().hex))
+    from persona_agent.operation_control import acknowledge_cancel
+    call(dsn,acknowledge_cancel,lease)
