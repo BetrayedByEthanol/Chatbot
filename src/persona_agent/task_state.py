@@ -998,19 +998,11 @@ def list_tasks(connection: Connection, actor: TrustedActor, instance_id: UUID,
         with connection.cursor(row_factory=dict_row) as cur:
             _read_selected(cur,actor,instance_id)
             _graph_read_lock(cur,actor,instance_id)
-            _goal(cur,actor,instance_id,goal_id,lock="SHARE")
-            cur.execute(
-                """WITH RECURSIVE ancestors AS (
-                     SELECT goal_id,parent_goal_id,status FROM goal_records
-                     WHERE goal_id=%s AND user_id=%s AND instance_id=%s
-                     UNION ALL
-                     SELECT g.goal_id,g.parent_goal_id,g.status FROM goal_records g
-                     JOIN ancestors a ON g.goal_id=a.parent_goal_id
-                     WHERE g.user_id=%s AND g.instance_id=%s
-                   ) SELECT status FROM ancestors""",
-                (goal_id,actor.user_id,instance_id,actor.user_id,instance_id),
-            )
-            active=all(row["status"]=="ACTIVE" for row in cur.fetchall())
+            from .goal_dependency_readiness import lock_dependency_reads,dependency_blocker
+            lineages,contexts=lock_dependency_reads(cur,actor,instance_id,[goal_id])
+            active=all(row["status"]=="ACTIVE" for row in lineages[goal_id])
+            lock_scope(cur,actor.user_id,instance_id)
+            dependency=dependency_blocker(cur,actor,contexts[0])
             now=_task_clock(cur)
             # Current occurrences must not be hidden behind retained history.
             # Ordinary tasks keep their original order.
@@ -1073,6 +1065,12 @@ def list_tasks(connection: Connection, actor: TrustedActor, instance_id: UUID,
                     blockers.append("SOURCE_EVIDENCE_REQUIRES_REASSESSMENT")
                 if not active:
                     blockers.append("GOAL_OR_ANCESTOR_INACTIVE")
+                # A planning constraint does not retroactively revoke a
+                # completed Task or its independent outcome evidence.
+                if task["status"]=="PLANNED" and dependency is not None:
+                    blockers.append("GOAL_PREREQUISITE_REQUIRES_REASSESSMENT"
+                        if dependency.state=="REASSESSMENT_REQUIRED"
+                        else "GOAL_PREREQUISITE_UNFINISHED")
                 if task["suspended"]:
                     blockers.append("USER_SUSPENDED")
                 if only_id is not None and only_id!=task["task_id"]:

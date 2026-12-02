@@ -268,7 +268,9 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
     Lock the run before reading steps, and never hold this lock over a model
     call. A stale report/confirmation is refused; navigation can refresh.
     """
-    from .procedure_run_state import _run,_record_step_apply,_status_apply,_require_run_goal_not_achieved
+    from .procedure_run_state import (
+        _run,_record_step_apply,_status_apply,_require_run_goal_not_achieved,ClosedRunGoal,
+    )
     prior=_previous(cur,user_id=actor.user_id,instance_id=context.instance_id,
         conversation_id=context.conversation_id,turn_id=context.turn_id,
         generation=context.selection_generation)
@@ -289,10 +291,14 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
     if action.kind not in ("PAUSE","CANCEL","CONFIRM_PAUSE","CONFIRM_CANCEL"):
         if not evidence_current(cur,actor.user_id,context.instance_id,"run",run_id):
             return "The recorded procedure evidence requires reassessment. No step was changed."
-        try:
-            _require_run_goal_not_achieved(cur,actor,context.instance_id,run)
-        except VersionConflict:
-            return "The associated goal is closed. Reopen it explicitly before continuing work."
+        # Confirmed resumption must acquire the relationship fence and the
+        # complete Goal lock union before any Goal lock. _status_apply
+        # retains the closed-Goal check inside that transaction.
+        if action.kind!="CONFIRM_RESUME":
+            try:
+                _require_run_goal_not_achieved(cur,actor,context.instance_id,run)
+            except VersionConflict:
+                return "The associated goal is closed. Reopen it explicitly before continuing work."
         if run["task_id"] is not None:
             unmet,_,_,_=_confirmation_state(cur,actor,context.instance_id,[run["task_id"]])
             if unmet.get(run["task_id"]):
@@ -317,7 +323,19 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
         cmd=SetProcedureRunStatusCommand(**_base_command(context,scoped,run,
             source_turn=prior["turn_id"],source_quote=prior["prior_input"],
             approval=context.turn_id),action=requested)
-        result=_owner_command(cur,actor,cmd,"status",_status_apply,approval=True)
+        if requested=="RESUME":
+            from .goal_dependency_readiness import GoalDependencyBlocked
+            # Roll back the attempted transition, receipt and event as a
+            # unit, while retaining the surrounding conversational turn.
+            try:
+                with cur.connection.transaction():
+                    result=_owner_command(cur,actor,cmd,"status",_status_apply,approval=True)
+            except GoalDependencyBlocked:
+                return "A goal prerequisite is unfinished or requires reassessment. The procedure remains paused."
+            except ClosedRunGoal:
+                return "The associated goal is closed. Reopen it explicitly before continuing work."
+        else:
+            result=_owner_command(cur,actor,cmd,"status",_status_apply,approval=True)
         run=_run(cur,actor,context.instance_id,run_id)
         steps=_steps(cur,run)
         outstanding=_outstanding(steps)

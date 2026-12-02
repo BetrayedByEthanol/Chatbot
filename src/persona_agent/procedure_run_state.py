@@ -28,7 +28,7 @@ from .procedure_run_contracts import (
 from .runtime import PermissionDenied, VersionConflict
 from .workflow_evidence import current as evidence_current,lock_scope,require_current,require_command_source
 from .task_state import (
-    _active_goal_chain, _confirmation_state, _graph_read_lock, _graph_lock, _task,
+    _confirmation_state, _graph_read_lock, _graph_lock, _task,
     require_current_recurring_window,
 )
 
@@ -139,6 +139,10 @@ def _evidence_step_event(cur, actor: TrustedActor, cmd, run: dict,
     )
 
 
+class ClosedRunGoal(VersionConflict):
+    """Existing run's associated Goal is closed."""
+
+
 def _require_run_goal_not_achieved(cur,actor,instance_id,run):
     """Check both Task-bound and personalized Goal-bound work.
 
@@ -157,7 +161,19 @@ def _require_run_goal_not_achieved(cur,actor,instance_id,run):
            ORDER BY g.goal_id FOR SHARE""",
         (actor.user_id,instance_id,run["task_id"],run["variant_id"]))
     if any(row["status"]=="ACHIEVED" for row in cur.fetchall()):
-        raise VersionConflict("Goal is closed; explicit reopening required")
+        raise ClosedRunGoal("Goal is closed; explicit reopening required")
+
+
+def _run_goal_ids(cur,actor,instance_id,run):
+    """Both independently owned bindings matter, including a variant-only run."""
+    cur.execute(
+        """SELECT goal_id FROM goal_tasks
+           WHERE task_id=%s AND user_id=%s AND instance_id=%s
+           UNION
+           SELECT goal_id FROM personalized_procedures
+           WHERE variant_id=%s AND user_id=%s AND instance_id=%s AND goal_id IS NOT NULL""",
+        (run["task_id"],actor.user_id,instance_id,run["variant_id"],actor.user_id,instance_id))
+    return tuple(row["goal_id"] for row in cur.fetchall())
 
 
 def _step_admission(cur, actor, cmd, *, allow_finished: bool=False,
@@ -187,6 +203,7 @@ def start_procedure_run(connection: Connection, actor: TrustedActor,
         # Match the Task graph -> Goal lock order even for variant-only runs.
         if command.task_id is not None or command.variant_id is not None:
             _graph_read_lock(cur,actor,command.instance_id)
+        pinned=None
         if command.variant_id is not None:
             cur.execute(
                 """SELECT p.template_id,p.persona_id,p.goal_id,p.strategy_id,
@@ -205,19 +222,26 @@ def start_procedure_run(connection: Connection, actor: TrustedActor,
                 or pinned["persona_id"]!=persona
                 or pinned["template_version"]!=command.template_version):
                 raise PermissionDenied("requested private revision does not match run pin")
-            _selected_strategy(cur,actor,command.instance_id,
-                               pinned["goal_id"],pinned["strategy_id"])
             steps=validate_variant(
                 definition,pinned["parameters"],pinned["step_text_overrides"],
                 pinned["adaptation_reason"],
             )
         else:
             steps=validate_variant(definition,command.parameters,{},None)
-        if command.task_id is not None:
-            # A tracked method is allowed only for an actionable USER task.
+        task=(_task(cur,actor,command.instance_id,command.task_id,lock="SHARE")
+              if command.task_id is not None else None)
+        goal_ids=[row["goal_id"] for row in (pinned,task)
+                  if row is not None and row["goal_id"] is not None]
+        from .goal_dependency_readiness import lock_dependency_reads,require_dependency_admission
+        lineages,dependency_contexts=lock_dependency_reads(cur,actor,command.instance_id,goal_ids)
+        if pinned is not None:
+            _selected_strategy(cur,actor,command.instance_id,
+                               pinned["goal_id"],pinned["strategy_id"])
+        if task is not None:
+            # A tracked method is allowed only for an actionable task.
             # This does not authorize any AGENT tool execution.
-            task=_task(cur,actor,command.instance_id,command.task_id,lock="SHARE")
-            _active_goal_chain(cur,actor,command.instance_id,task["goal_id"])
+            if any(g["status"]!="ACTIVE" for g in lineages[task["goal_id"]]):
+                raise VersionConflict("goal or ancestor paused, abandoned or changed")
             if (task["status"]!="PLANNED" or task["suspended"]):
                 raise VersionConflict("task is not actionable for guided run")
             # Task execution authority cannot be smuggled through a USER
@@ -291,6 +315,8 @@ def start_procedure_run(connection: Connection, actor: TrustedActor,
             unmet,_,_,_=_confirmation_state(cur,actor,command.instance_id,[command.task_id])
             if unmet.get(command.task_id):
                 raise VersionConflict("task dependency source evidence changed before run start")
+        for dependency in dependency_contexts:
+            require_dependency_admission(cur,actor,dependency)
         return ProcedureRunResult(
             run_id=command.run_id,version=1,event_id=event,action="RUN_STARTED",
         )
@@ -483,6 +509,11 @@ def _status_apply(cur,actor,command,receipt):
     new,eligible=statuses[command.action]
     if old not in eligible:
         raise VersionConflict("invalid procedure run status transition")
+    dependency_contexts=()
+    if command.action=="RESUME":
+        from .goal_dependency_readiness import lock_dependency_reads,require_dependency_admission
+        _,dependency_contexts=lock_dependency_reads(cur,actor,command.instance_id,
+            _run_goal_ids(cur,actor,command.instance_id,run))
     if command.action in ("FINISH","RESUME"):
         _require_run_goal_not_achieved(cur,actor,command.instance_id,run)
         require_current(cur,actor.user_id,command.instance_id,"run",run["run_id"])
@@ -518,6 +549,8 @@ def _status_apply(cur,actor,command,receipt):
         lock_scope(cur,actor.user_id,command.instance_id)
         require_command_source(cur,actor,command)
         require_current(cur,actor.user_id,command.instance_id,"run",run["run_id"])
+        for dependency in dependency_contexts:
+            require_dependency_admission(cur,actor,dependency)
     action={
         "PAUSE":"RUN_PAUSED","RESUME":"RUN_RESUMED",
         "CANCEL":"RUN_CANCELLED","FINISH":"RUN_USER_CONFIRMED",
@@ -532,6 +565,8 @@ def set_procedure_run_status(connection: Connection, actor: TrustedActor,
     def apply(cur,receipt):
         if command.action=="CANCEL":
             _graph_lock(cur,actor,command.instance_id)
+        elif command.action=="RESUME":
+            _graph_read_lock(cur,actor,command.instance_id)
         return _status_apply(cur,actor,command,receipt)
     return _command(
         connection,actor,command,"procedure.run.status.v1",apply,
