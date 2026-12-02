@@ -453,7 +453,7 @@ def reviewed_child_work(dsn,monkeypatch):
     return user,instance,conv,root.goal_id,approved.approval_turn_id,child,task.task_id,run.run_id
 
 
-@pytest.mark.parametrize("withdraw_after",["never","scan","seal","claim"])
+@pytest.mark.parametrize("withdraw_after",["no_grant","success","scan","seal","claim"])
 def test_reviewed_subgoal_alignment_requires_live_root_and_separate_grant(dsn,monkeypatch,withdraw_after):
     from workflow_evidence_helpers import link_memory,invalidate
     from persona_agent.runtime import VersionConflict
@@ -464,7 +464,7 @@ def test_reviewed_subgoal_alignment_requires_live_root_and_separate_grant(dsn,mo
     user,instance,conv,parent,approval,child,task,run=reviewed_child_work(dsn,monkeypatch)
     saved=link_memory(dsn,user,instance,conv,approval)
     approved=prepare_approval(dsn,user,instance,conv,run)
-    if withdraw_after!="never":
+    if withdraw_after!="no_grant":
         call(dsn,authorize_background_agent_step,user_actor(user),approved)
     # The semantic review and Task/run approval do not constitute P2 grant.
     call(dsn,enter_background,user_actor(user),EnterBackgroundCommand(
@@ -484,7 +484,7 @@ def test_reviewed_subgoal_alignment_requires_live_root_and_separate_grant(dsn,mo
         assert check(dsn,"SELECT count(*) FROM background_ready_epochs WHERE user_id=%s",(user,))==[(0,)]
         return
     assert advance_to_readiness(dsn,user,instance).stage=="READY"
-    if withdraw_after=="never":
+    if withdraw_after=="no_grant":
         assert call(dsn,dispatch_one_background_step,producer(user),instance,1) is None
         return
     if withdraw_after=="seal":
@@ -496,6 +496,18 @@ def test_reviewed_subgoal_alignment_requires_live_root_and_separate_grant(dsn,mo
         return
     operation=call(dsn,dispatch_one_background_step,producer(user),instance,1)
     assert operation.operation_id==approved.operation_id
+    if withdraw_after=="success":
+        lease=call(dsn,run_one_agent_step,worker_id="delegated-alignment-success")
+        assert lease.operation_id==approved.operation_id
+        result=call(dsn,reconcile_agent_step,
+            TrustedPlatformActor(user_id=user,source_id="p4-test-result"),approved.operation_id)
+        assert result.resolution=="VERIFIED"
+        assert check(dsn,"SELECT status FROM operations WHERE operation_id=%s",
+                     (approved.operation_id,))==[("COMPLETED",)]
+        assert check(dsn,"SELECT status FROM goal_tasks WHERE task_id=%s",(task,))==[("PLANNED",)]
+        assert check(dsn,"SELECT status FROM goal_records WHERE goal_id IN (%s,%s) ORDER BY goal_id",
+                     (parent,child))==[("ACTIVE",),("ACTIVE",)]
+        return
     lease=call(dsn,claim_operation,worker_id="delegated-alignment",capabilities=(SLOW_TOOL,),
                operation_types=(PROCEDURE_AGENT_OPERATION,),lease_seconds=120)
     assert lease.operation_id==approved.operation_id
