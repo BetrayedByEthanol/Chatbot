@@ -454,3 +454,7 @@ GAP-14–19 retain individual §9.2 review milestones and original evidence. No 
 ### P3-F1.1 candidate (recurring lifecycle)
 
 [Recurring goal lifecycle](p3-f11-recurring-goal-lifecycle.md) separates historical occurrences from current-cycle admission and ordinary task lifetime bounds, prioritizes current work in bounded reads, and fences new run starts to current recurring windows. Candidate regression pending; US-047/057 remain P. P3-F1.2 follows successful review of this slice, not formal Phase 3 acceptance.
+
+### P3-F1.2 outcome closure continuation
+
+P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2a — Task outcome qualification](p3-f12a-task-outcome-qualification.md) is the bounded first candidate of the proposed F1.2 split: exact approved criterion and claim-fenced result assessment before durable Task completion, followed by Goal-owner evaluation. F1.2b/c remain open; terminal goal semantics and completion evidence migration require review. No formal phase exit or change to the original MVP.
