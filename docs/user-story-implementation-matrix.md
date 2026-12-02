@@ -313,3 +313,7 @@ Phase 3 implementation, not a new phase or change to primary assignments.
 ## Maintenance contract
 
 For each merged implementation PR, record affected PPA-US IDs, exact source/test references, acceptance criteria closed or remaining, and evidence SHA. Record actual CI run or manual review provenance separately from code coverage. Do not change story IDs, authority, source acceptance criteria or priority without an explicit architecture/backlog decision. Run `python -m pytest -q tests/test_documentation_consistency.py` to check current canonical IDs, counts, roadmap assignments, MVP authority/status and relative file links. Recompute counts from all canonical rows and retain baseline history; do not silently convert proposals into requirements. Before claiming a phase or MVP release gate, verify each confirmed criterion, the actual deployment boundary, and relevant behavioral acceptance independently.
+
+### P3-F0 criterion review (2 December 2026)
+
+See the [criterion-level static review](p3-f0-implementation-gap-review.md#criterion-level-confirmed-story-review) of all 16 confirmed Phase 3 stories. The review identifies recurring lifetime task ceiling (047/057), conservative descendant alignment (047/058), and bounded AGENT Task outcome closure (048/099). The 10 I / 6 P confirmed and 1 P / 3 M proposed classifications remain unchanged; criterion labels in the audit are not promotions or acceptance. Proposed increments require reproduction and owner contract tests.
