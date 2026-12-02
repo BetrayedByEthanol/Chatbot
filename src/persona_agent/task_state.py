@@ -846,7 +846,8 @@ def reopen_verified_agent_task(connection: Connection, actor: TrustedActor,
         )
         if cur.fetchone() is None:
             raise VersionConflict("reopening must cite the exact current completion")
-        _active_goal_chain(cur,actor,command.instance_id,task["goal_id"])
+        # A correction remains available for an inactive goal. PLANNED is
+        # not actionable under an inactive ancestry and grants no operation.
         version=task["version"]+1
         correction_id=uuid4()
         event=_publish(cur,actor,command.instance_id,"goal.task.agent_completion_reopened.v1",{
