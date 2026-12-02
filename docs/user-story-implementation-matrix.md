@@ -321,3 +321,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F1.1 candidate evidence](p3-f11-recurring-goal-lifecycle.md) addresses the lifetime recurring task ceiling for US-047/057 with a 65th occurrence, current-first bounded reads, historical correction and closed-window run admission regression. CI/review pending; no classification change.
 
 [P3-F1.2a candidate](p3-f12a-task-outcome-qualification.md) qualifies one registered read-only result against its exact approved Task criterion (US-048/099). Durable completion, transitive mixed evidence identity and goal outcome evaluation (US-046/057) remain open. No I/P/M or authority changes; CI/review pending.
+
+[P3-F1.2b candidate](p3-f12b-durable-task-completion.md) addresses US-048/057/099 through durable registered AGENT completion and mixed prerequisite identity. No classification change; independent review and technical CI pending.

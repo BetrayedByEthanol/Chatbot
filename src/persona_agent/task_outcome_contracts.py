@@ -94,3 +94,19 @@ class AgentTaskOutcomeAssessment(BaseModel):
         if not valid:
             raise ValueError("outcome disposition, reason and evidence disagree")
         return self
+
+class AcceptAgentTaskOutcome(ReadAgentTaskOutcome):
+    """Internal owner command; does not accept a caller-supplied assessment."""
+    expected_task_version: int = Field(ge=1)
+    expected_generation: int = Field(ge=1)
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+class AgentTaskCompletionResult(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    task_id: UUID
+    completion_id: UUID
+    version: int = Field(ge=2)
+    event_id: UUID
+    status: Literal["AGENT_VERIFIED"] = "AGENT_VERIFIED"
+    replayed: bool = False

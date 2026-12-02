@@ -14,7 +14,7 @@ from .procedure_run_contracts import (
 )
 from .runtime import PermissionDenied
 from .workflow_evidence import current as evidence_current
-from .task_state import _graph_read_lock,_confirmation_state
+from .task_state import _graph_read_lock,_graph_lock,_confirmation_state
 
 _FINISHED={"USER_CONFIRMED","VERIFIED"}
 _TERMINAL={"USER_CONFIRMED","CANCELLED"}
@@ -281,7 +281,10 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
     if run_id is None:
         return _UNBOUND
     # Graph before run: match the existing Task/AGENT lock order.
-    _graph_read_lock(cur,actor,context.instance_id)
+    if action.kind=="CONFIRM_CANCEL":
+        _graph_lock(cur,actor,context.instance_id)
+    else:
+        _graph_read_lock(cur,actor,context.instance_id)
     run=_run(cur,actor,context.instance_id,run_id)
     if action.kind not in ("PAUSE","CANCEL","CONFIRM_PAUSE","CONFIRM_CANCEL"):
         if not evidence_current(cur,actor.user_id,context.instance_id,"run",run_id):

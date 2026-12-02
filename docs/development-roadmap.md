@@ -458,3 +458,7 @@ GAP-14–19 retain individual §9.2 review milestones and original evidence. No 
 ### P3-F1.2 outcome closure continuation
 
 P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2a — Task outcome qualification](p3-f12a-task-outcome-qualification.md) is the bounded first candidate of the proposed F1.2 split: exact approved criterion and claim-fenced result assessment before durable Task completion, followed by Goal-owner evaluation. F1.2b/c remain open; terminal goal semantics and completion evidence migration require review. No formal phase exit or change to the original MVP.
+
+### P3-F1.2b candidate (durable Task completion)
+
+[F1.2b](p3-f12b-durable-task-completion.md) builds on merged PR #181, whose two CI workflows passed. It adds Task-owned AGENT result acceptance and common immutable USER/AGENT completion identities with source/graph correction fences. Candidate CI/review pending; F1.2c Goal assessment remains separate.

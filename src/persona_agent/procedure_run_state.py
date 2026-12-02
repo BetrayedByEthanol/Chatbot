@@ -28,7 +28,7 @@ from .procedure_run_contracts import (
 from .runtime import PermissionDenied, VersionConflict
 from .workflow_evidence import current as evidence_current,lock_scope,require_current,require_command_source
 from .task_state import (
-    _active_goal_chain, _confirmation_state, _graph_read_lock, _task,
+    _active_goal_chain, _confirmation_state, _graph_read_lock, _graph_lock, _task,
     require_current_recurring_window,
 )
 
@@ -374,6 +374,9 @@ def correct_procedure_step(connection: Connection, actor: TrustedActor,
                            command: CorrectProcedureStepCommand) -> ProcedureRunResult:
     """Amend effective progress, preserving every old report/event."""
     def apply(cur,receipt):
+        # A corrected verified step can revoke a Task dependency. Acquire
+        # the graph writer fence before the run lock, as Task admission does.
+        _graph_lock(cur,actor,command.instance_id)
         run,step=_step_admission(
             cur,actor,command,allow_finished=True,
             allow_inactive_correction=True,
@@ -500,8 +503,12 @@ def _status_apply(cur,actor,command,receipt):
 def set_procedure_run_status(connection: Connection, actor: TrustedActor,
                              command: SetProcedureRunStatusCommand
                              ) -> ProcedureRunResult:
+    def apply(cur,receipt):
+        if command.action=="CANCEL":
+            _graph_lock(cur,actor,command.instance_id)
+        return _status_apply(cur,actor,command,receipt)
     return _command(
-        connection,actor,command,"procedure.run.status.v1",lambda cur,receipt: _status_apply(cur,actor,command,receipt),
+        connection,actor,command,"procedure.run.status.v1",apply,
         result_type=ProcedureRunResult,
     )
 
