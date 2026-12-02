@@ -386,9 +386,6 @@ from persona_agent.goal_contracts import (
     CreateGoalCommand,SetGoalStatusCommand,goal_action_approval_phrase,
 )
 from persona_agent.goal_state import create_goal,set_goal_status
-from persona_agent.memory_extraction import (
-    register_extraction_consumer,run_extraction_tick,
-)
 
 
 def drive_to_critical(dsn,user,instance,limit=36,*,epoch=1):
@@ -502,18 +499,23 @@ def test_goal_status_requires_actual_owner_command_and_source_turn(dsn):
 def test_memory_conflict_cannot_be_promoted_without_memory_owner(dsn):
     user,instance,_=seed(dsn)
     conversation=uuid4()
-    with psycopg.connect(dsn,autocommit=True) as conn:
-        register_extraction_consumer(conn)
+    # The session-wide database retains earlier tests' global delivery
+    # backlog. Reuse P2 extraction's real outbox drain and fresh subscription
+    # before creating our inputs; no global queue size assumption, direct
+    # candidate insertion, or change to production consumer behavior.
+    from test_phase2_extraction import bootstrap,tick as extraction_tick
+    consumer=bootstrap(dsn)
     first=add_closed_turn(dsn,user,instance,conversation,
                           "My favorite drink is tea.")
-    # The existing Memory domain admits only a safe explicit claim; this
-    # consumer does not change persona selection or infer a goal.
-    call(dsn,run_extraction_tick,worker_id=f"p4-mem-{uuid4()}",
-         max_deliveries=1000)
+    # Require the first real owner decision before introducing the conflict.
+    extraction_tick(dsn,consumer)
+    assert check(dsn,
+        """SELECT source_turn_id,status FROM memory_extraction_candidates
+           WHERE user_id=%s AND instance_id=%s""",(user,instance),
+    )==[(first.turn_id,"ADMITTED")]
     second=add_closed_turn(dsn,user,instance,conversation,
                            "My favorite drink is coffee.")
-    call(dsn,run_extraction_tick,worker_id=f"p4-mem-{uuid4()}",
-         max_deliveries=1000)
+    extraction_tick(dsn,consumer)
     statuses=check(dsn,
         """SELECT source_turn_id,status FROM memory_extraction_candidates
            WHERE user_id=%s AND instance_id=%s""",(user,instance),
