@@ -14,8 +14,8 @@ from .goal_conversation_contracts import parse_goal_dialogue
 from .intent_interpretation import (
     classify_intent,conservative_implicit_objective,should_interpret_with_model,
 )
-from .workflow_evidence import source_current
-from .raw_context import MAX_RAW_SOURCES
+# Keep the pure contextual_outcome contract importable without Psycopg.
+# Database/runtime dependencies are imported only by the owner read paths.
 
 
 OBJECTIVE_WINDOW=3
@@ -114,6 +114,9 @@ def resolve_contextual_goal(cur,uid,iid,cid,generation,request_turn_id,*,new_req
     Never fall back to an older eligible objective after a newer candidate
     was corrected/withdrawn. No cross-session or fuzzy topic guesses.
     """
+    from .workflow_evidence import source_current
+    from .raw_context import MAX_RAW_SOURCES
+
     cur.execute(
         """SELECT t.turn_id,t.input_text,t.sequence,t.created_at,
                   clock_timestamp() AS now,e.event_type,e.trust_level,e.payload
@@ -231,6 +234,8 @@ def contextual_response_dependencies(cur,uid,iid,cid,turn_id,response_id):
         return None
     from .runtime import VersionConflict
     from .conversation_contracts import RawContextFence
+    from .raw_context import MAX_RAW_SOURCES
+
     ids={turn_id}
     broad=False
     for row in rows:

@@ -495,6 +495,33 @@ def test_contextual_outcome_remains_exact_source_grounded(text,label,status,expe
     assert contextual_outcome(text,label,status)==expected
 
 
+def test_contextual_outcome_import_does_not_require_psycopg():
+    """Catch dependency regressions even in the PostgreSQL-enabled suite."""
+    import subprocess
+    import sys
+
+    code = """
+import sys
+import importlib.abc
+
+class RejectPsycopg(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "psycopg" or fullname.startswith("psycopg."):
+            raise ImportError("pure contextual contract must not import Psycopg")
+        return None
+
+sys.meta_path.insert(0, RejectPsycopg())
+from persona_agent.goal_contextual_capture import contextual_outcome
+assert contextual_outcome(
+    "I want to learn conversational Portuguese.",
+    "learn conversational Portuguese",
+    "RULE_INFERRED",
+) == "learn conversational Portuguese"
+assert "psycopg" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=15)
+
+
 class OrdinaryDiscussionModel:
     def __init__(self):
         self.calls=0
