@@ -14,7 +14,7 @@ from .procedure_run_contracts import (
 )
 from .runtime import PermissionDenied,VersionConflict
 from .workflow_evidence import current as evidence_current
-from .task_state import _graph_read_lock,_graph_lock,_confirmation_state,_require_goal_not_achieved
+from .task_state import _graph_read_lock,_graph_lock,_confirmation_state
 
 _FINISHED={"USER_CONFIRMED","VERIFIED"}
 _TERMINAL={"USER_CONFIRMED","CANCELLED"}
@@ -268,7 +268,7 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
     Lock the run before reading steps, and never hold this lock over a model
     call. A stale report/confirmation is refused; navigation can refresh.
     """
-    from .procedure_run_state import _run,_record_step_apply,_status_apply
+    from .procedure_run_state import _run,_record_step_apply,_status_apply,_require_run_goal_not_achieved
     prior=_previous(cur,user_id=actor.user_id,instance_id=context.instance_id,
         conversation_id=context.conversation_id,turn_id=context.turn_id,
         generation=context.selection_generation)
@@ -289,11 +289,11 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
     if action.kind not in ("PAUSE","CANCEL","CONFIRM_PAUSE","CONFIRM_CANCEL"):
         if not evidence_current(cur,actor.user_id,context.instance_id,"run",run_id):
             return "The recorded procedure evidence requires reassessment. No step was changed."
+        try:
+            _require_run_goal_not_achieved(cur,actor,context.instance_id,run)
+        except VersionConflict:
+            return "The associated goal is closed. Reopen it explicitly before continuing work."
         if run["task_id"] is not None:
-            try:
-                _require_goal_not_achieved(cur,actor,context.instance_id,run["task_id"])
-            except VersionConflict:
-                return "The associated goal is closed. Reopen it explicitly before continuing work."
             unmet,_,_,_=_confirmation_state(cur,actor,context.instance_id,[run["task_id"]])
             if unmet.get(run["task_id"]):
                 return "A task prerequisite requires reassessment. No step was changed."

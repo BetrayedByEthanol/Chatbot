@@ -557,3 +557,64 @@ def test_private_revision_source_invalidation_does_not_repin_existing_run(dsn):
     old=call(dsn,read_procedure_run,actor(user),instance,start.run_id)
     assert old.variant_revision==1 and not old.evidence_current
     assert old.steps[0].step.instruction.endswith("30 days")
+
+def test_goal_closure_checks_variant_only_runs_and_blocks_corrected_progress(dsn):
+    from persona_agent.goal_contracts import CreateGoalCommand,ProposeGoalStrategyCommand,SelectGoalStrategyCommand
+    from persona_agent.goal_state import create_goal,propose_goal_strategy,select_goal_strategy,list_goals
+    from persona_agent.goal_lifecycle import declare_one_time_goal,close_achieved_goal,read_goal_lifecycle
+    from persona_agent.goal_outcome import review_goal_outcome
+    from test_phase3_goals import authorize,lifecycle_command,outcome_report,outcome_review,outcome_window
+    user,_,instance,conv,template=published(dsn)
+    message="Set up the local TLS endpoint once."
+    source=turn(dsn,user,instance,conv,message)
+    fields=dict(instance_id=instance,expected_generation=1,conversation_id=conv,
+                evidence_turn_id=source.turn_id,evidence_quote=message)
+    goal=uuid4()
+    create=CreateGoalCommand(**fields,idempotency_key=uuid4().hex,goal_id=goal,
+        title="Local TLS endpoint",desired_outcome="Local TLS endpoint configured",
+        success_criterion="User confirms handshake succeeds",horizon="SHORT")
+    call(dsn,create_goal,actor(user),authorize(dsn,user,instance,create))
+    strategy=uuid4()
+    call(dsn,propose_goal_strategy,actor(user),ProposeGoalStrategyCommand(
+        **fields,idempotency_key=uuid4().hex,goal_id=goal,strategy_id=strategy,
+        title="Local TLS procedure",approach="Generate and check certificate",
+        suitability_note="One-time local configuration"))
+    choose=SelectGoalStrategyCommand(**fields,idempotency_key=uuid4().hex,
+        goal_id=goal,strategy_id=strategy,expected_goal_version=1)
+    call(dsn,select_goal_strategy,actor(user),authorize(dsn,user,instance,choose))
+    variant=variant_command(dsn,user,instance,conv,template,1,goal=goal,strategy=strategy)
+    call(dsn,create_personalized_approach,actor(user),variant)
+    cmd=start_command(dsn,user,instance,conv,template,variant=variant.variant_id,revision=1)
+    call(dsn,start_procedure_run,actor(user),cmd)
+    version=call(dsn,list_goals,actor(user),instance)[0].version
+    declare=lifecycle_command(dsn,user,instance,conv,goal,version,"declare")
+    declared=call(dsn,declare_one_time_goal,actor(user),authorize(dsn,user,instance,declare))
+    report,recorded=outcome_report(dsn,user,instance,conv,goal,declared.goal_version,
+                                  "The local TLS handshake succeeds.","SUCCESS_REPORTED")
+    review=outcome_review(dsn,user,instance,conv,goal,recorded.goal_version,outcome_window(dsn,goal),
+                          report_ids=(report.evidence_id,))
+    assessed=call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,review))
+    close=lifecycle_command(dsn,user,instance,conv,goal,assessed.goal_version,"close",
+                             assessment_id=assessed.entity_id)
+    with pytest.raises(VersionConflict,match="outstanding Procedure"):
+        call(dsn,close_achieved_goal,actor(user),authorize(dsn,user,instance,close))
+    for step_id in ("generate","check"):
+        state=call(dsn,read_procedure_run,actor(user),instance,cmd.run_id)
+        step=next(s for s in state.steps if s.step_id==step_id)
+        record(dsn,user,instance,conv,cmd.run_id,state.version,step_id,step.version,"USER_REPORTED_DONE")
+        state=call(dsn,read_procedure_run,actor(user),instance,cmd.run_id)
+        step=next(s for s in state.steps if s.step_id==step_id)
+        record(dsn,user,instance,conv,cmd.run_id,state.version,step_id,step.version,"USER_CONFIRMED")
+    state=call(dsn,read_procedure_run,actor(user),instance,cmd.run_id)
+    run_status(dsn,user,instance,conv,cmd.run_id,state.version,"FINISH")
+    call(dsn,close_achieved_goal,actor(user),authorize(dsn,user,instance,close))
+    state=call(dsn,read_procedure_run,actor(user),instance,cmd.run_id)
+    step=state.steps[0]
+    fix=correction(dsn,user,instance,conv,cmd.run_id,state.version,step.step_id,step.version,
+                   step.last_step_event_id)
+    call(dsn,correct_procedure_step,actor(user),fix)
+    state=call(dsn,read_procedure_run,actor(user),instance,cmd.run_id)
+    step=state.steps[0]
+    with pytest.raises(VersionConflict,match="Goal is closed"):
+        record(dsn,user,instance,conv,cmd.run_id,state.version,step.step_id,step.version,"USER_REPORTED_DONE")
+    assert call(dsn,read_goal_lifecycle,actor(user),instance,goal).status=="ACHIEVED"

@@ -170,10 +170,13 @@ def _require_retired_work(cur,actor,goal):
     if any(not effective.get(t) for t in ids):
         raise VersionConflict("Goal has Task evidence requiring reassessment")
     cur.execute(
-        """SELECT 1 FROM procedure_runs r JOIN goal_tasks t
+        """SELECT 1 FROM procedure_runs r LEFT JOIN goal_tasks t
              ON t.task_id=r.task_id AND t.user_id=r.user_id AND t.instance_id=r.instance_id
-           WHERE t.goal_id=%s AND t.user_id=%s AND t.instance_id=%s
-             AND r.status NOT IN ('CANCELLED','USER_CONFIRMED') LIMIT 1""",_scope(goal))
+           LEFT JOIN personalized_procedures p
+             ON p.variant_id=r.variant_id AND p.user_id=r.user_id AND p.instance_id=r.instance_id
+           WHERE (t.goal_id=%s OR p.goal_id=%s) AND r.user_id=%s AND r.instance_id=%s
+             AND r.status NOT IN ('CANCELLED','USER_CONFIRMED') LIMIT 1""",
+        (goal["goal_id"],*_scope(goal)))
     if cur.fetchone() is not None:
         raise VersionConflict("Goal has outstanding Procedure runs; finish or cancel them explicitly")
     # Read, do not lock or change Operations. A still-open operation or
