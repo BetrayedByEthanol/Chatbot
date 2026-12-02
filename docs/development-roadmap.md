@@ -446,3 +446,7 @@ The dispositions above remain the planning authority: no new ADOPT/COVERED/REJEC
 | 13/20 | Evaluation / Cognitive / Goal | F1.6 #150, bounded read-only review, no inferred dissatisfaction or goal mutation | P2-F2, P6-F2/F4 |
 
 GAP-14–19 retain individual §9.2 review milestones and original evidence. No automatic adoption or closure. See [current evidence and acceptance ledger](mvp-acceptance-checklist.md#2l-current-technical-evidence-and-acceptance-reconciliation-28-november-2026) for executed evidence; no new runtime tests were run for this reconciliation.
+
+### P3-F0 static review follow-up (2 December 2026)
+
+[Phase 3 implementation and gap review](p3-f0-implementation-gap-review.md) records all 16 confirmed stories and proposed bounded increments P3-F1.1–F6 within MVP-06. Recommended next local implementation: reproduce the lifetime recurring-task ceiling (P3-F1.1), then review owner-qualified outcomes and descendant alignment. No change to canonical primary assignments, formal exit gates, DEC-05 or deferred Phase 2 work. Sequence is proposed pending review; historical checkpoints remain evidence.
