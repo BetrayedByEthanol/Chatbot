@@ -290,3 +290,170 @@ def test_expired_proposal_cannot_activate(dsn):
     assert not candidates(dsn,user,instance)[0].approval_available
     _,reply=answer(dsn,user,instance,conv,APPROVE)
     assert "no current goal proposal" in reply.text and goals(dsn,user,instance)==()
+
+# P3-F2.2a: bounded natural capture and independent related Goal review.
+RELATED="I want to eat fewer sweets and exercise more."
+RELATED_WEEKLY="I'd like to eat fewer sweets and walk twice a week."
+
+
+@pytest.mark.parametrize("text",[
+    "I want to set a goal to eat fewer sweets.","I'd like to set a goal to exercise more.",
+    "I'd like to create a goal to eat less sweets.","Success means at most two sweets per week.",
+])
+def test_natural_goal_or_criterion_capture(text):
+    parsed=parse_goal_dialogue(text)
+    assert parsed.kind==("CRITERION" if text.startswith("Success") else "PROPOSE")
+
+
+@pytest.mark.parametrize("text",[
+    RELATED,RELATED_WEEKLY,"My goals are to eat fewer sweets and exercise more.",
+    "Please set related goals to walk twice a week and sleep better.",
+])
+def test_related_outcomes_have_separate_drafts(text):
+    parsed=parse_goal_dialogue(text)
+    assert parsed.kind=="PROPOSE_GROUP" and len(parsed.drafts)==2
+    assert parsed.drafts[0].outcome!=parsed.drafts[1].outcome
+    assert all(1<=len(d.outcome)<=120 for d in parsed.drafts)
+
+
+@pytest.mark.parametrize("text",[
+    "I want to write and publish a report.",
+    "I want to eat fewer sweets and buy a treadmill.",
+    "Maybe I want to eat fewer sweets and exercise more.",
+    "I want to eat fewer sweets or exercise more.",
+    "I want to eat fewer sweets and eat fewer sweets.",
+    "My goals are to eat fewer sweets and exercise more and sleep better and read more and drink more water.",
+    "I want to eat fewer sweets and exercise more?",
+    "I don't want to eat fewer sweets and exercise more.",
+    "Set a goal to walk and eat fewer sweets.",
+    "I want to walk three times a week.",
+])
+def test_related_capture_abstains_instead_of_guessing(text):
+    assert parse_goal_dialogue(text) is None
+
+
+@pytest.mark.parametrize("prefix",["I want to","I'd like to"])
+@pytest.mark.parametrize("outcome",[
+    "eat fewer sweets","eat less sweets","eat less sugar","exercise more",
+    "work out more","workout more","work out","workout","read more",
+    "sleep better","drink more water","eat healthier","cook more meals at home",
+    "walk three times a week",
+])
+def test_standalone_wishes_preserve_conversational_intent_route(prefix,outcome):
+    # Regression: MVP-01A intent continuity and MVP-01C pending acts
+    # must not be bypassed just because a desire matches a habit phrase.
+    assert parse_goal_dialogue(f"{prefix} {outcome}.") is None
+
+
+def test_explicit_natural_single_goal_keeps_separate_approval(dsn):
+    _,_,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    _,draft=answer(dsn,user,instance,conv,"I'd like to set a goal to exercise more.")
+    assert "Draft goal: exercise more" in draft.text
+    assert goals(dsn,user,instance)==()
+    _,reply=answer(dsn,user,instance,conv,"Success means three exercise sessions per week.")
+    assert APPROVE in reply.text
+    assert goals(dsn,user,instance)==()
+    answer(dsn,user,instance,conv,APPROVE)
+    goal,=goals(dsn,user,instance)
+    assert goal.desired_outcome=="exercise more"
+    assert goal.related_group_id is None
+    assert goal.success_criterion=="three exercise sessions per week"
+
+
+def test_related_goals_approved_individually_and_linked_not_dependent(dsn):
+    import psycopg
+    from persona_agent.response_orchestrator import respond_to_user_text
+    actor,call,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source,reply=answer(dsn,user,instance,conv,RELATED_WEEKLY)
+    assert "Goal 1 of 2." in reply.text and "eat fewer sweets" in reply.text
+    first,=candidates(dsn,user,instance)
+    assert first.related_position==1 and first.related_count==2
+    assert first.source_turn_id==source.turn_id and not first.approval_available
+    assert goals(dsn,user,instance)==()
+    criterion,clarified=answer(dsn,user,instance,conv,"Success means at most two sweets per week.")
+    assert APPROVE in clarified.text and "Goal 1 of 2." in clarified.text
+    approval,next_draft=answer(dsn,user,instance,conv,APPROVE)
+    assert "Previous goal approved." in next_draft.text and "Goal 2 of 2." in next_draft.text
+    assert "Walk 2 times per week" in next_draft.text
+    one,=goals(dsn,user,instance)
+    assert one.goal_id==first.goal_id and one.related_group_id==first.related_group_id
+    assert one.related_position==1 and one.parent_goal_id is None
+    assert one.success_criterion=="at most two sweets per week"
+    pending=[r for r in candidates(dsn,user,instance) if r.status=="PENDING"]
+    assert len(pending)==1
+    second=pending[0]
+    assert second.goal_id!=one.goal_id and second.related_position==2
+    assert second.related_group_id==one.related_group_id and second.source_turn_id==source.turn_id
+    replay=call(dsn,respond_to_user_text,actor(user),approval.turn_id,NoModel())
+    assert replay.replayed and replay.response_id==next_draft.response_id
+    assert len(goals(dsn,user,instance))==1
+    answer(dsn,user,instance,conv,APPROVE)
+    both=sorted(goals(dsn,user,instance),key=lambda g:g.related_position)
+    assert [g.related_position for g in both]==[1,2]
+    assert len({g.goal_id for g in both})==2
+    assert all(g.related_group_id==first.related_group_id and g.parent_goal_id is None for g in both)
+    assert both[1].success_criterion=="Complete at least 2 walks per week"
+    assert all(g.version==1 and g.status=="ACTIVE" for g in both)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        for table in ("goal_tasks","operations"):
+            assert conn.execute(f"SELECT count(*) FROM {table} WHERE user_id=%s AND instance_id=%s",
+                                (user,instance)).fetchone()==(0,)
+
+
+def test_related_goal_decline_advances_without_approving_other(dsn):
+    _,_,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    answer(dsn,user,instance,conv,RELATED_WEEKLY)
+    _,next_draft=answer(dsn,user,instance,conv,REJECT)
+    assert "Previous goal declined." in next_draft.text and "Goal 2 of 2." in next_draft.text
+    assert goals(dsn,user,instance)==()
+    answer(dsn,user,instance,conv,APPROVE)
+    only,=goals(dsn,user,instance)
+    assert only.related_position==2 and only.desired_outcome=="Walk 2 times per week"
+    assert {r.status for r in candidates(dsn,user,instance)}=={"APPROVED","REJECTED"}
+
+
+@pytest.mark.parametrize("interruption",["undelivered","topic_change","expired","withdrawn"])
+def test_related_draft_cannot_continue_stale_group(dsn,interruption):
+    import psycopg
+    from workflow_evidence_helpers import link_memory,invalidate
+    actor,call,seed,turn=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source,_=answer(dsn,user,instance,conv,RELATED_WEEKLY)
+    # First is declined; second gets its own fresh delivery challenge.
+    answer(dsn,user,instance,conv,REJECT,deliver=interruption!="undelivered")
+    if interruption=="topic_change":
+        turn(dsn,user,instance,conv,"Let's discuss Nginx.")
+    elif interruption=="expired":
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            conn.execute("UPDATE conversation_turns SET created_at=clock_timestamp()-interval '2 days' WHERE turn_id=%s",
+                         (source.turn_id,))
+    elif interruption=="withdrawn":
+        saved=link_memory(dsn,user,instance,conv,source.turn_id)
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+    _,reply=answer(dsn,user,instance,conv,APPROVE)
+    assert "no current goal proposal" in reply.text
+    assert goals(dsn,user,instance)==()
+
+
+def test_refined_criterion_withdrawal_invalidates_approved_goal_origin(dsn):
+    from test_phase3_goals import alignment_projection
+    from workflow_evidence_helpers import link_memory,invalidate
+    actor,call,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    answer(dsn,user,instance,conv,RELATED)
+    criterion,_=answer(dsn,user,instance,conv,"Success means at most two sweets per week.")
+    saved=link_memory(dsn,user,instance,conv,criterion.turn_id)
+    answer(dsn,user,instance,conv,APPROVE)
+    first,=goals(dsn,user,instance)
+    assert alignment_projection(dsn,user,instance,first.goal_id)[:2]==("ELIGIBLE","VALIDATED")
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    assert alignment_projection(dsn,user,instance,first.goal_id)[:2]==("REVIEW","SOURCE_UNVERIFIED")
+    assert goals(dsn,user,instance)[0].status=="ACTIVE"

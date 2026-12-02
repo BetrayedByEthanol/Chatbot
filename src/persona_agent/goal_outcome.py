@@ -103,8 +103,11 @@ def _goal_source_current(cur,goal)->bool:
         approval=UUID(payload["approval_turn_id"])
     except (KeyError,ValueError,TypeError,AttributeError):
         return False
-    return source_current(cur,goal["user_id"],goal["instance_id"],
+    from .goal_conversation import approved_conversation_origin_current
+    return (source_current(cur,goal["user_id"],goal["instance_id"],
                           goal["source_conversation_id"],goal["source_turn_id"],approval)
+            and approved_conversation_origin_current(cur,goal["user_id"],goal["instance_id"],
+                          goal["goal_id"],goal["source_turn_id"],approval))
 
 
 def _report_ids(cur,goal,window):

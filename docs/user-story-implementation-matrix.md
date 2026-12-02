@@ -329,3 +329,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F1.2c.2 candidate](p3-f12c2-goal-lifecycle-closure.md) addresses US-046/057 with separate one-time lifecycle and correction-aware evidence. No story classifications changed; parent retirement and generalized dependencies remain open.
 
 [P3-F2.1 candidate](p3-f21-goal-contribution-alignment.md) addresses US-047/058 through current, persisted contribution evidence at ALIGN and P0 Background execution. No classification or formal gate change.
+
+[P3-F2.2a candidate](p3-f22a-related-goal-capture.md) adds bounded natural and related Goal capture for US-098/046 without inferred commitments, dependencies or execution grants. No story classifications changed.
