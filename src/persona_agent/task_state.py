@@ -28,8 +28,31 @@ from .task_contracts import (
 
 from .workflow_evidence import lock_scope,require_command_source
 
+# Lifetime budget for ordinary (unwindowed) tasks; also the bounded list size.
+# Recurring slots have their own per-cycle target and one-unresolved gate.
 MAX_TASKS_PER_GOAL = 64
 MAX_DEPENDENCIES_PER_TASK = 16
+
+
+def _task_clock(cur) -> datetime:
+    """One authoritative UTC clock for task/window admission and projections."""
+    cur.execute("SELECT clock_timestamp() AS now")
+    return cur.fetchone()["now"].astimezone(timezone.utc)
+
+
+def require_current_recurring_window(cur, actor: TrustedActor, instance_id: UUID,
+                                     task_id: UUID) -> None:
+    """Task-owner gate for starting new work, not for admitting evidence."""
+    cur.execute(
+        """SELECT window_start,window_end FROM goal_recurring_task_slots
+           WHERE task_id=%s AND user_id=%s AND instance_id=%s""",
+        (task_id,actor.user_id,instance_id),
+    )
+    slot=cur.fetchone()
+    if slot is not None:
+        today=_task_clock(cur).date()
+        if not slot["window_start"]<=today<slot["window_end"]:
+            raise VersionConflict("recurring task window closed; new work not actionable")
 
 
 def _approval(cur, actor: TrustedActor, command: TaskUserCommand, source: dict) -> None:
@@ -351,13 +374,24 @@ def create_task(connection: Connection, actor: TrustedActor,
             validate_recurring_task(cur,actor,goal,command)
         else:
             _active_goal_chain(cur,actor,command.instance_id,command.goal_id)
-        cur.execute(
-            """SELECT count(*) AS n FROM goal_tasks
-               WHERE user_id=%s AND instance_id=%s AND goal_id=%s""",
-            (actor.user_id,command.instance_id,command.goal_id),
-        )
-        if cur.fetchone()["n"]>=MAX_TASKS_PER_GOAL:
-            raise VersionConflict("task count budget exhausted")
+            # Ordinary work retains its lifetime cap, including cancelled
+            # rows. Approved recurring slots have their own owner-validated
+            # cycle bound and must not consume this independent budget.
+            cur.execute(
+                """SELECT count(*) AS n FROM (
+                     SELECT 1 FROM goal_tasks t
+                     WHERE t.user_id=%s AND t.instance_id=%s AND t.goal_id=%s
+                       AND NOT EXISTS (
+                           SELECT 1 FROM goal_recurring_task_slots s
+                           WHERE s.task_id=t.task_id AND s.goal_id=t.goal_id
+                             AND s.user_id=t.user_id AND s.instance_id=t.instance_id
+                       )
+                     LIMIT %s
+                   ) AS ordinary""",
+                (actor.user_id,command.instance_id,command.goal_id,MAX_TASKS_PER_GOAL),
+            )
+            if cur.fetchone()["n"]>=MAX_TASKS_PER_GOAL:
+                raise VersionConflict("task count budget exhausted")
         event=_publish(cur,actor,command.instance_id,"goal.task.created.v1",{
             "task_id":str(command.task_id),"goal_id":str(command.goal_id),
             "executor":command.executor,
@@ -898,6 +932,9 @@ def list_tasks(connection: Connection, actor: TrustedActor, instance_id: UUID,
                 (goal_id,actor.user_id,instance_id,actor.user_id,instance_id),
             )
             active=all(row["status"]=="ACTIVE" for row in cur.fetchall())
+            now=_task_clock(cur)
+            # Current occurrences must not be hidden behind retained history.
+            # Ordinary tasks keep their original order.
             cur.execute(
                 """SELECT t.*,s.window_start AS recurring_start,s.window_end AS recurring_end,
                           workflow_task_plan_current(t.user_id,t.instance_id,t.task_id) AS plan_current
@@ -905,8 +942,13 @@ def list_tasks(connection: Connection, actor: TrustedActor, instance_id: UUID,
                      ON s.task_id=t.task_id AND s.goal_id=t.goal_id
                      AND s.user_id=t.user_id AND s.instance_id=t.instance_id
                    WHERE t.goal_id=%s AND t.user_id=%s AND t.instance_id=%s
-                   ORDER BY t.created_at,t.task_id LIMIT %s""",
-                (goal_id,actor.user_id,instance_id,limit),
+                   ORDER BY CASE
+                       WHEN s.task_id IS NULL THEN 1
+                       WHEN s.window_start<=%s AND s.window_end>%s THEN 0
+                       ELSE 2 END,
+                       s.window_start DESC NULLS LAST,t.created_at,t.task_id
+                   LIMIT %s""",
+                (goal_id,actor.user_id,instance_id,now.date(),now.date(),limit),
             )
             rows=cur.fetchall()
             ids=[row["task_id"] for row in rows]
@@ -933,7 +975,6 @@ def list_tasks(connection: Connection, actor: TrustedActor, instance_id: UUID,
             )
             only=cur.fetchone()
             only_id=only["task_id"] if only else None
-            now=datetime.now(timezone.utc)
             result=[]
             for task in rows:
                 blockers=[]

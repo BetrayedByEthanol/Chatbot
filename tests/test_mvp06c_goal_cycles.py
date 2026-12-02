@@ -478,3 +478,147 @@ def test_ancestor_window_exact_boundaries_allow_recurring_child(dsn):
     create(dsn,user,command_for(dsn,user,instance,conv,current.next_task))
     assert plan(dsn,user,instance,child.proposed_goal_id,window_start=start).decision=="WAIT_FOR_EVIDENCE"
     assert plan(dsn,user,instance,child.proposed_goal_id,window_start=end).decision=="OUTSIDE_APPROVED_WINDOW"
+
+def test_recurring_history_does_not_exhaust_current_cycle_budget(dsn,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime,time,timezone
+    import psycopg
+    from persona_agent import task_state
+    from persona_agent.runtime import VersionConflict
+    from test_phase3_tasks import report_done,confirm_done,correction_command,make_task
+    actor,call,seed,_,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    goal=_date_bounded_root(dsn,user,instance,conv,
+        outcome="Complete 1 walk per day",
+        criterion="Complete at least 1 walk per day",dates={})
+    first=plan(dsn,user,instance,goal)
+    assert first.next_task is not None and first.target==1
+    old=command_for(dsn,user,instance,conv,first.next_task)
+    create(dsn,user,old)
+    report=report_done(dsn,user,instance,conv,old.task_id,1)
+    confirmation=confirm_done(dsn,user,instance,conv,old.task_id,report.version,report.report_id)
+    assert plan(dsn,user,instance,goal).confirmed_count==1
+
+    # Advance only the Task/Goal window clock. Actual report timestamps and
+    # approvals are not forged. The remaining closed cycles intentionally
+    # contain unresolved work, not synthetic completions.
+    virtual_now=datetime.combine(first.window_start,time(12),tzinfo=timezone.utc)
+    monkeypatch.setattr(task_state,"_task_clock",lambda cur: virtual_now)
+    for offset in range(1,task_state.MAX_TASKS_PER_GOAL):
+        virtual_now=datetime.combine(first.window_start+timedelta(days=offset),
+                                     time(12),tzinfo=timezone.utc)
+        current=plan(dsn,user,instance,goal)
+        assert current.decision=="PROPOSE_ONE_TASK"
+        assert current.next_task.ordinal==1
+        create(dsn,user,command_for(dsn,user,instance,conv,current.next_task))
+        assert plan(dsn,user,instance,goal).decision=="WAIT_FOR_EVIDENCE"
+
+    virtual_now+=timedelta(days=1)
+    current=plan(dsn,user,instance,goal)
+    # The old lifetime count would return BUDGET_EXHAUSTED here.
+    assert current.decision=="PROPOSE_ONE_TASK" and current.next_task.ordinal==1
+    one=command_for(dsn,user,instance,conv,current.next_task)
+    two=command_for(dsn,user,instance,conv,current.next_task)
+
+    def admit(command):
+        try:
+            return command,create(dsn,user,command)
+        except VersionConflict:
+            return command,None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results=list(pool.map(admit,[one,two]))
+    assert sum(result is not None for _,result in results)==1
+    winner,_=next((cmd,result) for cmd,result in results if result is not None)
+    assert create(dsn,user,winner).replayed
+    assert plan(dsn,user,instance,goal).decision=="WAIT_FOR_EVIDENCE"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        newest,=task_state.list_tasks(conn,actor(user),instance,goal,limit=1)
+    assert newest.task_id==winner.task_id and newest.actionable
+    view=call(dsn,task_state.list_tasks,actor(user),instance,goal)
+    assert len(view)==task_state.MAX_TASKS_PER_GOAL
+    assert all(not t.actionable and "RECURRING_WINDOW_CLOSED" in t.blockers for t in view[1:])
+    historical=plan(dsn,user,instance,goal,window_start=first.window_start)
+    assert historical.confirmed_count==1
+    assert historical.occurrences[0].confirmation_id==confirmation.confirmation_id
+    correction=correction_command(dsn,user,instance,conv,old.task_id,confirmation.version,
+                                  confirmation_id=confirmation.confirmation_id)
+    call(dsn,task_state.correct_task_outcome,actor(user),correction)
+    historical=plan(dsn,user,instance,goal,window_start=first.window_start)
+    assert historical.decision=="WINDOW_CLOSED"
+    assert historical.confirmed_count==historical.reported_count==0
+    assert historical.occurrences[0].evidence_state=="REQUIRES_REASSESSMENT"
+    assert plan(dsn,user,instance,goal).decision=="WAIT_FOR_EVIDENCE"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM goal_recurring_task_slots WHERE goal_id=%s",(goal,)
+        ).fetchone()==(65,)
+        assert conn.execute(
+            "SELECT count(*) FROM task_user_confirmations WHERE confirmation_id=%s",
+            (confirmation.confirmation_id,),
+        ).fetchone()==(1,)
+        assert conn.execute(
+            "SELECT count(*) FROM task_outcome_corrections WHERE task_id=%s",(old.task_id,)
+        ).fetchone()==(1,)
+
+    make_task(dsn,user,instance,conv,goal,plan(dsn,user,instance,goal).goal_version)
+    virtual_now+=timedelta(days=1)
+    assert plan(dsn,user,instance,goal).decision=="UNMAPPED_TASKS"
+
+
+def test_ordinary_task_lifetime_cap_includes_cancelled_history(dsn,monkeypatch):
+    from persona_agent import task_state
+    from persona_agent.task_contracts import CancelTaskCommand
+    from persona_agent.runtime import VersionConflict
+    from test_phase3_tasks import make_goal,make_task
+    actor,call,seed,turn,approve=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    goal=make_goal(dsn,user,instance,conv)
+    monkeypatch.setattr(task_state,"MAX_TASKS_PER_GOAL",2)
+    first,_,_=make_task(dsn,user,instance,conv,goal,1)
+    make_task(dsn,user,instance,conv,goal,2)
+    text="Cancel the first planned task."
+    source=turn(dsn,user,instance,conv,text)
+    cmd=CancelTaskCommand(instance_id=instance,expected_generation=1,
+        idempotency_key=uuid4().hex,conversation_id=conv,
+        evidence_turn_id=source.turn_id,evidence_quote=text,
+        task_id=first,expected_task_version=1)
+    call(dsn,task_state.cancel_task,actor(user),approve(dsn,user,instance,cmd))
+    with pytest.raises(VersionConflict,match="task count budget exhausted"):
+        make_task(dsn,user,instance,conv,goal,3)
+
+
+def test_closed_recurring_window_blocks_new_run_and_stale_draft(dsn,monkeypatch):
+    from datetime import datetime,time,timezone
+    from persona_agent import task_state
+    from persona_agent.procedure_run_state import start_procedure_run
+    from persona_agent.runtime import VersionConflict
+    from test_phase3_runs import published,start_command
+    from test_phase3_tasks import report_done
+    actor,call,_,_,_=helpers()
+    user,_,instance,conv,template=published(dsn)
+    goal=_date_bounded_root(dsn,user,instance,conv,
+        outcome="Complete 1 walk per day",
+        criterion="Complete at least 1 walk per day",dates={})
+    first=plan(dsn,user,instance,goal)
+    cmd=command_for(dsn,user,instance,conv,first.next_task)
+    create(dsn,user,cmd)
+    run=start_command(dsn,user,instance,conv,template,task=cmd.task_id)
+    assert call(dsn,start_procedure_run,actor(user),run).version==1
+    virtual_now=datetime.combine(first.window_end,time(12),tzinfo=timezone.utc)
+    monkeypatch.setattr(task_state,"_task_clock",lambda cur: virtual_now)
+    old=call(dsn,task_state.list_tasks,actor(user),instance,goal)[0]
+    assert not old.actionable and "RECURRING_WINDOW_CLOSED" in old.blockers
+    expired=start_command(dsn,user,instance,conv,template,task=cmd.task_id)
+    with pytest.raises(VersionConflict,match="recurring task window closed"):
+        call(dsn,start_procedure_run,actor(user),expired)
+    # Evidence admission remains separate from new work.
+    assert report_done(dsn,user,instance,conv,cmd.task_id,1).action=="OUTCOME_REPORTED"
+    draft=plan(dsn,user,instance,goal).next_task
+    stale=command_for(dsn,user,instance,conv,draft)
+    virtual_now+=timedelta(days=1)
+    with pytest.raises(VersionConflict,match="WINDOW_CLOSED"):
+        create(dsn,user,stale)
+    assert plan(dsn,user,instance,goal).decision=="PROPOSE_ONE_TASK"

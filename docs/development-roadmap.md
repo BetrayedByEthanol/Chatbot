@@ -450,3 +450,7 @@ GAP-14–19 retain individual §9.2 review milestones and original evidence. No 
 ### P3-F0 static review follow-up (2 December 2026)
 
 [Phase 3 implementation and gap review](p3-f0-implementation-gap-review.md) records all 16 confirmed stories and proposed bounded increments P3-F1.1–F6 within MVP-06. Recommended next local implementation: reproduce the lifetime recurring-task ceiling (P3-F1.1), then review owner-qualified outcomes and descendant alignment. No change to canonical primary assignments, formal exit gates, DEC-05 or deferred Phase 2 work. Sequence is proposed pending review; historical checkpoints remain evidence.
+
+### P3-F1.1 candidate (recurring lifecycle)
+
+[Recurring goal lifecycle](p3-f11-recurring-goal-lifecycle.md) separates historical occurrences from current-cycle admission and ordinary task lifetime bounds, prioritizes current work in bounded reads, and fences new run starts to current recurring windows. Candidate regression pending; US-047/057 remain P. P3-F1.2 follows successful review of this slice, not formal Phase 3 acceptance.

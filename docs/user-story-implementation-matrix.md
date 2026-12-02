@@ -317,3 +317,5 @@ For each merged implementation PR, record affected PPA-US IDs, exact source/test
 ### P3-F0 criterion review (2 December 2026)
 
 See the [criterion-level static review](p3-f0-implementation-gap-review.md#criterion-level-confirmed-story-review) of all 16 confirmed Phase 3 stories. The review identifies recurring lifetime task ceiling (047/057), conservative descendant alignment (047/058), and bounded AGENT Task outcome closure (048/099). The 10 I / 6 P confirmed and 1 P / 3 M proposed classifications remain unchanged; criterion labels in the audit are not promotions or acceptance. Proposed increments require reproduction and owner contract tests.
+
+[P3-F1.1 candidate evidence](p3-f11-recurring-goal-lifecycle.md) addresses the lifetime recurring task ceiling for US-047/057 with a 65th occurrence, current-first bounded reads, historical correction and closed-window run admission regression. CI/review pending; no classification change.

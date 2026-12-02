@@ -13,7 +13,8 @@ from .goal_state import _goal,_read_selected
 from .goal_decomposition import _authorized_lineage
 from .operation_contracts import require_idle
 from .runtime import VersionConflict
-from .task_state import _confirmation_state,_graph_read_lock,MAX_TASKS_PER_GOAL
+from . import task_state
+from .task_state import _confirmation_state,_graph_read_lock
 from .goal_cycle_contracts import (
     recurring_count,cycle_bounds,task_draft,RecurringGoalView,RecurringOccurrenceView,
 )
@@ -110,8 +111,7 @@ def _plan_locked(cur,actor,goal,window_start=None):
     measure=recurring_count(goal["desired_outcome"],goal["success_criterion"])
     if measure is None:
         return RecurringGoalView(**base,decision="UNSUPPORTED")
-    cur.execute("SELECT clock_timestamp() AS now")
-    now=cur.fetchone()["now"].astimezone(timezone.utc)
+    now=task_state._task_clock(cur)
     start,end=cycle_bounds(measure[2],window_start or now.date())
     if window_start is not None and start!=window_start:
         raise ValueError("window_start must be the canonical UTC cycle start")
@@ -165,16 +165,19 @@ def _plan_locked(cur,actor,goal,window_start=None):
     if cur.fetchone()["competing"]:
         return RecurringGoalView(**base,decision="CHILDREN_OR_REVIEW")
     cur.execute(
-        """SELECT count(*) AS total,
-                  count(*) FILTER(WHERE s.task_id IS NULL AND t.status<>'CANCELLED') AS unmapped
-           FROM goal_tasks t LEFT JOIN goal_recurring_task_slots s
-             ON s.task_id=t.task_id AND s.goal_id=t.goal_id
-             AND s.user_id=t.user_id AND s.instance_id=t.instance_id
-           WHERE t.goal_id=%s AND t.user_id=%s AND t.instance_id=%s""",
+        """SELECT EXISTS (
+               SELECT 1 FROM goal_tasks t
+               WHERE t.goal_id=%s AND t.user_id=%s AND t.instance_id=%s
+                 AND t.status<>'CANCELLED'
+                 AND NOT EXISTS (
+                     SELECT 1 FROM goal_recurring_task_slots s
+                     WHERE s.task_id=t.task_id AND s.goal_id=t.goal_id
+                       AND s.user_id=t.user_id AND s.instance_id=t.instance_id
+                 )
+           ) AS unmapped""",
         (goal["goal_id"],actor.user_id,goal["instance_id"]),
     )
-    counts=cur.fetchone()
-    if counts["unmapped"]:
+    if cur.fetchone()["unmapped"]:
         return RecurringGoalView(**base,decision="UNMAPPED_TASKS")
     # Existing task work, uncertain evidence or cancelled occurrence stops
     # expansion. Do not create a replacement that bypasses user priorities.
@@ -187,7 +190,10 @@ def _plan_locked(cur,actor,goal,window_start=None):
     if cur.fetchone() is not None:
         return RecurringGoalView(**base,decision="EXCLUSIVE_OTHER")
     ordinal=len(rows)+1
-    if counts["total"]>=MAX_TASKS_PER_GOAL or ordinal>measure[3]:
+    # Closed windows retain evidence but cannot consume current-cycle
+    # capacity. Target (<=12), immutable slot uniqueness and the
+    # one-unresolved-occurrence rule bound active work.
+    if ordinal>measure[3]:
         return RecurringGoalView(**base,decision="BUDGET_EXHAUSTED")
     return RecurringGoalView(**base,decision="PROPOSE_ONE_TASK",
         next_task=task_draft(goal["goal_id"],goal["version"],measure,start,end,ordinal))
