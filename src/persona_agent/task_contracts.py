@@ -11,7 +11,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
 
 Executor = Literal["USER", "AGENT"]
-TaskStatus = Literal["PLANNED", "USER_REPORTED_DONE", "USER_CONFIRMED", "NEEDS_REVIEW", "CANCELLED"]
+TaskStatus = Literal["PLANNED", "USER_REPORTED_DONE", "USER_CONFIRMED", "NEEDS_REVIEW", "CANCELLED", "AGENT_VERIFIED"]
 EvidencePolicy = Literal["USER_CONFIRMATION", "OPERATION_RESULT"]
 PriorityRule = Literal[
     "PREFER_OVER", "CLEAR_PREFERENCE", "SUSPEND", "RESUME",
@@ -133,6 +133,25 @@ class CorrectTaskOutcomeCommand(TaskUserCommand):
         return self
 
 
+class ReopenVerifiedAgentTaskCommand(TaskUserCommand):
+    """Correct the exact accepted result and explicitly request replanning.
+
+    Reopening is not a new operation grant; a fresh run and approval are
+    required. Historical evidence and dependent pins remain unchanged.
+    """
+    task_id: UUID
+    expected_task_version: int = Field(ge=1)
+    completion_id: UUID
+    reason: str = Field(min_length=10, max_length=800)
+
+    @field_validator("reason")
+    @classmethod
+    def substantive(cls, value: str) -> str:
+        if len(value.strip()) < 10:
+            raise ValueError("reopening requires a substantive reason")
+        return value
+
+
 class SetTaskPriorityCommand(TaskUserCommand):
     task_id: UUID
     expected_task_version: int = Field(ge=1)
@@ -157,7 +176,7 @@ class TaskCommandResult(BaseModel):
     task_id: UUID
     version: int
     event_id: UUID
-    action: Literal["TASK_CREATED", "DEPENDENCY_ADDED", "OUTCOME_REPORTED", "USER_COMPLETION_CONFIRMED", "OUTCOME_CORRECTED", "PRIORITY_SET", "TASK_CANCELLED", "CANCELLATION_PROVENANCE_CONFIRMED"]
+    action: Literal["TASK_CREATED", "DEPENDENCY_ADDED", "OUTCOME_REPORTED", "USER_COMPLETION_CONFIRMED", "OUTCOME_CORRECTED", "PRIORITY_SET", "TASK_CANCELLED", "CANCELLATION_PROVENANCE_CONFIRMED", "AGENT_COMPLETION_REOPENED"]
     report_id: UUID | None = None
     confirmation_id: UUID | None = None
     correction_id: UUID | None = None
@@ -187,6 +206,8 @@ class TaskView(BaseModel):
     # descendant readiness without rewriting anyone else's confirmation.
     unmet_dependencies: tuple[UUID, ...] = ()
     effective_completion: bool = False
+    completion_id: UUID | None = None
+    independently_verified: bool = False
     needs_reassessment: bool = False
     # Readiness does not authorize tool execution; P0 still rejects task_id.
     dispatch_authorized: Literal[False] = False

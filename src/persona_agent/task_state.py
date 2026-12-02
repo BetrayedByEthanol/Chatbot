@@ -22,7 +22,7 @@ from .task_contracts import (
     AddTaskDependencyCommand, CancelTaskCommand, ConfirmCancellationProvenanceCommand,
     ConfirmUserTaskCommand,
     CorrectTaskOutcomeCommand, CreateTaskCommand, CreateRecurringTaskCommand, ReportTaskOutcomeCommand,
-    SetTaskPriorityCommand, TaskCommandResult, TaskUserCommand, TaskView,
+    SetTaskPriorityCommand, ReopenVerifiedAgentTaskCommand, TaskCommandResult, TaskUserCommand, TaskView,
     task_approval_phrase,
 )
 
@@ -178,9 +178,9 @@ def _confirmation_state(cur, actor: TrustedActor, instance_id: UUID,
                         task_ids: list[UUID]):
     """Compute effective completion and pinned direct prerequisites.
 
-    The transitive DAG closure checks that every user confirmation is still
-    valid for the *same* prerequisite confirmation IDs it observed. A newer
-    confirmation does not silently rehabilitate an older dependent completion.
+    The transitive DAG closure checks both USER and AGENT completion evidence
+    against the *same* prerequisite completion IDs it observed. The legacy
+    confirmation field names retain their wire/storage compatibility.
     Returns (unmet_by_root, effective_by_task, edges_by_task, latest_ids).
     """
     if not task_ids:
@@ -229,16 +229,20 @@ def _confirmation_state(cur, actor: TrustedActor, instance_id: UUID,
     for row in cur.fetchall():
         direct.setdefault(row["task_id"],set()).add(row["prerequisite_task_id"])
     cur.execute(
-        """SELECT DISTINCT ON (task_id) task_id,confirmation_id,
-                  workflow_task_confirmation_current(user_id,instance_id,confirmation_id) AS source_current
-           FROM task_user_confirmations
+        """SELECT DISTINCT ON (task_id) task_id,completion_id AS confirmation_id,kind,
+                  CASE WHEN kind='USER_CONFIRMED'
+                       THEN workflow_task_confirmation_current(user_id,instance_id,completion_id)
+                       ELSE workflow_agent_task_completion_current(user_id,instance_id,completion_id)
+                  END AS source_current
+           FROM task_completion_identities
            WHERE task_id=ANY(%s) AND user_id=%s AND instance_id=%s
            ORDER BY task_id,task_version DESC""",
         (node_ids,actor.user_id,instance_id),
     )
     confirmation_rows=cur.fetchall()
     confirmations={row["task_id"]:row["confirmation_id"] for row in confirmation_rows}
-    eligible_confirmations={row["task_id"] for row in confirmation_rows if row["source_current"]}
+    eligible_confirmations={row["task_id"] for row in confirmation_rows
+                            if row["source_current"] and row["kind"]==statuses.get(row["task_id"])}
     snapshots: dict[UUID,dict[UUID,UUID]]={}
     if confirmations:
         cur.execute(
@@ -260,7 +264,7 @@ def _confirmation_state(cur, actor: TrustedActor, instance_id: UUID,
             return effective[node_id]
         if node_id in visiting:
             raise VersionConflict("task dependency cycle detected during evaluation")
-        if statuses.get(node_id)!="USER_CONFIRMED":
+        if statuses.get(node_id) not in ("USER_CONFIRMED","AGENT_VERIFIED"):
             effective[node_id]=False
             return False
         visiting.add(node_id)
@@ -281,7 +285,7 @@ def _confirmation_state(cur, actor: TrustedActor, instance_id: UUID,
         for node in ancestors:
             if node!=root and not valid(node):
                 invalid.add(node)
-            if statuses.get(node)=="USER_CONFIRMED":
+            if statuses.get(node) in ("USER_CONFIRMED","AGENT_VERIFIED"):
                 pinned=snapshots.get(confirmations.get(node),{})
                 for predecessor in direct.get(node,()):
                     if pinned.get(predecessor)!=confirmations.get(predecessor):
@@ -340,7 +344,8 @@ def _command(connection: Connection, actor: TrustedActor,
             result=apply(cur,receipt_id)
             # Do not gate corrections, cancellation or priority decisions on
             # old evidence. Only admissions of a plan/report/confirmation.
-            if isinstance(command,(CreateTaskCommand,ReportTaskOutcomeCommand,ConfirmUserTaskCommand)):
+            if isinstance(command,(CreateTaskCommand,ReportTaskOutcomeCommand,ConfirmUserTaskCommand,
+                                   ReopenVerifiedAgentTaskCommand)):
                 lock_scope(cur,actor.user_id,command.instance_id)
                 require_command_source(cur,actor,command)
                 if isinstance(command,ConfirmUserTaskCommand):
@@ -506,7 +511,7 @@ def cancel_task(connection: Connection, actor: TrustedActor,
         task=_task(cur,actor,command.instance_id,command.task_id)
         if task["version"]!=command.expected_task_version:
             raise VersionConflict("task changed")
-        if task["status"] in ("CANCELLED","USER_CONFIRMED"):
+        if task["status"] in ("CANCELLED","USER_CONFIRMED","AGENT_VERIFIED"):
             raise VersionConflict("confirmed or cancelled task cannot be cancelled")
         event=_publish(cur,actor,command.instance_id,"goal.task.cancelled.v1",{
             "task_id":str(command.task_id),
@@ -610,7 +615,7 @@ def report_task_outcome(connection: Connection, actor: TrustedActor,
         task=_task(cur,actor,command.instance_id,command.task_id)
         if task["version"]!=command.expected_task_version:
             raise VersionConflict("task changed")
-        if task["status"] in ("CANCELLED","USER_CONFIRMED"):
+        if task["status"] in ("CANCELLED","USER_CONFIRMED","AGENT_VERIFIED"):
             raise VersionConflict("terminal task cannot accept progress")
         # Reporting DONE is evidence, not VERIFIED task completion.
         status="USER_REPORTED_DONE" if command.report=="DONE" else "PLANNED"
@@ -826,6 +831,52 @@ def correct_task_outcome(connection: Connection, actor: TrustedActor,
     return _command(connection,actor,command,"goal.task.outcome.correct.v1",apply)
 
 
+def reopen_verified_agent_task(connection: Connection, actor: TrustedActor,
+                               command: ReopenVerifiedAgentTaskCommand) -> TaskCommandResult:
+    """Explicit user correction and replan, not retry or operation admission."""
+    def apply(cur,receipt):
+        _graph_lock(cur,actor,command.instance_id)
+        task=_task(cur,actor,command.instance_id,command.task_id)
+        if task["version"]!=command.expected_task_version or task["status"]!="AGENT_VERIFIED":
+            raise VersionConflict("verified task changed before reopening")
+        cur.execute(
+            """SELECT 1 FROM task_agent_completions WHERE completion_id=%s
+               AND task_id=%s AND user_id=%s AND instance_id=%s AND task_version=%s""",
+            (command.completion_id,command.task_id,actor.user_id,command.instance_id,task["version"]),
+        )
+        if cur.fetchone() is None:
+            raise VersionConflict("reopening must cite the exact current completion")
+        # A correction remains available for an inactive goal. PLANNED is
+        # not actionable under an inactive ancestry and grants no operation.
+        version=task["version"]+1
+        correction_id=uuid4()
+        event=_publish(cur,actor,command.instance_id,"goal.task.agent_completion_reopened.v1",{
+            "task_id":str(command.task_id),"completion_id":str(command.completion_id),
+            "correction_id":str(correction_id),"task_version":version,
+            "old_status":"AGENT_VERIFIED","new_status":"PLANNED",
+            "source_turn_id":str(command.evidence_turn_id),
+            "approval_turn_id":str(command.approval_turn_id),"reason":command.reason.strip(),
+            "dispatch_authorized":False,
+        },receipt)
+        cur.execute(
+            """INSERT INTO task_agent_completion_reopenings(
+                 correction_id,completion_id,task_id,user_id,instance_id,task_version,
+                 reason,source_conversation_id,source_turn_id,approval_turn_id,event_id)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (correction_id,command.completion_id,command.task_id,actor.user_id,
+             command.instance_id,version,command.reason.strip(),command.conversation_id,
+             command.evidence_turn_id,command.approval_turn_id,event),
+        )
+        cur.execute(
+            """UPDATE goal_tasks SET status='PLANNED',version=%s,updated_at=clock_timestamp()
+               WHERE task_id=%s AND user_id=%s AND instance_id=%s""",
+            (version,command.task_id,actor.user_id,command.instance_id),
+        )
+        return TaskCommandResult(task_id=command.task_id,version=version,event_id=event,
+                                 action="AGENT_COMPLETION_REOPENED",correction_id=correction_id)
+    return _command(connection,actor,command,"goal.task.agent_completion.reopen.v1",apply)
+
+
 def set_task_priority(connection: Connection, actor: TrustedActor,
                       command: SetTaskPriorityCommand) -> TaskCommandResult:
     """Version, enforce and record separate durable user priority constraints."""
@@ -834,7 +885,7 @@ def set_task_priority(connection: Connection, actor: TrustedActor,
         task=_task(cur,actor,command.instance_id,command.task_id)
         if task["version"]!=command.expected_task_version:
             raise VersionConflict("task changed")
-        if task["status"] in ("CANCELLED","USER_CONFIRMED"):
+        if task["status"] in ("CANCELLED","USER_CONFIRMED","AGENT_VERIFIED"):
             raise VersionConflict("terminal task cannot be prioritized")
         changes={}
         if command.rule in ("PREFER_OVER","RUN_AFTER"):
@@ -965,7 +1016,7 @@ def list_tasks(connection: Connection, actor: TrustedActor, instance_id: UUID,
             # Check the complete prerequisite closure (including RUN_AFTER),
             # so a corrected ancestor invalidates downstream readiness even
             # when intermediate tasks remain historically USER_CONFIRMED.
-            unmet_by_task,effective_by_task,_,_=_confirmation_state(
+            unmet_by_task,effective_by_task,_,completion_ids=_confirmation_state(
                 cur,actor,instance_id,ids,
             )
             cur.execute(
@@ -980,8 +1031,8 @@ def list_tasks(connection: Connection, actor: TrustedActor, instance_id: UUID,
                 blockers=[]
                 if task["status"]=="CANCELLED":
                     blockers.append("CANCELLED")
-                elif task["status"]=="USER_CONFIRMED":
-                    blockers.append("USER_CONFIRMED")
+                elif task["status"] in ("USER_CONFIRMED","AGENT_VERIFIED"):
+                    blockers.append(task["status"])
                 elif task["status"]=="USER_REPORTED_DONE":
                     blockers.append("AWAITING_USER_CONFIRMATION")
                 elif task["status"]=="NEEDS_REVIEW":
@@ -1001,14 +1052,14 @@ def list_tasks(connection: Connection, actor: TrustedActor, instance_id: UUID,
                 unmet=unmet_by_task.get(task["task_id"],())
                 if unmet:
                     blockers.append("PREREQUISITE_NOT_CONFIRMED")
-                if task["status"]=="USER_CONFIRMED" and not effective_by_task.get(task["task_id"],False):
+                if task["status"] in ("USER_CONFIRMED","AGENT_VERIFIED") and not effective_by_task.get(task["task_id"],False):
                     blockers.append("CONFIRMATION_REQUIRES_REASSESSMENT")
                 if task["deadline"] is not None and task["deadline"]<=now:
                     blockers.append("DEADLINE_EXPIRED")
                 if (task["recurring_start"] is not None
                         and not task["recurring_start"]<=now.date()<task["recurring_end"]):
                     blockers.append("RECURRING_WINDOW_CLOSED")
-                if task["executor"]=="AGENT":
+                if task["executor"]=="AGENT" and task["status"]!="AGENT_VERIFIED":
                     blockers.append("CAPABILITY_AND_PERMISSION_UNCHECKED")
                 result.append(TaskView(
                     task_id=task["task_id"],goal_id=goal_id,title=task["title"],
@@ -1030,10 +1081,14 @@ def list_tasks(connection: Connection, actor: TrustedActor, instance_id: UUID,
                     effective_completion=effective_by_task.get(
                         task["task_id"],False,
                     ),
+                    completion_id=completion_ids.get(task["task_id"])
+                        if task["status"] in ("USER_CONFIRMED","AGENT_VERIFIED") else None,
+                    independently_verified=(task["status"]=="AGENT_VERIFIED"
+                        and effective_by_task.get(task["task_id"],False)),
                     needs_reassessment=(
                         task["status"]=="NEEDS_REVIEW"
                         or (task["status"]!="CANCELLED" and (not task["plan_current"] or report_stale))
-                        or (task["status"]=="USER_CONFIRMED"
+                        or (task["status"] in ("USER_CONFIRMED","AGENT_VERIFIED")
                             and not effective_by_task.get(task["task_id"],False))
                     ),
                 ))

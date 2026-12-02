@@ -1001,3 +1001,227 @@ def test_task_qualification_does_not_reuse_reconfirmed_prerequisite(dsn):
     replacement=confirm_done(dsn,user,instance,conv,prereq,fresh.version,fresh.report_id)
     assert replacement.confirmation_id!=confirmed.confirmation_id
     assert qualify(dsn,user,instance,task,cmd.operation_id,criterion).reason=="PREREQUISITES_CHANGED"
+
+# P3-F1.2b: explicit owner acceptance, mixed immutable evidence identities.
+def accept_command(instance,task,operation,criterion,version=1):
+    from persona_agent.task_outcome_contracts import AcceptAgentTaskOutcome
+    return AcceptAgentTaskOutcome(instance_id=instance,task_id=task,operation_id=operation,
+        criterion=criterion,expected_task_version=version,expected_generation=1,
+        idempotency_key=uuid4().hex)
+
+
+def accept_task(dsn,user,command):
+    from persona_agent.task_completion import accept_agent_task_outcome
+    return call(dsn,accept_agent_task_outcome,
+        TrustedPlatformActor(user_id=user,source_id="task.outcome_verification.v1"),command)
+
+
+def completed_candidate(dsn,*,wrong=False):
+    user,instance,conv,goal,task,run,criterion=qualified_staged(dsn)
+    cmd=authorization(dsn,user,instance,conv,run)
+    call(dsn,schedule_agent_step,actor(user),cmd)
+    kwargs={"executor":lambda *_:"Not the registered deterministic output"} if wrong else {}
+    lease=call(dsn,run_one_agent_step,worker_id="task-owner-accept",**kwargs)
+    assert lease.operation_id==cmd.operation_id
+    assert call(dsn,reconcile_agent_step,platform(user),cmd.operation_id).resolution=="VERIFIED"
+    return user,instance,conv,goal,task,run,accept_command(instance,task,cmd.operation_id,criterion)
+
+
+def test_durable_agent_completion_and_user_dependency_pins(dsn):
+    from persona_agent.goal_state import list_goals
+    from persona_agent.task_completion import accept_agent_task_outcome
+    from persona_agent.task_state import reopen_verified_agent_task
+    from persona_agent.task_contracts import ReopenVerifiedAgentTaskCommand
+    from test_phase3_tasks import edge,report_done,confirm_done
+    user,instance,conv,goal,task,run,command=completed_candidate(dsn)
+    assert call(dsn,list_tasks,actor(user),instance,goal)[0].status=="PLANNED"
+    with pytest.raises(PermissionDenied):
+        call(dsn,accept_agent_task_outcome,actor(user),command)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results=list(pool.map(lambda _:accept_task(dsn,user,command),range(2)))
+    assert results[0].completion_id==results[1].completion_id
+    assert sum(r.replayed for r in results)==1
+    completed=results[0]
+    view=call(dsn,list_tasks,actor(user),instance,goal)[0]
+    assert view.status=="AGENT_VERIFIED" and view.effective_completion
+    assert view.independently_verified and view.completion_id==completed.completion_id
+    assert not view.actionable and not view.dispatch_authorized
+    assert call(dsn,list_goals,actor(user),instance)[0].status=="ACTIVE"
+    with pytest.raises(VersionConflict):
+        accept_task(dsn,user,command.model_copy(update={"idempotency_key":uuid4().hex}))
+
+    downstream,_,_=make_task(dsn,user,instance,conv,goal,2)
+    linked=edge(dsn,user,instance,conv,downstream,task,3)
+    report=report_done(dsn,user,instance,conv,downstream,linked.version)
+    confirmed=confirm_done(dsn,user,instance,conv,downstream,report.version,report.report_id)
+    views={v.task_id:v for v in call(dsn,list_tasks,actor(user),instance,goal)}
+    assert views[downstream].effective_completion and not views[downstream].independently_verified
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute(
+            """SELECT prerequisite_confirmation_id FROM task_confirmation_prerequisites
+               WHERE confirmation_id=%s""",(confirmed.confirmation_id,)
+        ).fetchone()==(completed.completion_id,)
+        assert conn.execute(
+            "SELECT kind FROM task_completion_identities WHERE completion_id=%s",
+            (confirmed.confirmation_id,)
+        ).fetchone()==("USER_CONFIRMED",)
+        template=conn.execute("SELECT template_id FROM procedure_runs WHERE run_id=%s",(run,)).fetchone()[0]
+
+    text="The result needs a fresh verified execution."
+    source=turn(dsn,user,instance,conv,text)
+    reopen=ReopenVerifiedAgentTaskCommand(instance_id=instance,expected_generation=1,
+        idempotency_key=uuid4().hex,conversation_id=conv,evidence_turn_id=source.turn_id,
+        evidence_quote=text,task_id=task,expected_task_version=completed.version,
+        completion_id=completed.completion_id,reason=text)
+    reopened=call(dsn,reopen_verified_agent_task,actor(user),approve_task(dsn,user,instance,reopen))
+    views={v.task_id:v for v in call(dsn,list_tasks,actor(user),instance,goal)}
+    assert views[task].status=="PLANNED" and not views[task].effective_completion
+    assert views[downstream].needs_reassessment and not views[downstream].effective_completion
+    with pytest.raises(VersionConflict):
+        accept_task(dsn,user,command.model_copy(update={
+            "idempotency_key":uuid4().hex,"expected_task_version":reopened.version}))
+    fresh_run=start_command(dsn,user,instance,conv,template,task=task)
+    call(dsn,start_procedure_run,actor(user),fresh_run)
+    fresh=authorization(dsn,user,instance,conv,fresh_run.run_id,task_version=reopened.version)
+    call(dsn,schedule_agent_step,actor(user),fresh)
+    lease=call(dsn,run_one_agent_step,worker_id="task-owner-replacement")
+    assert lease.operation_id==fresh.operation_id
+    assert call(dsn,reconcile_agent_step,platform(user),fresh.operation_id).resolution=="VERIFIED"
+    replacement=accept_task(dsn,user,accept_command(instance,task,fresh.operation_id,
+        command.criterion,reopened.version))
+    assert replacement.completion_id!=completed.completion_id
+    views={v.task_id:v for v in call(dsn,list_tasks,actor(user),instance,goal)}
+    assert views[task].effective_completion
+    assert not views[downstream].effective_completion
+    assert views[downstream].status=="USER_CONFIRMED"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM task_agent_completions WHERE task_id=%s",
+                            (task,)).fetchone()==(2,)
+        assert conn.execute("SELECT count(*) FROM task_agent_completion_reopenings WHERE task_id=%s",
+                            (task,)).fetchone()==(1,)
+
+
+def test_unqualified_operation_cannot_commit_task_completion(dsn):
+    user,instance,conv,goal,task,run,command=completed_candidate(dsn,wrong=True)
+    with pytest.raises(VersionConflict,match="OUTPUT_MISMATCH"):
+        accept_task(dsn,user,command)
+    assert call(dsn,list_tasks,actor(user),instance,goal)[0].status=="PLANNED"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM task_agent_completions WHERE task_id=%s",
+                            (task,)).fetchone()==(0,)
+
+
+@pytest.mark.parametrize("revocation",["STEP","MEMORY","CANCEL"])
+def test_durable_agent_completion_effective_evidence_can_be_revoked(dsn,revocation):
+    from workflow_evidence_helpers import link_memory,invalidate
+    from test_phase3_runs import correction
+    from persona_agent.procedure_run_state import correct_procedure_step
+    user,instance,conv,goal,task,run,command=completed_candidate(dsn)
+    if revocation=="MEMORY":
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            turn_id=conn.execute(
+                """SELECT source_turn_id FROM procedure_agent_operation_authorizations
+                   WHERE operation_id=%s""",(command.operation_id,)
+            ).fetchone()[0]
+        saved=link_memory(dsn,user,instance,conv,turn_id)
+    completed=accept_task(dsn,user,command)
+    state=call(dsn,read_procedure_run,actor(user),instance,run)
+    if revocation=="STEP":
+        step=state.steps[0]
+        fix=correction(dsn,user,instance,conv,run,state.version,step.step_id,step.version,
+                       step.last_step_event_id)
+        call(dsn,correct_procedure_step,actor(user),fix)
+    elif revocation=="MEMORY":
+        invalidate(dsn,user,instance,saved)
+    else:
+        run_status(dsn,user,instance,conv,run,state.version,"CANCEL")
+    view=call(dsn,list_tasks,actor(user),instance,goal)[0]
+    assert view.status=="AGENT_VERIFIED" and view.completion_id==completed.completion_id
+    assert view.needs_reassessment and not view.effective_completion
+    assert not view.independently_verified and not view.actionable
+    assert operation_row(dsn,command.operation_id)[0]=="COMPLETED"
+
+def test_agent_completion_pins_mixed_prerequisites_and_revokes_transitively(dsn):
+    from persona_agent.task_contracts import CreateTaskCommand
+    from persona_agent.task_state import create_task,correct_task_outcome
+    from test_phase3_tasks import edge,report_done,confirm_done,correction_command
+    user,instance,conv,goal,task,run,command=completed_candidate(dsn)
+    first=accept_task(dsn,user,command)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        template=conn.execute("SELECT template_id FROM procedure_runs WHERE run_id=%s",(run,)).fetchone()[0]
+    user_task,_,_=make_task(dsn,user,instance,conv,goal,2)
+    report=report_done(dsn,user,instance,conv,user_task,1)
+    confirmed=confirm_done(dsn,user,instance,conv,user_task,report.version,report.report_id)
+    source=turn(dsn,user,instance,conv,"Create the next exact text analysis task.")
+    next_task=CreateTaskCommand(
+        instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+        conversation_id=conv,evidence_turn_id=source.turn_id,
+        evidence_quote="Create the next exact text analysis task.",
+        task_id=uuid4(),goal_id=goal,expected_goal_version=3,title="Second text statistics task",
+        action_description="Return approved text statistics",
+        completion_criterion=command.criterion.render(),
+        evidence_requirement="Claim-fenced registered result and exact criterion check",
+        executor="AGENT",capability=SLOW_TOOL,
+    )
+    call(dsn,create_task,actor(user),approve_task(dsn,user,instance,next_task))
+    edge(dsn,user,instance,conv,next_task.task_id,task,4)
+    linked=edge(dsn,user,instance,conv,next_task.task_id,user_task,5)
+    next_run=start_command(dsn,user,instance,conv,template,task=next_task.task_id)
+    call(dsn,start_procedure_run,actor(user),next_run)
+    next_op=authorization(dsn,user,instance,conv,next_run.run_id,task_version=linked.version)
+    call(dsn,schedule_agent_step,actor(user),next_op)
+    lease=call(dsn,run_one_agent_step,worker_id="mixed-agent-prerequisites")
+    assert lease.operation_id==next_op.operation_id
+    assert call(dsn,reconcile_agent_step,platform(user),next_op.operation_id).resolution=="VERIFIED"
+    second=accept_task(dsn,user,accept_command(instance,next_task.task_id,next_op.operation_id,
+                                               command.criterion,linked.version))
+    dependent,_,_=make_task(dsn,user,instance,conv,goal,6)
+    edge(dsn,user,instance,conv,dependent,next_task.task_id,7)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert dict(conn.execute(
+            """SELECT prerequisite_task_id,prerequisite_confirmation_id
+               FROM task_confirmation_prerequisites WHERE confirmation_id=%s""",
+            (second.completion_id,)).fetchall())=={
+                task:first.completion_id,user_task:confirmed.confirmation_id}
+    before={v.task_id:v for v in call(dsn,list_tasks,actor(user),instance,goal)}
+    assert before[dependent].actionable and before[next_task.task_id].effective_completion
+    corrected=call(dsn,correct_task_outcome,actor(user),correction_command(
+        dsn,user,instance,conv,user_task,confirmed.version,confirmation_id=confirmed.confirmation_id))
+    after={v.task_id:v for v in call(dsn,list_tasks,actor(user),instance,goal)}
+    assert after[task].effective_completion
+    assert after[next_task.task_id].status=="AGENT_VERIFIED"
+    assert not after[next_task.task_id].effective_completion
+    assert not after[dependent].actionable
+    report=report_done(dsn,user,instance,conv,user_task,corrected.version)
+    confirm_done(dsn,user,instance,conv,user_task,report.version,report.report_id)
+    after={v.task_id:v for v in call(dsn,list_tasks,actor(user),instance,goal)}
+    assert not after[next_task.task_id].effective_completion and not after[dependent].actionable
+
+
+def test_task_acceptance_revalidates_memory_after_qualification(dsn,monkeypatch):
+    import persona_agent.task_completion as owner
+    from workflow_evidence_helpers import link_memory,invalidate
+    user,instance,conv,goal,task,run,command=completed_candidate(dsn)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        source=conn.execute(
+            """SELECT source_turn_id FROM procedure_agent_operation_authorizations
+               WHERE operation_id=%s""",(command.operation_id,)).fetchone()[0]
+    saved=link_memory(dsn,user,instance,conv,source)
+    original=owner.read_agent_task_outcome
+    def changed_after_read(*args,**kwargs):
+        assessment=original(*args,**kwargs)
+        assert assessment.disposition=="MATCHED"
+        invalidate(dsn,user,instance,saved)
+        return assessment
+    monkeypatch.setattr(owner,"read_agent_task_outcome",changed_after_read)
+    with pytest.raises(VersionConflict,match="evidence revision changed"):
+        accept_task(dsn,user,command)
+    assert call(dsn,list_tasks,actor(user),instance,goal)[0].status=="PLANNED"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM task_agent_completions WHERE task_id=%s",
+                            (task,)).fetchone()==(0,)
+        assert conn.execute(
+            """SELECT count(*) FROM command_receipts
+               WHERE instance_id=%s AND idempotency_key=%s
+                 AND command_type='goal.task.agent_completion.accept.v1'""",
+            (instance,command.idempotency_key)).fetchone()==(0,)
