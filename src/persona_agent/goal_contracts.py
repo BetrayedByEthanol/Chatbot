@@ -295,6 +295,8 @@ class GoalView(BaseModel):
     horizon:GoalHorizon
     status:GoalStatus
     completion_policy:Literal["UNSPECIFIED","ONE_TIME"]="UNSPECIFIED"
+    related_group_id:UUID|None=None
+    related_position:int|None=Field(default=None,ge=1,le=4)
     creation_authority:Literal["USER_APPROVED","DELEGATED_MILESTONE","DELEGATED_VERIFIED","DELEGATED_REVIEWED"]="USER_APPROVED"
     version:int=Field(ge=1)
     selected_strategy_id:UUID|None

@@ -5,12 +5,13 @@ Candidate rows are not goal_records and cannot authorize decomposition, tasks
 or operations. The exact delivered proposal and separate user approval are
 rechecked at the existing Goal command boundary.
 """
-from datetime import timedelta
+import json
 from uuid import NAMESPACE_URL,uuid5
 
 from .goal_contracts import CreateGoalCommand
-from .goal_conversation_contracts import parse_goal_dialogue,APPROVE,REJECT
+from .goal_conversation_contracts import parse_goal_dialogue,APPROVE,REJECT,GoalDraft,MAX_RELATED_GOALS
 from .runtime import PermissionDenied,VersionConflict
+from .workflow_evidence import source_current,lock_scope
 
 NO_PENDING="There is no current goal proposal to confirm. Please state the goal again."
 MAX_REVISIONS=12
@@ -19,10 +20,19 @@ MAX_REVISIONS=12
 def render_candidate(row):
     outcome=row["desired_outcome"]
     criterion=row["success_criterion"]
+    prefix=""
+    if row.get("related_group_id") is not None:
+        previous=row.get("previous_group_decision")
+        if previous:
+            prefix=("Previous goal approved. " if previous=="APPROVED"
+                    else "Previous goal declined. ")
+        prefix+=f"Goal {row['related_position']} of {row['related_count']}. "
     if criterion is None:
-        return (f"Draft goal: {outcome}. Nothing is active yet. "
+        return (prefix+f"Draft goal: {outcome}. This goal is not active yet. "
+                "Tell me how to measure success, starting with 'For this goal, success means ...'."
+                if prefix else f"Draft goal: {outcome}. Nothing is active yet. "
                 "Tell me how to measure success, starting with 'For this goal, success means ...'.")
-    return (f"Proposed goal: {outcome}. Success: {criterion}. "
+    return (prefix+f"Proposed goal: {outcome}. Success: {criterion}. "
             f"No end date is set. Reply '{APPROVE}' to activate it or '{REJECT}' to decline.")
 
 
@@ -77,8 +87,16 @@ def _adjacent(cur,actor,*,instance_id,conversation_id,turn_id,generation):
     cur.execute(
         """SELECT p.*,t.input_text AS current_text,t.source_input_event_id AS current_event_id,
                   r.response_text AS delivered_text,origin.created_at AS original_at,
-                  t.created_at AS approval_at
+                  t.created_at AS approval_at,
+                  jsonb_array_length(g.drafts) AS related_count,
+                  g.source_turn_id AS group_source_turn_id
            FROM goal_conversation_candidates p
+           LEFT JOIN goal_conversation_groups g
+             ON g.group_id=p.related_group_id AND g.user_id=p.user_id AND g.instance_id=p.instance_id
+             AND g.conversation_id=p.conversation_id AND g.selection_generation=p.selection_generation
+           LEFT JOIN conversation_turns group_origin
+             ON group_origin.turn_id=g.source_turn_id AND group_origin.conversation_id=g.conversation_id
+             AND group_origin.user_id=g.user_id AND group_origin.instance_id=g.instance_id
            JOIN conversation_turns t ON t.turn_id=%s
              AND t.conversation_id=p.conversation_id AND t.user_id=p.user_id
              AND t.instance_id=p.instance_id AND t.sequence=p.proposal_sequence+1
@@ -98,6 +116,10 @@ def _adjacent(cur,actor,*,instance_id,conversation_id,turn_id,generation):
              AND r.delivered_at<=t.created_at AND origin.created_at<t.created_at
              AND t.created_at<=origin.created_at+interval '1 day'
              AND clock_timestamp()<=origin.created_at+interval '1 day'
+             AND (p.related_group_id IS NULL OR (
+                 g.group_id IS NOT NULL AND p.related_position<=jsonb_array_length(g.drafts)
+                 AND t.created_at<=group_origin.created_at+interval '1 day'
+                 AND clock_timestamp()<=group_origin.created_at+interval '1 day'))
              AND NOT EXISTS (
                  SELECT 1 FROM conversation_assistant_followups f
                  WHERE f.user_id=p.user_id AND f.instance_id=p.instance_id
@@ -108,9 +130,45 @@ def _adjacent(cur,actor,*,instance_id,conversation_id,turn_id,generation):
         (turn_id,actor.user_id,instance_id,conversation_id,generation),
     )
     row=cur.fetchone()
-    if row is None or row["delivered_text"]!=render_candidate(row):
+    if (row is None or row["delivered_text"]!=render_candidate(row)
+        or not _candidate_sources_current(cur,row,approval_turn_id=turn_id)):
         return None
     return row
+
+
+def _candidate_sources_current(cur,row,*,approval_turn_id=None):
+    """The criterion/proposal turn and original group request are evidence too."""
+    uid,iid,cid=row["user_id"],row["instance_id"],row["conversation_id"]
+    turns={row["source_turn_id"],row["proposal_turn_id"]}
+    if approval_turn_id is not None:
+        turns.add(approval_turn_id)
+    if row.get("related_group_id") is not None:
+        if row.get("group_source_turn_id") is None:
+            return False
+        turns.add(row["group_source_turn_id"])
+    return all(source_current(cur,uid,iid,cid,turn_id) for turn_id in turns)
+
+
+def approved_conversation_origin_current(cur,user_id,instance_id,goal_id,
+                                         source_turn_id,approval_turn_id):
+    """Additional origin pins for an approved conversational Goal.
+    Typed Goals without candidate history continue using their existing source
+    contract. Never treat a related group as inherited authority.
+    """
+    cur.execute(
+        """SELECT p.*,g.source_turn_id AS group_source_turn_id
+           FROM goal_conversation_candidates p
+           LEFT JOIN goal_conversation_groups g
+             ON g.group_id=p.related_group_id AND g.user_id=p.user_id AND g.instance_id=p.instance_id
+             AND g.conversation_id=p.conversation_id AND g.selection_generation=p.selection_generation
+           WHERE p.goal_id=%s AND p.user_id=%s AND p.instance_id=%s
+           ORDER BY p.version DESC LIMIT 1""",(goal_id,user_id,instance_id))
+    row=cur.fetchone()
+    if row is None:
+        return True
+    return (row["status"]=="APPROVED" and row["source_turn_id"]==source_turn_id
+            and row["decision_turn_id"]==approval_turn_id
+            and _candidate_sources_current(cur,row,approval_turn_id=approval_turn_id))
 
 
 def _command_for(row,approval_turn_id):
@@ -155,34 +213,135 @@ def _retire_unusable(cur,actor,context,event_id):
         _transition(cur,actor,row,context.turn_id,event_id,"SUPERSEDED")
 
 
+def _group_fields(cur,actor,context,group_id):
+    cur.execute(
+        """SELECT g.*,t.input_text AS group_source_quote
+           FROM goal_conversation_groups g JOIN conversation_turns t
+             ON t.turn_id=g.source_turn_id AND t.conversation_id=g.conversation_id
+             AND t.user_id=g.user_id AND t.instance_id=g.instance_id
+           WHERE g.group_id=%s AND g.user_id=%s AND g.instance_id=%s
+             AND g.conversation_id=%s AND g.selection_generation=%s""",
+        (group_id,actor.user_id,context.instance_id,context.conversation_id,context.selection_generation))
+    group=cur.fetchone()
+    if group is None:
+        raise VersionConflict("related Goal draft group outside current scope")
+    drafts=tuple(GoalDraft.model_validate(d) for d in group["drafts"])
+    if not 2<=len(drafts)<=MAX_RELATED_GOALS:
+        raise VersionConflict("invalid related Goal draft group")
+    return group,drafts
+
+
+def _new_group(cur,actor,context,scoped,action):
+    from .goal_state import _publish
+    group_id=uuid5(NAMESPACE_URL,f"persona-agent/goal-candidate-group/{context.turn_id}")
+    drafts=[d.model_dump(mode="json") for d in action.drafts]
+    event=_publish(cur,actor,context.instance_id,"goal.conversation_group.proposed.v1",{
+        "group_id":str(group_id),"source_turn_id":str(context.turn_id),
+        "drafts":drafts,"authorizes_execution":False,
+    },scoped["source_input_event_id"])
+    cur.execute(
+        """INSERT INTO goal_conversation_groups(group_id,user_id,instance_id,conversation_id,
+             selection_generation,source_turn_id,drafts,created_event_id)
+           VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s)""",
+        (group_id,actor.user_id,context.instance_id,context.conversation_id,
+         context.selection_generation,context.turn_id,json.dumps(drafts),event))
+    return _group_fields(cur,actor,context,group_id)
+
+
+def _insert_candidate(cur,actor,context,scoped,response_id,*,goal_id,version,
+                      outcome,criterion,source_turn,source_quote,group=None,
+                      position=None,previous_decision=None):
+    from .goal_state import _publish
+    group_id=group["group_id"] if group else None
+    row={
+        "goal_id":goal_id,"version":version,"user_id":actor.user_id,
+        "instance_id":context.instance_id,"conversation_id":context.conversation_id,
+        "source_turn_id":source_turn,"proposal_turn_id":context.turn_id,
+        "desired_outcome":outcome,"success_criterion":criterion,
+        "related_group_id":group_id,"related_position":position,
+        "related_count":len(group["drafts"]) if group else None,
+        "group_source_turn_id":group["source_turn_id"] if group else None,
+        "previous_group_decision":previous_decision,
+    }
+    created=_publish(cur,actor,context.instance_id,"goal.conversation_candidate.proposed.v1",{
+        "goal_id":str(goal_id),"candidate_version":version,
+        "source_turn_id":str(source_turn),"proposal_turn_id":str(context.turn_id),
+        "proposal_response_id":str(response_id),"has_success_criterion":criterion is not None,
+        **({"related_group_id":str(group_id),"related_position":position} if group else {}),
+    },scoped["source_input_event_id"])
+    cur.execute(
+        """INSERT INTO goal_conversation_candidates(
+               goal_id,version,user_id,instance_id,conversation_id,selection_generation,
+               source_turn_id,source_quote,proposal_turn_id,proposal_response_id,proposal_sequence,
+               title,desired_outcome,success_criterion,horizon,created_event_id,
+               related_group_id,related_position,previous_group_decision
+           ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'OPEN',%s,%s,%s,%s)""",
+        (goal_id,version,actor.user_id,context.instance_id,context.conversation_id,
+         context.selection_generation,source_turn,source_quote,context.turn_id,response_id,
+         scoped["sequence"],outcome,outcome,criterion,created,group_id,position,previous_decision))
+    return row
+
+
+def _group_candidate(cur,actor,context,scoped,response_id,group,drafts,position,previous=None):
+    draft=drafts[position-1]
+    return _insert_candidate(cur,actor,context,scoped,response_id,
+        goal_id=uuid5(NAMESPACE_URL,f"persona-agent/goal-candidate/{group['group_id']}/{position}"),
+        version=1,outcome=draft.outcome,criterion=draft.criterion,
+        source_turn=group["source_turn_id"],source_quote=group["group_source_quote"],
+        group=group,position=position,previous_decision=previous)
+
+
+def _finish_with_source_fence(cur,actor,context,text,*,prior=None,new=None):
+    # The Goal journal/candidate writes precede the Memory shared fence.
+    # Withdrawn original, criterion, group or decision evidence rolls back
+    # the whole response and every owner write, not just its display.
+    lock_scope(cur,actor.user_id,context.instance_id)
+    for row in (prior,new):
+        if row is not None and not _candidate_sources_current(cur,row,approval_turn_id=context.turn_id):
+            raise VersionConflict("Goal dialogue evidence changed before commit")
+    return text
+
+
 def apply_goal_dialogue(cur,actor,context,scoped,response_id,action):
     """Return canonical text; all mutations commit with the response.
 
-    Conversation already holds the selected generation and latest-turn locks.
-    No untrusted model proposal or generated confirmation is ever read here.
+    One adjacent delivered challenge at a time, including related drafts.
+    A group only advances after an explicit individual approval or rejection.
     """
-    from .goal_state import _create_goal_from_conversation,_publish
+    from .goal_state import _create_goal_from_conversation
     event_id=scoped["source_input_event_id"]
     prior=None
-    if action.kind!="PROPOSE":
+    group=None
+    drafts=()
+    if action.kind not in ("PROPOSE","PROPOSE_GROUP"):
         prior=_adjacent(cur,actor,instance_id=context.instance_id,
             conversation_id=context.conversation_id,turn_id=context.turn_id,
             generation=context.selection_generation)
         if prior is None:
             _retire_unusable(cur,actor,context,event_id)
             return NO_PENDING
-    if action.kind=="REJECT":
-        _transition(cur,actor,prior,context.turn_id,event_id,"REJECTED")
-        return "I won't activate that goal."
-    if action.kind=="APPROVE":
-        if prior["success_criterion"] is None:
-            # Approval cannot substitute for missing success criteria.
-            _transition(cur,actor,prior,context.turn_id,event_id,"SUPERSEDED")
-            return "The goal needs a success criterion before approval. Please state the goal and how to measure success."
-        command=_command_for(prior,context.turn_id)
-        result=_create_goal_from_conversation(cur,actor,command)
-        _transition(cur,actor,prior,context.turn_id,result.event_id,"APPROVED")
-        return f"Goal approved: {prior['desired_outcome']}. It is now active; no task has been completed."
+        if prior["related_group_id"] is not None:
+            group,drafts=_group_fields(cur,actor,context,prior["related_group_id"])
+    if action.kind in ("APPROVE","REJECT"):
+        if action.kind=="APPROVE":
+            if prior["success_criterion"] is None:
+                _transition(cur,actor,prior,context.turn_id,event_id,"SUPERSEDED")
+                return "The goal needs a success criterion before approval. Please state the goal and how to measure success."
+            command=_command_for(prior,context.turn_id)
+            result=_create_goal_from_conversation(cur,actor,command)
+            _transition(cur,actor,prior,context.turn_id,result.event_id,"APPROVED")
+            status="APPROVED"
+            message=f"Goal approved: {prior['desired_outcome']}. It is now active; no task has been completed."
+        else:
+            _transition(cur,actor,prior,context.turn_id,event_id,"REJECTED")
+            status="REJECTED"
+            message="I won't activate that goal."
+        next_row=None
+        if group is not None and prior["related_position"]<len(drafts):
+            next_row=_group_candidate(cur,actor,context,scoped,response_id,group,drafts,
+                                     prior["related_position"]+1,status)
+            message=render_candidate(next_row)
+        return _finish_with_source_fence(cur,actor,context,message,prior=prior,new=next_row)
     if prior and prior["version"]>=MAX_REVISIONS:
         _transition(cur,actor,prior,context.turn_id,event_id,"SUPERSEDED")
         return "Please restate the complete goal and its success criterion as a new proposal."
@@ -190,33 +349,21 @@ def apply_goal_dialogue(cur,actor,context,scoped,response_id,action):
         _transition(cur,actor,prior,context.turn_id,event_id,"SUPERSEDED")
     else:
         _retire_unusable(cur,actor,context,event_id)
-    outcome=prior["desired_outcome"] if action.kind=="CRITERION" else action.outcome
-    criterion=action.criterion
-    source_turn=prior["source_turn_id"] if action.kind=="CRITERION" else context.turn_id
-    source_quote=prior["source_quote"] if action.kind=="CRITERION" else scoped["input_text"]
-    goal_id=prior["goal_id"] if prior else uuid5(NAMESPACE_URL,f"persona-agent/goal-candidate/{context.turn_id}")
-    version=prior["version"]+1 if prior else 1
-    row={
-        "goal_id":goal_id,"version":version,"instance_id":context.instance_id,
-        "source_turn_id":source_turn,"proposal_turn_id":context.turn_id,
-        "desired_outcome":outcome,"success_criterion":criterion,
-    }
-    created=_publish(cur,actor,context.instance_id,"goal.conversation_candidate.proposed.v1",{
-        "goal_id":str(goal_id),"candidate_version":version,
-        "source_turn_id":str(source_turn),"proposal_turn_id":str(context.turn_id),
-        "proposal_response_id":str(response_id),"has_success_criterion":criterion is not None,
-    },event_id)
-    cur.execute(
-        """INSERT INTO goal_conversation_candidates(
-               goal_id,version,user_id,instance_id,conversation_id,selection_generation,
-               source_turn_id,source_quote,proposal_turn_id,proposal_response_id,proposal_sequence,
-               title,desired_outcome,success_criterion,horizon,created_event_id
-           ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'OPEN',%s)""",
-        (goal_id,version,actor.user_id,context.instance_id,context.conversation_id,
-         context.selection_generation,source_turn,source_quote,context.turn_id,response_id,
-         scoped["sequence"],outcome,outcome,criterion,created),
-    )
-    return render_candidate(row)
+    if action.kind=="PROPOSE_GROUP":
+        group,drafts=_new_group(cur,actor,context,scoped,action)
+        row=_group_candidate(cur,actor,context,scoped,response_id,group,drafts,1)
+    else:
+        outcome=prior["desired_outcome"] if action.kind=="CRITERION" else action.outcome
+        criterion=action.criterion
+        source_turn=prior["source_turn_id"] if action.kind=="CRITERION" else context.turn_id
+        source_quote=prior["source_quote"] if action.kind=="CRITERION" else scoped["input_text"]
+        goal_id=prior["goal_id"] if prior else uuid5(NAMESPACE_URL,f"persona-agent/goal-candidate/{context.turn_id}")
+        version=prior["version"]+1 if prior else 1
+        row=_insert_candidate(cur,actor,context,scoped,response_id,
+            goal_id=goal_id,version=version,outcome=outcome,criterion=criterion,
+            source_turn=source_turn,source_quote=source_quote,group=group,
+            position=prior["related_position"] if prior else None)
+    return _finish_with_source_fence(cur,actor,context,render_candidate(row),prior=prior,new=row)
 
 
 def list_goal_candidates(connection,actor,instance_id,*,limit=60):
@@ -237,7 +384,16 @@ def list_goal_candidates(connection,actor,instance_id,*,limit=60):
                 """SELECT p.goal_id,p.version,p.conversation_id,p.selection_generation,
                           p.source_turn_id,p.proposal_turn_id,p.proposal_response_id,
                           p.desired_outcome,p.success_criterion,p.horizon,p.status,p.decision_turn_id,
+                          p.related_group_id,p.related_position,jsonb_array_length(g.drafts) AS related_count,
                           (p.status='PENDING' AND p.success_criterion IS NOT NULL
+                           AND workflow_source_current(p.user_id,p.instance_id,p.conversation_id,
+                               p.source_turn_id,p.proposal_turn_id)
+                           AND (p.related_group_id IS NULL OR (
+                               g.group_id IS NOT NULL
+                               AND p.related_position<=jsonb_array_length(g.drafts)
+                               AND clock_timestamp()<=group_origin.created_at+interval '1 day'
+                               AND workflow_source_current(p.user_id,p.instance_id,p.conversation_id,
+                                   g.source_turn_id,NULL)))
                            AND s.mode='FOREGROUND' AND s.generation=p.selection_generation
                            AND c.last_input_turn_id=p.proposal_turn_id
                            AND r.delivery_status='DELIVERED'
@@ -249,6 +405,12 @@ def list_goal_candidates(connection,actor,instance_id,*,limit=60):
                                  AND f.delivered_at>r.delivered_at
                            )) AS approval_available
                    FROM goal_conversation_candidates p
+                   LEFT JOIN goal_conversation_groups g
+                     ON g.group_id=p.related_group_id AND g.user_id=p.user_id AND g.instance_id=p.instance_id
+                     AND g.conversation_id=p.conversation_id AND g.selection_generation=p.selection_generation
+                   LEFT JOIN conversation_turns group_origin
+                     ON group_origin.turn_id=g.source_turn_id AND group_origin.conversation_id=g.conversation_id
+                     AND group_origin.user_id=g.user_id AND group_origin.instance_id=g.instance_id
                    JOIN persona_selection s ON s.user_id=p.user_id AND s.instance_id=p.instance_id
                    JOIN conversations c ON c.conversation_id=p.conversation_id
                        AND c.user_id=p.user_id AND c.instance_id=p.instance_id

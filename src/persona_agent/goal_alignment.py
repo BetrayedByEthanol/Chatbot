@@ -274,8 +274,11 @@ def goal_alignment(cur,user_id:UUID,instance_id:UUID,goal_id:UUID):
             approval=_uuid(p.get("approval_turn_id"))
             if p.get("user_approved") is not True or approval is None or approval==goal["source_turn_id"]:
                 return "BLOCKED","GOAL_LINEAGE_INVALID",versions
-            if not source_current(cur,user_id,instance_id,goal["source_conversation_id"],
-                                  goal["source_turn_id"],approval):
+            from .goal_conversation import approved_conversation_origin_current
+            if (not source_current(cur,user_id,instance_id,goal["source_conversation_id"],
+                                   goal["source_turn_id"],approval)
+                or not approved_conversation_origin_current(cur,user_id,instance_id,
+                        goal["goal_id"],goal["source_turn_id"],approval)):
                 return "REVIEW","SOURCE_UNVERIFIED",versions
             if parent:
                 unresolved=True

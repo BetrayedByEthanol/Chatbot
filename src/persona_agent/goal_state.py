@@ -785,6 +785,7 @@ def list_goals(
                           g.status,g.version,g.creation_authority,
                           CASE WHEN g.one_time_declaration_event_id IS NULL THEN 'UNSPECIFIED'
                                ELSE 'ONE_TIME' END AS completion_policy,
+                          candidate.related_group_id,candidate.related_position,
                           (SELECT s.strategy_id FROM goal_strategy_selections s
                            WHERE s.goal_id=g.goal_id
                            ORDER BY s.goal_version DESC LIMIT 1)
@@ -794,7 +795,15 @@ def list_goals(
                              AND e.instance_id=g.instance_id
                              AND dialogue_turn_current(e.user_id,e.instance_id,
                                                        e.source_conversation_id,e.source_turn_id)) AS evidence_count
-                   FROM goal_records g WHERE g.user_id=%s AND g.instance_id=%s
+                   FROM goal_records g
+                   LEFT JOIN LATERAL (
+                       SELECT p.related_group_id,p.related_position
+                       FROM goal_conversation_candidates p WHERE p.goal_id=g.goal_id
+                           AND p.user_id=g.user_id AND p.instance_id=g.instance_id
+                           AND p.status='APPROVED'
+                       ORDER BY p.version DESC LIMIT 1
+                   ) candidate ON true
+                   WHERE g.user_id=%s AND g.instance_id=%s
                    ORDER BY g.depth,g.created_at,g.goal_id LIMIT %s""",
                 (actor.user_id,instance_id,limit),
             )

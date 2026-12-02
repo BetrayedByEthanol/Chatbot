@@ -1,7 +1,8 @@
-"""Bounded explicit goal requests, not a general intent classifier.
+"""Bounded goal candidate requests, not a general intent classifier.
 
-No model output can enter this grammar as evidence. Ordinary desires,
-hypotheticals, approval of unrelated dialogue and compound requests abstain.
+Explicit goals and a narrow set of personal habit statements can be captured
+as drafts. Ordinary discussion, ambiguous compounds and hypotheticals abstain.
+No model output can enter this grammar as evidence or authorization.
 """
 from dataclasses import dataclass
 import re
@@ -13,11 +14,21 @@ APPROVE="Approve this goal."
 REJECT="Don't save this goal."
 ROUTE_ID="conversation.goal_candidate.v1"
 
+MAX_RELATED_GOALS=4
+
+
+class GoalDraft(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    outcome:str=Field(min_length=1,max_length=120)
+    criterion:str|None=Field(default=None,min_length=1,max_length=160)
+
+
 @dataclass(frozen=True)
 class GoalDialogueAction:
-    kind: Literal["PROPOSE","REFINE","CRITERION","APPROVE","REJECT"]
+    kind: Literal["PROPOSE","PROPOSE_GROUP","REFINE","CRITERION","APPROVE","REJECT"]
     outcome: str | None=None
     criterion: str | None=None
+    drafts:tuple[GoalDraft,...]=()
 
 _REQUEST=re.compile(
     r"(?P<prefix>(?:please )?(?:set|create|help me set) a goal to|"
@@ -27,10 +38,24 @@ _REQUEST=re.compile(
     r"(?:; success means (?P<criterion>[^.;!?\r\n\t]{1,160}))?[.!]?",
     re.I,
 )
-_CRITERION=re.compile(r"for this goal, success means (?P<criterion>[^.;!?\r\n\t]{1,160})[.!]?",re.I)
+_CRITERION=re.compile(r"(?:for this goal, )?success means (?P<criterion>[^.;!?\r\n\t]{1,160})[.!]?",re.I)
 _UNCERTAIN=re.compile(r"\b(?:maybe|perhaps|hypothetically|not sure|not a commitment|if|unless|but|or)\b",re.I)
-# Multiple outcomes require separate user requests; no automatic splitting.
+# Ambiguous singular compounds remain discussion, not guessed subgoals.
 _COMPOUND=re.compile(r"\b(?:and|then|also)\b",re.I)
+_RELATED_REQUEST=re.compile(
+    r"(?P<prefix>(?:please )?(?:set|create|help me set) (?:related )?goals to|"
+    r"my goals are to|i want to|i'd like to) "
+    r"(?P<outcomes>[^.;!?\r\n\t]{1,260})[.!]?",re.I,
+)
+# These are complete outcome phrases, not broad verb or keyword matches.
+# Single ordinary frequency statements keep the existing intent/discussion
+# route; supported frequency phrases may be split in an explicit group.
+_HABIT_OUTCOMES=frozenset((
+    "eat fewer sweets","eat less sweets","eat less sugar","exercise more",
+    "work out more","workout more","work out","workout","read more",
+    "sleep better","drink more water","eat healthier","cook more meals at home",
+))
+_SPLIT_RELATED=re.compile(r"\s+and\s+(?:to\s+)?",re.I)
 _WEEKLY=re.compile(
     r"(?P<activity>walk|exercise|run|cycle|read|work out|practice piano) "
     r"(?P<count>once|twice|(?:[1-7]|one|two|three|four|five|six|seven) times?) "
@@ -55,6 +80,43 @@ def _weekly_fields(outcome):
         criterion=f"Complete at least {count} {activity} session{'s' if count!=1 else ''} per week"
     return canonical,criterion
 
+def _habit_draft(value,*,allow_frequency):
+    value=value.strip()
+    if not value or len(value)>120 or _UNCERTAIN.search(value) or _COMPOUND.search(value):
+        return None
+    if value.casefold() in _HABIT_OUTCOMES:
+        return GoalDraft(outcome=value)
+    if allow_frequency and _WEEKLY.fullmatch(value):
+        outcome,criterion=_weekly_fields(value)
+        return GoalDraft(outcome=outcome,criterion=criterion)
+    return None
+
+
+def _related_request(value):
+    match=_RELATED_REQUEST.fullmatch(value)
+    if match is None:
+        return None
+    body=match["outcomes"].strip()
+    if _UNCERTAIN.search(body):
+        return None
+    parts=_SPLIT_RELATED.split(body)
+    if not 1<=len(parts)<=MAX_RELATED_GOALS:
+        return None
+    natural=match["prefix"].casefold() in ("i want to","i'd like to")
+    if len(parts)==1 and not natural:
+        return None
+    # Do not split arbitrary coordinated verbs ("write and publish a
+    # report") or partially accept a compound with an unsupported clause.
+    drafts=tuple(_habit_draft(p,allow_frequency=len(parts)>1) for p in parts)
+    if any(d is None for d in drafts):
+        return None
+    if len({d.outcome.casefold() for d in drafts})!=len(drafts):
+        return None
+    if len(drafts)==1:
+        return GoalDialogueAction("PROPOSE",drafts[0].outcome,drafts[0].criterion)
+    return GoalDialogueAction("PROPOSE_GROUP",drafts=drafts)
+
+
 def parse_goal_dialogue(text: str) -> GoalDialogueAction | None:
     if not isinstance(text,str) or not 1<=len(text)<=300:
         return None
@@ -72,6 +134,9 @@ def parse_goal_dialogue(text: str) -> GoalDialogueAction | None:
         if content and not _UNCERTAIN.search(content):
             return GoalDialogueAction("CRITERION",criterion=content)
         return None
+    related=_related_request(value)
+    if related is not None:
+        return related
     match=_REQUEST.fullmatch(value)
     if not match:
         return None
@@ -104,3 +169,6 @@ class GoalCandidateView(BaseModel):
     status:Literal["PENDING","SUPERSEDED","REJECTED","APPROVED"]
     decision_turn_id:UUID|None
     approval_available:bool
+    related_group_id:UUID|None=None
+    related_position:int|None=Field(default=None,ge=1,le=MAX_RELATED_GOALS)
+    related_count:int|None=Field(default=None,ge=2,le=MAX_RELATED_GOALS)
