@@ -823,3 +823,209 @@ def test_cognitive_reflection_and_intention_invalidation_after_commit(dsn):
                             (user,instance)).fetchone()==("PROPOSED",)
         assert conn.execute("SELECT cognitive_watermark FROM conversations WHERE conversation_id=%s",
                             (conv,)).fetchone()==(scheduled.end_sequence,)
+
+# P3-F2.2b.3a: invited discovery consumes real committed cognition, never
+# fixture-invented reflection rows or an additional ordinary-response pass.
+DISCOVERY_REQUEST="Suggest a goal based on our conversation."
+DISCOVERY_REPORT="I missed several study sessions because I forgot when I planned them."
+DISCOVERY_OUTCOME="Keep a consistent study routine"
+
+
+class DiscoveryObservationModel:
+    def __init__(self,source,kind="OBSERVATION"):
+        self.source=source
+        self.kind=kind
+
+    def generate(self,messages):
+        return ModelReply("cognitive-discovery-observation-test",json.dumps({
+            "proposals":[{
+                "kind":self.kind,"subject":"USER","temporal_scope":"CURRENT",
+                "content":"The user reported missed study sessions due to forgotten planned times.",
+                "source_turn_id":str(self.source),"evidence_quote":DISCOVERY_REPORT,
+                "confidence":0.86,"trigger_text":None,"expiry_days":None,
+            }]
+        }))
+
+
+class DiscoveryGoalModel:
+    def __init__(self,payload=None,during=None):
+        self.payload=payload if payload is not None else {
+            "outcome":DISCOVERY_OUTCOME,"evidence_quote":DISCOVERY_REPORT}
+        self.during=during
+        self.calls=0
+
+    def generate_structured(self,messages,*,schema,max_tokens):
+        self.calls+=1
+        data=json.loads(messages[-1].content)
+        assert data["observation_evidence_quote"]==DISCOVERY_REPORT
+        assert DISCOVERY_REPORT in data["user_context"]
+        assert data["request"]==DISCOVERY_REQUEST
+        assert set(schema["properties"])=={"outcome","evidence_quote"}
+        assert max_tokens==256
+        if self.during:
+            self.during()
+        return ModelReply("cognitive-goal-discovery-test",json.dumps(self.payload))
+
+    def generate(self,messages):
+        raise AssertionError("discovery should use its bounded structured wire")
+
+
+def discovery_discussion(dsn,*,tail="Thanks.",kind="OBSERVATION"):
+    from test_mvp06a_goal_conversation import answer,OrdinaryDiscussionModel
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    history=[]
+    for message in (
+        DISCOVERY_REPORT,"My study notes are already organized.",
+        "I forgot the planned times twice this week.",tail,
+    ):
+        request,_=answer(dsn,user,instance,conv,message,model=OrdinaryDiscussionModel())
+        history.append(request)
+    scheduled=call(dsn,schedule_cognition,platform(user),conv,instance,1)
+    assert (scheduled.start_sequence,scheduled.end_sequence)==(1,3)
+    lease=claim(dsn)
+    assert lease.operation_id==scheduled.operation_id
+    result=call(dsn,run_cognition,lease,DiscoveryObservationModel(history[0].turn_id,kind))
+    assert result.reflection_count==1 and result.intention_count==0
+    reflection,=call(dsn,list_cognitive_proposals,actor(user),instance)
+    return user,instance,conv,history,reflection["reflection_id"]
+
+
+def test_cognitive_goal_discovery_reuses_owner_approval_and_exact_lineage(dsn):
+    from test_mvp06a_goal_conversation import answer,candidates,goals,NoModel
+    from persona_agent.goal_conversation_contracts import APPROVE
+    from persona_agent.response_orchestrator import respond_to_user_text
+    user,instance,conv,history,reflection=discovery_discussion(dsn)
+    model=DiscoveryGoalModel()
+    request,reply=answer(dsn,user,instance,conv,DISCOVERY_REQUEST,model=model)
+    assert model.calls==1 and reply.text.startswith("Suggested goal: "+DISCOVERY_OUTCOME)
+    first,=candidates(dsn,user,instance)
+    assert first.cognitive_reflection_id==reflection
+    assert first.cognitive_request_turn_id==request.turn_id
+    assert first.source_turn_id==history[0].turn_id
+    assert first.success_criterion is None and not first.approval_available
+    assert goals(dsn,user,instance)==()
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        event=conn.execute(
+            """SELECT e.trust_level,e.source_id,e.payload
+               FROM goal_conversation_candidates p JOIN events e ON e.event_id=p.created_event_id
+               WHERE p.goal_id=%s AND p.version=1""",(first.goal_id,)).fetchone()
+        assert event[:2]==("TRUSTED_PLATFORM","goal.cognitive_discovery.v1")
+        assert event[2]["authorizes_execution"] is False
+        ids,reusable=conn.execute(
+            """SELECT source_turn_ids,reusable FROM conversation_response_raw_lineage
+               WHERE response_id=%s""",(reply.response_id,)).fetchone()
+        assert set(ids)=={request.turn_id,*(t.turn_id for t in history)}
+        assert reusable is False
+    replay=call(dsn,respond_to_user_text,actor(user),request.turn_id,NoModel())
+    assert replay.replayed and replay.response_id==reply.response_id
+    _,proposed=answer(dsn,user,instance,conv,"Success means finish three study sessions each week.")
+    assert APPROVE in proposed.text and goals(dsn,user,instance)==()
+    latest,old=candidates(dsn,user,instance)
+    assert latest.cognitive_reflection_id==old.cognitive_reflection_id==reflection
+    assert latest.cognitive_request_turn_id==request.turn_id and latest.approval_available
+    approval,approved=answer(dsn,user,instance,conv,APPROVE)
+    only,=goals(dsn,user,instance)
+    assert only.goal_id==first.goal_id and only.creation_authority=="USER_APPROVED"
+    assert only.desired_outcome==DISCOVERY_OUTCOME
+    assert only.success_criterion=="finish three study sessions each week"
+    assert call(dsn,respond_to_user_text,actor(user),approval.turn_id,NoModel()).response_id==approved.response_id
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM goal_tasks WHERE user_id=%s AND instance_id=%s",
+                            (user,instance)).fetchone()==(0,)
+        assert conn.execute("SELECT status FROM operations WHERE user_id=%s AND instance_id=%s",
+                            (user,instance)).fetchall()==[("COMPLETED",)]
+        assert conn.execute("SELECT review_status FROM cognitive_reflections WHERE reflection_id=%s",
+                            (reflection,)).fetchone()==("PROPOSED",)
+
+
+@pytest.mark.parametrize("case",["no_range","unprocessed_correction","hypothesis","cross_conversation"])
+def test_cognitive_discovery_without_eligible_observation_does_not_infer(dsn,case):
+    from test_mvp06a_goal_conversation import answer,candidates,goals,NoModel
+    if case=="no_range":
+        user,instance,_=seed(dsn)
+        conv=uuid4()
+    else:
+        user,instance,conv,_,_=discovery_discussion(dsn,
+            tail="Actually, I no longer study." if case=="unprocessed_correction" else "Thanks.",
+            kind="HYPOTHESIS" if case=="hypothesis" else "OBSERVATION")
+        if case=="cross_conversation":
+            conv=uuid4()
+    _,reply=answer(dsn,user,instance,conv,DISCOVERY_REQUEST,model=NoModel())
+    assert "don't have" in reply.text
+    assert candidates(dsn,user,instance)==() and goals(dsn,user,instance)==()
+
+
+@pytest.mark.parametrize("payload",[
+    {"outcome":None,"evidence_quote":None},
+    {"outcome":DISCOVERY_OUTCOME,"evidence_quote":"invented source"},
+    {"outcome":DISCOVERY_OUTCOME,"evidence_quote":DISCOVERY_REPORT,"approved":True},
+])
+def test_invalid_or_abstaining_discovery_metadata_creates_no_candidate(dsn,payload):
+    from test_mvp06a_goal_conversation import answer,candidates,goals
+    user,instance,conv,_,_=discovery_discussion(dsn)
+    model=DiscoveryGoalModel(payload)
+    _,reply=answer(dsn,user,instance,conv,DISCOVERY_REQUEST,model=model)
+    assert model.calls==1 and "don't have" in reply.text
+    assert candidates(dsn,user,instance)==() and goals(dsn,user,instance)==()
+
+
+def test_reflection_rejection_during_discovery_cannot_commit_candidate(dsn):
+    from test_mvp06a_goal_conversation import answer,candidates,goals
+    user,instance,conv,_,reflection=discovery_discussion(dsn)
+    def retract():
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            conn.execute("UPDATE cognitive_reflections SET review_status='REJECTED' WHERE reflection_id=%s",
+                         (reflection,))
+    model=DiscoveryGoalModel(during=retract)
+    _,reply=answer(dsn,user,instance,conv,DISCOVERY_REQUEST,model=model)
+    assert model.calls==1 and "don't have" in reply.text
+    assert candidates(dsn,user,instance)==() and goals(dsn,user,instance)==()
+
+
+def test_cognitive_discovery_rejection_invalidates_undelivered_offer(dsn):
+    from test_mvp06a_goal_conversation import answer,goals
+    from persona_agent.conversation import acknowledge_text_delivery
+    from persona_agent.conversation_contracts import InvalidatedResponse
+    user,instance,conv,_,reflection=discovery_discussion(dsn)
+    _,reply=answer(dsn,user,instance,conv,DISCOVERY_REQUEST,model=DiscoveryGoalModel(),deliver=False)
+    assert reply.text.startswith("Suggested goal:")
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conn.execute("UPDATE cognitive_reflections SET review_status='REJECTED' WHERE reflection_id=%s",
+                     (reflection,))
+    with pytest.raises(InvalidatedResponse):
+        call(dsn,acknowledge_text_delivery,actor(user),reply.response_id)
+    assert goals(dsn,user,instance)==()
+
+
+def test_cognitive_discovery_source_withdrawal_denies_later_approval(dsn):
+    from test_mvp06a_goal_conversation import answer,candidates,goals
+    from persona_agent.goal_conversation_contracts import APPROVE
+    from workflow_evidence_helpers import link_memory,invalidate
+    user,instance,conv,history,_=discovery_discussion(dsn)
+    saved=link_memory(dsn,user,instance,conv,history[1].turn_id)
+    _,reply=answer(dsn,user,instance,conv,DISCOVERY_REQUEST,model=DiscoveryGoalModel())
+    assert reply.text.startswith("Suggested goal:")
+    answer(dsn,user,instance,conv,"Success means finish three study sessions each week.")
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    latest,_=candidates(dsn,user,instance)
+    assert not latest.approval_available
+    _,reply=answer(dsn,user,instance,conv,APPROVE)
+    assert "no current goal proposal" in reply.text and goals(dsn,user,instance)==()
+
+
+def test_approved_cognitive_goal_reappraisal_after_reflection_rejection(dsn):
+    from test_mvp06a_goal_conversation import answer,goals
+    from persona_agent.goal_conversation_contracts import APPROVE
+    from test_phase3_goals import alignment_projection
+    user,instance,conv,_,reflection=discovery_discussion(dsn)
+    answer(dsn,user,instance,conv,DISCOVERY_REQUEST,model=DiscoveryGoalModel())
+    answer(dsn,user,instance,conv,"Success means finish three study sessions each week.")
+    answer(dsn,user,instance,conv,APPROVE)
+    goal,=goals(dsn,user,instance)
+    assert alignment_projection(dsn,user,instance,goal.goal_id)[:2]==("ELIGIBLE","VALIDATED")
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conn.execute("UPDATE cognitive_reflections SET review_status='REJECTED' WHERE reflection_id=%s",
+                     (reflection,))
+    assert alignment_projection(dsn,user,instance,goal.goal_id)[:2]==("REVIEW","SOURCE_UNVERIFIED")
+    assert goals(dsn,user,instance)[0].status=="ACTIVE"

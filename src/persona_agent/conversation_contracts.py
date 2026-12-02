@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .temporal_context import TemporalContext
 from .meta_episodic_contracts import PatternRead
 from .goal_suggestion_contracts import ModelGoalSuggestion
+from .cognitive_goal_contracts import CognitiveGoalSource
 
 
 class TextInputCommand(BaseModel):
@@ -139,6 +140,8 @@ class ResponseContext:
     prediction_comparison: ComparisonRead | None = None
     subjective_projection: SubjectiveProjection | None = None
     approach_projection: ApproachProjection | None = None
+    cognitive_goal_source: CognitiveGoalSource | None = None
+    cognitive_goal_fence: HistoricalReadFence | None = None
 
 
 class TextModelGateway(Protocol):

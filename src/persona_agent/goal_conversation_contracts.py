@@ -25,7 +25,7 @@ class GoalDraft(BaseModel):
 
 @dataclass(frozen=True)
 class GoalDialogueAction:
-    kind: Literal["PROPOSE","PROPOSE_GROUP","CONTEXTUAL_PROPOSE","REFINE","CRITERION","APPROVE","REJECT"]
+    kind: Literal["PROPOSE","PROPOSE_GROUP","CONTEXTUAL_PROPOSE","COGNITIVE_PROPOSE","REFINE","CRITERION","APPROVE","REJECT"]
     outcome: str | None=None
     criterion: str | None=None
     drafts:tuple[GoalDraft,...]=()
@@ -36,6 +36,12 @@ _REQUEST=re.compile(
     r"(?:please )?change (?:this|the) goal to) "
     r"(?P<outcome>[^.;!?\r\n\t]{1,120}?)"
     r"(?:; success means (?P<criterion>[^.;!?\r\n\t]{1,160}))?[.!]?",
+    re.I,
+)
+_COGNITIVE_REQUEST=re.compile(
+    r"(?:(?:please )?suggest a goal based on (?:our conversation|what we've discussed)"
+    r"|(?:can|could) you suggest a goal based on (?:our conversation|what we've discussed)"
+    r"|what goal would you suggest based on (?:our conversation|what we've discussed))[.?!]?",
     re.I,
 )
 _CONTEXTUAL_REQUEST=re.compile(
@@ -132,6 +138,8 @@ def parse_goal_dialogue(text: str) -> GoalDialogueAction | None:
         return GoalDialogueAction("APPROVE")
     if phrase=="don't save this goal" or phrase=="do not save this goal":
         return GoalDialogueAction("REJECT")
+    if _COGNITIVE_REQUEST.fullmatch(value):
+        return GoalDialogueAction("COGNITIVE_PROPOSE")
     if _CONTEXTUAL_REQUEST.fullmatch(value):
         return GoalDialogueAction("CONTEXTUAL_PROPOSE")
     criterion=_CRITERION.fullmatch(value)
@@ -184,3 +192,5 @@ class GoalCandidateView(BaseModel):
     suggestion_origin_response_id:UUID|None=None
     suggestion_signal_id:UUID|None=None
     suggestion_confidence:float|None=Field(default=None,ge=0.85,le=1)
+    cognitive_reflection_id:UUID|None=None
+    cognitive_request_turn_id:UUID|None=None

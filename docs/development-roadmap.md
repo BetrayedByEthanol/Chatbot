@@ -486,3 +486,7 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 ### P3-F2.2b.2 candidate (persona-initiated Goal suggestions)
 
 [Persona Goal suggestions](p3-f22b2-persona-goal-suggestions.md) builds on merged PR #187 and green CI. Optional single-pass model recommendation on a clean source-only objective produces an inert Goal candidate with platform provenance. User criterion and separate approval remain mandatory. CI pending.
+
+### P3-F2.2b.3a candidate (invited cognitive Goal discovery)
+
+[Invited cognitive Goal discovery](p3-f22b3a-cognitive-goal-discovery.md) builds on merged PR #188 and green CI. A user-invited single primary response can suggest a new outcome from one current completed cognitive observation. Goal owner source pins, criterion and separate approval remain mandatory. Proactive and wider evidence-based discovery remain open. CI pending.
