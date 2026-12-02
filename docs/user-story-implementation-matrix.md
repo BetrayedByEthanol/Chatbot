@@ -323,3 +323,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F1.2a candidate](p3-f12a-task-outcome-qualification.md) qualifies one registered read-only result against its exact approved Task criterion (US-048/099). Durable completion, transitive mixed evidence identity and goal outcome evaluation (US-046/057) remain open. No I/P/M or authority changes; CI/review pending.
 
 [P3-F1.2b candidate](p3-f12b-durable-task-completion.md) addresses US-048/057/099 through durable registered AGENT completion and mixed prerequisite identity. No classification change; independent review and technical CI pending.
+
+[P3-F1.2c.1 candidate](p3-f12c1-goal-outcome-assessment.md) adds reviewed reported and independently verified Goal outcomes for US-046/057 without changing classifications. No automatic Goal attainment or terminal lifecycle.

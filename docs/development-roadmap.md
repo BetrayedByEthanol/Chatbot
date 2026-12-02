@@ -462,3 +462,7 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 ### P3-F1.2b candidate (durable Task completion)
 
 [F1.2b](p3-f12b-durable-task-completion.md) builds on merged PR #181, whose two CI workflows passed. It adds Task-owned AGENT result acceptance and common immutable USER/AGENT completion identities with source/graph correction fences. Candidate CI/review pending; F1.2c Goal assessment remains separate.
+
+### P3-F1.2c.1 candidate (Goal outcome assessment)
+
+[Outcome assessment](p3-f12c1-goal-outcome-assessment.md) builds on merged PR #182 (both final CI workflows passed). Explicit window-bound Goal review and independently qualified one-time result evidence, with revision/supersession. Terminal lifecycle c.2 remains separate. CI and review pending.

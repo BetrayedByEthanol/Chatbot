@@ -25,7 +25,7 @@ from .conversation import _require_actor
 from .goal_contracts import (
     CreateGoalCommand,EvidenceView,GoalCommandResult,GoalUserCommand,GoalView,
     ProposeGoalStrategyCommand,ProposeResearchStrategyCommand,RecordGoalEvidenceCommand,
-    SelectGoalStrategyCommand,SetGoalStatusCommand,StrategyView,
+    SelectGoalStrategyCommand,SetGoalStatusCommand,StrategyView,ReviewGoalOutcomeCommand,
     goal_action_approval_phrase,
 )
 from .operation_contracts import require_idle
@@ -223,7 +223,7 @@ def _command_in_transaction(
     source=_source(cur,actor,command)
     if isinstance(command,(
         CreateGoalCommand,SetGoalStatusCommand,
-        SelectGoalStrategyCommand,ProposeResearchStrategyCommand,
+        SelectGoalStrategyCommand,ProposeResearchStrategyCommand,ReviewGoalOutcomeCommand,
     )):
         if conversational:
             from .goal_conversation import validate_conversational_approval
