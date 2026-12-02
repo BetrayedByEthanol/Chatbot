@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .temporal_context import TemporalContext
 from .meta_episodic_contracts import PatternRead
 from .goal_suggestion_contracts import ModelGoalSuggestion
-from .cognitive_goal_contracts import CognitiveGoalSource
+from .cognitive_goal_contracts import CognitiveGoalSource,CognitiveGoalDraft
 
 
 class TextInputCommand(BaseModel):
@@ -69,6 +69,7 @@ class ModelReply:
     text: str
     intent_candidate: ModelIntentCandidate | None = None
     goal_suggestion: ModelGoalSuggestion | None = None
+    cognitive_goal_draft: CognitiveGoalDraft | None = None
 
 
 @dataclass(frozen=True)

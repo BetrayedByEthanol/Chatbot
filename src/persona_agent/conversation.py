@@ -1327,6 +1327,17 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                          and suggestion_context_eligible(context)
                          and context.messages[-1].content==scoped["input_text"]
                          and validate_suggestion(scoped["input_text"],generated.goal_suggestion) is not None)
+            uses_proactive=(context.cognitive_goal_source is not None and
+                            context.cognitive_goal_source.proactive)
+            if uses_proactive and (
+                not goal_suggestion_enabled or not model_generated or writes_entity or writes_goal
+                or writes_guidance or context.cognitive_goal_fence is None
+                or context.preference_fence is not None or context.historical_fence is not None
+                or context.procedure_fence is not None or context.predictive_fence is not None
+                or context.messages[-1].content!=scoped["input_text"]
+            ):
+                raise StaleConversation("proactive Goal context does not match ordinary response path")
+            may_proactive=uses_proactive and generated.cognitive_goal_draft is not None
             # P2-F1.1 does not authorize predictive content to drive any
             # owner mutation. Future producers must omit it on these paths.
             if context.approach_projection is not None and (
@@ -1363,7 +1374,7 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                 # keys to existing sources. Non-key locks still serialize
                 # revisions while permitting concurrent FK validation.
                 lock_mode=(
-                    ("FOR NO KEY UPDATE" if writes_entity or writes_goal or writes_guidance or may_suggest else "FOR UPDATE")
+                    ("FOR NO KEY UPDATE" if writes_entity or writes_goal or writes_guidance or may_suggest or may_proactive else "FOR UPDATE")
                     if lock_id==context.conversation_id else "FOR SHARE"
                 )
                 cursor.execute(
@@ -1381,7 +1392,7 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                 raise StaleConversation("response conversation no longer exists")
             cursor.execute(
                 "SELECT status FROM conversation_turns WHERE turn_id=%s "
-                +("FOR NO KEY UPDATE" if writes_entity or writes_goal or writes_guidance or may_suggest else "FOR UPDATE"),
+                +("FOR NO KEY UPDATE" if writes_entity or writes_goal or writes_guidance or may_suggest or may_proactive else "FOR UPDATE"),
                 (context.turn_id,),
             )
             current_turn=cursor.fetchone()
@@ -1450,6 +1461,8 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             from .memory_read_policy import capture_historical_read_fence,require_historical_read_fence
             from .affect_lineage import merge_read_fences
             historical=merge_read_fences(context.historical_fence,context.presentation_fence)
+            if uses_proactive:
+                historical=merge_read_fences(historical,context.cognitive_goal_fence)
             from .response_decisions import personal_fact_topic
             fact_topic=personal_fact_topic(scoped["input_text"])
             reads_fact_owner=fact_topic is not None and (personal_fact_recall or model_generated)
@@ -1463,7 +1476,7 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             # canonical fact route. Keep that original revision, but lock
             # Memory's fact slot before the historical scope row, matching
             # amend_memory's owner-before-scope order.
-            if historical is not None and not reads_fact_owner:
+            if historical is not None and not reads_fact_owner and not may_proactive:
                 require_historical_read_fence(cursor,actor.user_id,context.instance_id,historical)
             from .knowledge_contracts import knowledge_reference
             knowledge_topic=knowledge_reference(scoped["input_text"])
@@ -1712,6 +1725,19 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                 if suggestion_text is not None:
                     text=suggestion_text
                     suggested_goal=True
+            if (may_proactive and not suggested_goal
+                    and not (knowledge_answered or meaning_answered or meaning_change_acknowledged
+                             or routine_change_blocked or fact_answer is not None
+                             or entity_answer is not None or pattern_topic is not None
+                             or history_reference is not None)
+                    and enforcement.reason is None and pragmatic.reason is None
+                    and text==generated.text.strip()):
+                from .goal_conversation import admit_proactive_cognitive_suggestion
+                suggestion_text=admit_proactive_cognitive_suggestion(
+                    cursor,actor,context,scoped,response_id,generated,text)
+                if suggestion_text is not None:
+                    text=suggestion_text
+                    suggested_goal=True
             # P2-F2.3: pin only a capture opportunity, never delivered evidence.
             # The final persisted text is measured at authenticated text ACK.
             approach_origin=None
@@ -1766,7 +1792,7 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                     and context.preference_fence is None
                     and not reads_fact_owner and not knowledge_answered
                     and entity_answer is None and not writes_goal and not writes_guidance
-                    and historical==context.presentation_fence
+                    and not uses_proactive and historical==context.presentation_fence
                 ))
             from .raw_context import persist_raw_context_lineage,require_raw_context_fence
             persist_raw_context_lineage(cursor,response_id=response_id,user_id=actor.user_id,
@@ -2014,7 +2040,7 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             if raw_fence is not None:
                 require_raw_context_fence(cursor,actor.user_id,context.instance_id,
                                           context.conversation_id,raw_fence)
-            if (writes_guidance or goal_raw_fence is not None) and historical is not None:
+            if (writes_guidance or goal_raw_fence is not None or uses_proactive) and historical is not None:
                 require_historical_read_fence(cursor,actor.user_id,context.instance_id,historical)
             if context.subjective_projection is not None:
                 from .subjective_context import require_subjective_projection
@@ -2248,7 +2274,15 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
             enriched=getattr(gateway,"generate_interpreted",None)
             from .goal_suggestion_contracts import suggestion_context_eligible
             suggest=getattr(gateway,"generate_with_goal_suggestion",None)
-            if (adaptive_goal_dialogue and callable(suggest)
+            proactive=getattr(gateway,"generate_with_cognitive_goal_suggestion",None)
+            if adaptive_goal_dialogue and callable(proactive):
+                from .cognitive_goal_discovery import prepare_proactive_context
+                context=prepare_proactive_context(connection,actor,context,
+                                                   max_context_chars=max_context_chars)
+            if (context.cognitive_goal_source is not None and context.cognitive_goal_source.proactive
+                    and callable(proactive)):
+                generated=proactive(context.messages)
+            elif (adaptive_goal_dialogue and callable(suggest)
                     and suggestion_context_eligible(context)):
                 generated=suggest(context.messages)
             elif (callable(enriched) and context.messages[-1].role=="user"

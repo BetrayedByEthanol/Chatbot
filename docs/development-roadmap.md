@@ -490,3 +490,7 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 ### P3-F2.2b.3a candidate (invited cognitive Goal discovery)
 
 [Invited cognitive Goal discovery](p3-f22b3a-cognitive-goal-discovery.md) builds on merged PR #188 and green CI. A user-invited single primary response can suggest a new outcome from one current completed cognitive observation. Goal owner source pins, criterion and separate approval remain mandatory. Proactive and wider evidence-based discovery remain open. CI pending.
+
+### P3-F2.2b.3b candidate (proactive cognitive Goal suggestions)
+
+[Proactive cognitive Goal suggestions](p3-f22b3b-proactive-cognitive-goal-suggestions.md) builds on merged PR #189 and green CI. Optional single-pass foreground recommendations reuse qualified observations, preserve the ordinary reply, respect timing boundaries, and require separate criteria and approval. Broader discovery and timing calibration remain open. CI pending.

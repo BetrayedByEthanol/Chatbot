@@ -29,7 +29,9 @@ def render_candidate(row):
         prefix+=f"Goal {row['related_position']} of {row['related_count']}. "
     if criterion is None and (row.get("suggestion_origin_response_id") is not None
                               or row.get("cognitive_reflection_id") is not None):
-        return (f"Suggested goal: {outcome}. Nothing is active yet. "
+        ordinary=row.get("cognitive_offer_prefix")
+        return ((ordinary+"\n\n" if ordinary is not None else "")
+                +f"Suggested goal: {outcome}. Nothing is active yet. "
                 "If you'd like to pursue it, tell me how to measure success, "
                 f"starting with 'For this goal, success means ...'. Or reply '{REJECT}'.")
     if criterion is None:
@@ -290,6 +292,7 @@ def _insert_candidate(cur,actor,context,scoped,response_id,*,goal_id,version,
         "cognitive_reflection_id":cognitive["cognitive_reflection_id"] if cognitive else None,
         "cognitive_request_turn_id":cognitive["cognitive_request_turn_id"] if cognitive else None,
         "cognitive_source_digest":cognitive["cognitive_source_digest"] if cognitive else None,
+        "cognitive_offer_prefix":cognitive.get("cognitive_offer_prefix") if cognitive else None,
     }
     publisher=actor
     if (suggestion is not None or cognitive is not None) and version==1:
@@ -312,7 +315,8 @@ def _insert_candidate(cur,actor,context,scoped,response_id,*,goal_id,version,
         **({"cognitive_reflection_id":str(row["cognitive_reflection_id"]),
             "cognitive_request_turn_id":str(row["cognitive_request_turn_id"]),
             "cognitive_source_digest":row["cognitive_source_digest"],
-            "origin_kind":"COGNITIVE_DISCOVERY",
+            "origin_kind":("COGNITIVE_PROACTIVE" if row["cognitive_offer_prefix"] is not None
+                           else "COGNITIVE_DISCOVERY"),
             "authorizes_execution":False} if cognitive else {}),
     },scoped["source_input_event_id"])
     cur.execute(
@@ -323,15 +327,16 @@ def _insert_candidate(cur,actor,context,scoped,response_id,*,goal_id,version,
                related_group_id,related_position,previous_group_decision,
                contextual_signal_id,contextual_reference_signal_id,contextual_request_turn_id,
                suggestion_origin_response_id,suggestion_signal_id,suggestion_confidence,
-               cognitive_reflection_id,cognitive_request_turn_id,cognitive_source_digest
-           ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'OPEN',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+               cognitive_reflection_id,cognitive_request_turn_id,cognitive_source_digest,cognitive_offer_prefix
+           ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'OPEN',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (goal_id,version,actor.user_id,context.instance_id,context.conversation_id,
          context.selection_generation,source_turn,source_quote,context.turn_id,response_id,
          scoped["sequence"],outcome,outcome,criterion,created,group_id,position,previous_decision,
          row["contextual_signal_id"],row["contextual_reference_signal_id"],
          row["contextual_request_turn_id"],row["suggestion_origin_response_id"],
          row["suggestion_signal_id"],row["suggestion_confidence"],
-         row["cognitive_reflection_id"],row["cognitive_request_turn_id"],row["cognitive_source_digest"]))
+         row["cognitive_reflection_id"],row["cognitive_request_turn_id"],row["cognitive_source_digest"],
+         row["cognitive_offer_prefix"]))
     return row
 
 
@@ -453,22 +458,40 @@ def admit_persona_suggestion(cur,actor,context,scoped,response_id,candidate):
     return _finish_with_source_fence(cur,actor,context,render_candidate(row),new=row)
 
 
-def _admit_cognitive_discovery(cur,actor,context,scoped,response_id,generated):
-    """The model proposes a new outcome, never the source or a commitment."""
+def _admit_cognitive_discovery(cur,actor,context,scoped,response_id,generated,*,reply_prefix=None):
+    """The model proposes a new outcome, never the source or a commitment.
+
+    Invited discovery returns a canonical abstention. Proactive admission
+    instead returns None on any decline and leaves ordinary reply unchanged.
+    """
     from .cognitive_goal_contracts import qualified_draft,origin_digest
     from .cognitive_goal_discovery import read_discovery_source
     from .memory_read_policy import require_historical_read_fence
     source=context.cognitive_goal_source
-    if source is None or context.cognitive_goal_fence is None or generated is None:
-        return "I don't have a sufficiently clear recent observation to suggest a new goal."
-    outcome=qualified_draft(generated.text,source)
+    proactive=reply_prefix is not None
+    if (source is None or source.proactive!=proactive or context.cognitive_goal_fence is None
+            or generated is None):
+        return None if proactive else "I don't have a sufficiently clear recent observation to suggest a new goal."
+    if proactive:
+        # Preserve a short natural reply, never add a second question or an
+        # approval-like prompt to it. Exact complete challenge is persisted.
+        from .cognitive_goal_contracts import CognitiveGoalDraft
+        if (not 1<=len(reply_prefix)<=600 or "?" in reply_prefix
+                or APPROVE.casefold() in reply_prefix.casefold()
+                or REJECT.casefold() in reply_prefix.casefold()
+                or type(generated.cognitive_goal_draft) is not CognitiveGoalDraft):
+            return None
+        raw=generated.cognitive_goal_draft.model_dump_json()
+    else:
+        raw=generated.text
+    outcome=qualified_draft(raw,source)
     if outcome is None:
-        return "I don't have a sufficiently grounded new goal to suggest from that discussion."
+        return None if proactive else "I don't have a sufficiently grounded new goal to suggest from that discussion."
     uid,iid,cid=actor.user_id,context.instance_id,context.conversation_id
     current=read_discovery_source(cur,uid,iid,cid,context.selection_generation,context.turn_id,
-                                  new_request=True)
+                                  new_request=True,proactive=proactive)
     if current!=source:
-        return "I don't have a current observation that supports that suggestion."
+        return None if proactive else "I don't have a current observation that supports that suggestion."
     cur.execute(
         """SELECT 1 FROM goal_records WHERE user_id=%s AND instance_id=%s
              AND status<>'ABANDONED' AND lower(btrim(desired_outcome))=lower(%s)
@@ -480,7 +503,7 @@ def _admit_cognitive_discovery(cur,actor,context,scoped,response_id,generated):
                AND created_at>=clock_timestamp()-interval '7 days'
            LIMIT 1""",(uid,iid,outcome,uid,iid,source.reflection_id,outcome))
     if cur.fetchone() is not None:
-        return "That outcome already has a goal or a recent suggestion. I won't duplicate it."
+        return None if proactive else "That outcome already has a goal or a recent suggestion. I won't duplicate it."
     row=_insert_candidate(cur,actor,context,scoped,response_id,
         goal_id=uuid5(NAMESPACE_URL,f"persona-agent/goal-candidate/{context.turn_id}"),
         version=1,outcome=outcome,criterion=None,source_turn=source.source_turn_id,
@@ -488,12 +511,19 @@ def _admit_cognitive_discovery(cur,actor,context,scoped,response_id,generated):
             "cognitive_reflection_id":source.reflection_id,
             "cognitive_request_turn_id":source.request_turn_id,
             "cognitive_source_digest":origin_digest(source,outcome),
+            "cognitive_offer_prefix":reply_prefix,
         })
     text=_finish_with_source_fence(cur,actor,context,render_candidate(row),new=row)
     # Revalidate the snapshot observed BEFORE inference after normal owner
     # writes and the late Memory fence. Do not silently substitute a new fence.
     require_historical_read_fence(cur,uid,iid,context.cognitive_goal_fence)
     return text
+
+
+def admit_proactive_cognitive_suggestion(cur,actor,context,scoped,response_id,generated,reply):
+    """Optional addition to an otherwise eligible primary response."""
+    return _admit_cognitive_discovery(cur,actor,context,scoped,response_id,generated,
+                                      reply_prefix=reply)
 
 
 def apply_goal_dialogue(cur,actor,context,scoped,response_id,action,*,generated=None):
@@ -584,7 +614,8 @@ def apply_goal_dialogue(cur,actor,context,scoped,response_id,action,*,generated=
         cognitive=None
         if prior and action.kind=="CRITERION" and prior["cognitive_reflection_id"] is not None:
             cognitive={name:prior[name] for name in (
-                "cognitive_reflection_id","cognitive_request_turn_id","cognitive_source_digest")}
+                "cognitive_reflection_id","cognitive_request_turn_id","cognitive_source_digest",
+                "cognitive_offer_prefix")}
         row=_insert_candidate(cur,actor,context,scoped,response_id,
             goal_id=goal_id,version=version,outcome=outcome,criterion=criterion,
             source_turn=source_turn,source_quote=source_quote,group=group,
@@ -615,6 +646,7 @@ def list_goal_candidates(connection,actor,instance_id,*,limit=60):
                           p.contextual_signal_id,p.contextual_reference_signal_id,p.contextual_request_turn_id,
                           p.suggestion_origin_response_id,p.suggestion_signal_id,p.suggestion_confidence,
                           p.cognitive_reflection_id,p.cognitive_request_turn_id,p.cognitive_source_digest,
+                          p.cognitive_offer_prefix,(p.cognitive_offer_prefix IS NOT NULL) AS cognitive_proactive,
                           p.user_id,p.instance_id,p.source_quote,
                           (p.status='PENDING' AND p.success_criterion IS NOT NULL
                            AND workflow_source_current(p.user_id,p.instance_id,p.conversation_id,
@@ -664,7 +696,8 @@ def list_goal_candidates(connection,actor,instance_id,*,limit=60):
                 if row["approval_available"] and row["cognitive_reflection_id"] is not None:
                     from .cognitive_goal_discovery import current_cognitive_origin
                     row["approval_available"]=current_cognitive_origin(cur,row) is not None
-                for field in ("user_id","instance_id","source_quote","cognitive_source_digest"):
+                for field in ("user_id","instance_id","source_quote","cognitive_source_digest",
+                              "cognitive_offer_prefix"):
                     row.pop(field)
                 result.append(GoalCandidateView.model_validate(row))
             return tuple(result)

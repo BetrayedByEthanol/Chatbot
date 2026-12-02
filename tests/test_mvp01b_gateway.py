@@ -174,3 +174,33 @@ def test_legacy_interpretation_ignores_unsolicited_goal_metadata(monkeypatch):
         ModelMessage("user","I want to learn Portuguese.")])
     assert len(calls)==1 and result.goal_suggestion is None
     assert "goal_suggestion" not in calls[0]["messages"][0]["content"]
+
+@pytest.mark.parametrize("metadata,expected",[
+    ({"outcome":"Keep a consistent study routine","evidence_quote":"I missed study sessions."},True),
+    ({"outcome":"Keep a consistent study routine","evidence_quote":"I missed study sessions.",
+      "approved":True},False),
+    ({"outcome":"Keep a consistent study routine","evidence_quote":None},False),
+    (None,False),
+])
+def test_optional_cognitive_suggestion_preserves_reply_in_one_call(monkeypatch,metadata,expected):
+    calls=_stub(monkeypatch,json.dumps({
+        "reply":"That sounds frustrating.","intent":None,"cognitive_goal":metadata,
+    }))
+    result=OllamaChatGateway(model="small").generate_with_cognitive_goal_suggestion([
+        ModelMessage("system","Optional evidence: I missed study sessions."),
+        ModelMessage("user","I still miss study sessions."),
+    ])
+    assert len(calls)==1 and calls[0]["format"]=="json"
+    assert result.text=="That sounds frustrating."
+    assert (result.cognitive_goal_draft is not None)==expected
+    assert result.goal_suggestion is None
+    assert "cognitive_goal" in calls[0]["messages"][0]["content"]
+
+
+def test_legacy_interpretation_ignores_unsolicited_cognitive_goal(monkeypatch):
+    calls=_stub(monkeypatch,json.dumps({"reply":"Normal reply.","intent":None,
+        "cognitive_goal":{"outcome":"Keep a consistent study routine","evidence_quote":"I missed study sessions."}}))
+    result=OllamaChatGateway(model="small").generate_interpreted([
+        ModelMessage("user","I still miss study sessions.")])
+    assert len(calls)==1 and result.cognitive_goal_draft is None
+    assert "cognitive_goal" not in calls[0]["messages"][0]["content"]

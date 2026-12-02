@@ -194,3 +194,4 @@ class GoalCandidateView(BaseModel):
     suggestion_confidence:float|None=Field(default=None,ge=0.85,le=1)
     cognitive_reflection_id:UUID|None=None
     cognitive_request_turn_id:UUID|None=None
+    cognitive_proactive:bool=False
