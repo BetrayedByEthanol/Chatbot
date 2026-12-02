@@ -333,3 +333,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F2.2a candidate](p3-f22a-related-goal-capture.md) adds bounded natural and related Goal capture for US-098/046 without inferred commitments, dependencies or execution grants. No story classifications changed.
 
 [P3-F2.2b.1 candidate](p3-f22b1-contextual-goal-capture.md) advances US-098/046 through explicit contextual adoption of current rule/model objective signals. No classification change or execution authority.
+
+[P3-F2.2b.2 candidate](p3-f22b2-persona-goal-suggestions.md) advances US-098 criterion 2 through persona-selected, source-grounded proposals and explicit user approval; no broad autonomous goal generation or story reclassification.

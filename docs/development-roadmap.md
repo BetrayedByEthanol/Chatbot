@@ -482,3 +482,7 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 ### P3-F2.2b.1 candidate (contextual semantic Goal capture)
 
 [Contextual Goal capture](p3-f22b1-contextual-goal-capture.md) builds on merged PR #186 and green corrected CI. Explicit draft requests reuse current source-linked Conversation OBJECTIVE signals, preserve ordinary intent/dialogue and require separate criteria/approval. Broader semantic proposals remain a later increment. CI pending.
+
+### P3-F2.2b.2 candidate (persona-initiated Goal suggestions)
+
+[Persona Goal suggestions](p3-f22b2-persona-goal-suggestions.md) builds on merged PR #187 and green CI. Optional single-pass model recommendation on a clean source-only objective produces an inert Goal candidate with platform provenance. User criterion and separate approval remain mandatory. CI pending.

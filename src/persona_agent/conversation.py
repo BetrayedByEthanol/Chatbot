@@ -1258,7 +1258,8 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                          knowledge_recall: bool = False,
                          meaning_change_direct: bool = False,
                          goal_dialogue_direct: bool = False,
-                         procedure_guidance_direct: bool = False) -> TextResponseResult:
+                         procedure_guidance_direct: bool = False,
+                         goal_suggestion_enabled: bool = False) -> TextResponseResult:
     """Commit one generated reply only if its context remains current."""
     require_idle(connection)
     _require_actor(actor)
@@ -1298,6 +1299,13 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             if procedure_guidance_direct and guidance_action is None:
                 raise ValueError("procedure guidance requires a prepared authenticated input")
             writes_guidance=guidance_action is not None and (procedure_guidance_direct or model_generated)
+            from .goal_suggestion_contracts import suggestion_context_eligible,validate_suggestion
+            may_suggest=(goal_suggestion_enabled and model_generated and scoped["sequence"]==1
+                         and not (writes_entity or writes_goal or writes_guidance)
+                         and generated.goal_suggestion is not None
+                         and suggestion_context_eligible(context)
+                         and context.messages[-1].content==scoped["input_text"]
+                         and validate_suggestion(scoped["input_text"],generated.goal_suggestion) is not None)
             # P2-F1.1 does not authorize predictive content to drive any
             # owner mutation. Future producers must omit it on these paths.
             if context.approach_projection is not None and (
@@ -1334,7 +1342,7 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                 # keys to existing sources. Non-key locks still serialize
                 # revisions while permitting concurrent FK validation.
                 lock_mode=(
-                    ("FOR NO KEY UPDATE" if writes_entity or writes_goal or writes_guidance else "FOR UPDATE")
+                    ("FOR NO KEY UPDATE" if writes_entity or writes_goal or writes_guidance or may_suggest else "FOR UPDATE")
                     if lock_id==context.conversation_id else "FOR SHARE"
                 )
                 cursor.execute(
@@ -1352,7 +1360,7 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                 raise StaleConversation("response conversation no longer exists")
             cursor.execute(
                 "SELECT status FROM conversation_turns WHERE turn_id=%s "
-                +("FOR NO KEY UPDATE" if writes_entity or writes_goal or writes_guidance else "FOR UPDATE"),
+                +("FOR NO KEY UPDATE" if writes_entity or writes_goal or writes_guidance or may_suggest else "FOR UPDATE"),
                 (context.turn_id,),
             )
             current_turn=cursor.fetchone()
@@ -1667,13 +1675,27 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                 model_generated=model_generated and not knowledge_answered and not writes_goal and not writes_guidance and enforcement.reason is None,
             )
             text=pragmatic.text
+            suggested_goal=False
+            if (may_suggest and historical is None
+                    and not (knowledge_answered or meaning_answered or meaning_change_acknowledged
+                             or routine_change_blocked or fact_answer is not None
+                             or entity_answer is not None or pattern_topic is not None
+                             or history_reference is not None)
+                    and enforcement.reason is None and pragmatic.reason is None
+                    and text==generated.text.strip()):
+                from .goal_conversation import admit_persona_suggestion
+                suggestion_text=admit_persona_suggestion(
+                    cursor,actor,context,scoped,response_id,generated.goal_suggestion)
+                if suggestion_text is not None:
+                    text=suggestion_text
+                    suggested_goal=True
             # P2-F2.3: pin only a capture opportunity, never delivered evidence.
             # The final persisted text is measured at authenticated text ACK.
             approach_origin=None
             if (model_generated and historical is None
                     and context.preference_fence is None and context.predictive_fence is None
                     and context.procedure_fence is None
-                    and not (writes_entity or writes_goal or writes_guidance or knowledge_answered
+                    and not (writes_entity or writes_goal or writes_guidance or suggested_goal or knowledge_answered
                              or meaning_answered or meaning_change_acknowledged or routine_change_blocked
                              or fact_answer is not None or entity_answer is not None
                              or pattern_topic is not None or history_reference is not None)
@@ -2192,7 +2214,12 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
             # MVP-01B: optional enrichment in the same primary response pass.
             from .intent_interpretation import should_interpret_with_model
             enriched=getattr(gateway,"generate_interpreted",None)
-            if (callable(enriched) and context.messages[-1].role=="user"
+            from .goal_suggestion_contracts import suggestion_context_eligible
+            suggest=getattr(gateway,"generate_with_goal_suggestion",None)
+            if (adaptive_goal_dialogue and callable(suggest)
+                    and suggestion_context_eligible(context)):
+                generated=suggest(context.messages)
+            elif (callable(enriched) and context.messages[-1].role=="user"
                     and should_interpret_with_model(context.messages[-1].content)):
                 generated=enriched(context.messages)
             else:
@@ -2201,7 +2228,8 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
             return commit_text_response(connection,actor,context,generated,
                                         model_generated=not (direct or goal_direct or guidance_direct),meaning_change_direct=direct,
                                         goal_dialogue_direct=goal_direct,
-                                        procedure_guidance_direct=guidance_direct)
+                                        procedure_guidance_direct=guidance_direct,
+                                        goal_suggestion_enabled=adaptive_goal_dialogue)
         except StaleHistoricalContext:
             if attempt:
                 raise

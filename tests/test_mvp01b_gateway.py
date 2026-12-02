@@ -148,3 +148,29 @@ def test_invalid_response_fails_without_forging_a_reply(monkeypatch,raw):
             ModelMessage("user","Maybe I should jog.")
         ])
     assert len(calls)==1
+
+@pytest.mark.parametrize("metadata,expected",[
+    ({"evidence_quote":"I want to learn Portuguese.","confidence":0.92},True),
+    ({"evidence_quote":"I want to learn Portuguese.","confidence":0.92,"approved":True},False),
+    ({"evidence_quote":"I want to learn Portuguese.","confidence":"0.92"},False),
+    (None,False),
+])
+def test_optional_goal_suggestion_single_call(monkeypatch,metadata,expected):
+    msg="I want to learn Portuguese."
+    calls=_stub(monkeypatch,json.dumps({
+        "reply":"That could be interesting.","intent":None,"goal_suggestion":metadata,
+    }))
+    result=OllamaChatGateway(model="small").generate_with_goal_suggestion([ModelMessage("user",msg)])
+    assert len(calls)==1 and calls[0]["format"]=="json"
+    assert result.text=="That could be interesting."
+    assert (result.goal_suggestion is not None)==expected
+    assert "goal_suggestion" in calls[0]["messages"][0]["content"]
+
+
+def test_legacy_interpretation_ignores_unsolicited_goal_metadata(monkeypatch):
+    calls=_stub(monkeypatch,json.dumps({"reply":"Normal reply.","intent":None,
+        "goal_suggestion":{"evidence_quote":"I want to learn Portuguese.","confidence":0.92}}))
+    result=OllamaChatGateway(model="small").generate_interpreted([
+        ModelMessage("user","I want to learn Portuguese.")])
+    assert len(calls)==1 and result.goal_suggestion is None
+    assert "goal_suggestion" not in calls[0]["messages"][0]["content"]

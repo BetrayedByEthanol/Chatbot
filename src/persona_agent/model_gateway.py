@@ -17,6 +17,7 @@ from urllib.request import Request, urlopen
 
 from .conversation_contracts import (
     ModelIntentCandidate, ModelMessage, ModelReply, ModelUnavailable,
+    ModelGoalSuggestion,
 )
 
 
@@ -194,8 +195,14 @@ class OllamaChatGateway:
         return ModelReply(model_id=self.model, text=self._chat(
             messages, schema=schema, max_tokens=max_tokens))
 
-    def generate_interpreted(
+    def generate_with_goal_suggestion(
         self, messages: Sequence[ModelMessage],
+    ) -> ModelReply:
+        """One primary response pass, with an optional Goal drafting offer."""
+        return self.generate_interpreted(messages, suggest_goal=True)
+
+    def generate_interpreted(
+        self, messages: Sequence[ModelMessage], *, suggest_goal: bool=False,
     ) -> ModelReply:
         """One primary model call produces both spoken reply and optional cue.
 
@@ -224,6 +231,23 @@ class OllamaChatGateway:
             "results, goal approvals, or completion evidence. Never include "
             "metadata outside the JSON object."
         )
+        if suggest_goal:
+            instruction=instruction.replace(
+                "and 'intent' (object or null).",
+                "'intent' (object or null), and 'goal_suggestion' (object or null).",
+            )
+            instruction+=(
+                " The optional goal_suggestion is a recommendation to offer a draft, "
+                "not a commitment or an active Goal. Normally return null. Offer only "
+                "when the latest user statement expresses a clear personally meaningful "
+                "outcome and formalizing it would be useful now, not merely because "
+                "the user mentioned a desire. Respect exploratory discussion, refusal "
+                "and requests for information. If offering, return exactly "
+                "evidence_quote (copy the ENTIRE latest user message verbatim) and "
+                "confidence (number 0..1). Do not invent an outcome, metric, date, "
+                "approval or task. The host may render an optional draft instead of "
+                "your reply; still provide a complete natural fallback reply."
+            )
         structured = (
             ModelMessage("system", instruction),
             *messages,
@@ -267,6 +291,13 @@ class OllamaChatGateway:
                 candidate = ModelIntentCandidate.model_validate(envelope["intent"])
             except ValidationError:
                 pass  # Never fail or retry a valid reply for optional metadata.
+        suggestion=None
+        if suggest_goal and isinstance(envelope.get("goal_suggestion"),dict):
+            try:
+                suggestion=ModelGoalSuggestion.model_validate(envelope["goal_suggestion"])
+            except ValidationError:
+                pass
         return ModelReply(
             model_id=self.model, text=reply, intent_candidate=candidate,
+            goal_suggestion=suggestion,
         )
