@@ -53,3 +53,28 @@ def test_dependency_graph_validates_transitive_cycles_not_related_links():
     edges=list(zip(nodes,nodes[1:]))
     assert dependency_graph_valid(edges[:-1])
     assert not dependency_graph_valid(edges)
+
+def test_reachable_dependency_graph_deduplicates_diamond_and_excludes_other_components():
+    from persona_agent.goal_relationship_contracts import reachable_dependency_edges
+    a,b,c,d,e,f=(uuid4() for _ in range(6))
+    edges=[(a,b),(a,c),(b,d),(c,d),(e,f)]
+    assert set(reachable_dependency_edges(a,edges))==set(edges[:4])
+    assert reachable_dependency_edges(d,edges)==()
+    with pytest.raises(ValueError):
+        reachable_dependency_edges(a,edges+[(f,e)])
+
+
+@pytest.mark.parametrize("origin,edges,prerequisites,expected",[
+    (True,(),(),("NO_PREREQUISITES","NO_PREREQUISITES")),
+    (True,("CURRENT",),("SATISFIED",),("SATISFIED","ALL_PREREQUISITES_SATISFIED")),
+    (True,("CURRENT","CURRENT"),("SATISFIED","WAITING"),("WAITING","PREREQUISITE_UNFINISHED")),
+    (True,("CURRENT","CURRENT"),("WAITING","REASSESSMENT_REQUIRED"),
+        ("REASSESSMENT_REQUIRED","PREREQUISITE_REASSESSMENT")),
+    (True,("CURRENT","REASSESSMENT_REQUIRED"),("SATISFIED","SATISFIED"),
+        ("REASSESSMENT_REQUIRED","RELATIONSHIP_REASSESSMENT")),
+    (False,(),(),("REASSESSMENT_REQUIRED","GOAL_ORIGIN_UNVERIFIED")),
+])
+def test_dependency_readiness_aggregation(origin,edges,prerequisites,expected):
+    from persona_agent.goal_relationship_contracts import dependency_readiness_state
+    assert dependency_readiness_state(origin_current=origin,relationship_states=edges,
+                                      prerequisite_states=prerequisites)==expected

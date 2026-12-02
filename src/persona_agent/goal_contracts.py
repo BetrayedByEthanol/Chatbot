@@ -121,6 +121,38 @@ class GoalRelationshipView(BaseModel):
     execution_gate:Literal[False]=False
 
 
+GoalDependencyState=Literal["NO_PREREQUISITES","SATISFIED","WAITING","REASSESSMENT_REQUIRED"]
+
+
+class GoalPrerequisiteView(BaseModel):
+    """Local achievement of one reachable prerequisite, not a transitive grant."""
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    goal_id:UUID
+    goal_version:int=Field(ge=1)
+    status:GoalStatus
+    state:Literal["SATISFIED","WAITING","REASSESSMENT_REQUIRED"]
+    reason:Literal["CURRENT_ACHIEVEMENT","UNFINISHED","ABANDONED",
+                   "SOURCE_UNVERIFIED","ACHIEVEMENT_UNVERIFIED"]
+    closure_id:UUID|None=None
+    assessment_id:UUID|None=None
+    epistemic_status:Literal["USER_CONFIRMED","INDEPENDENTLY_VERIFIED","UNKNOWN"]="UNKNOWN"
+
+
+class GoalDependencyReadinessView(BaseModel):
+    """Point-in-time planning projection, never authorization or a status change."""
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    goal_id:UUID
+    goal_version:int=Field(ge=1)
+    goal_status:GoalStatus
+    state:GoalDependencyState
+    reason:Literal["NO_PREREQUISITES","ALL_PREREQUISITES_SATISFIED",
+                   "PREREQUISITE_UNFINISHED","PREREQUISITE_REASSESSMENT",
+                   "RELATIONSHIP_REASSESSMENT","GOAL_ORIGIN_UNVERIFIED"]
+    relationships:tuple[GoalRelationshipView,...]=()
+    prerequisites:tuple[GoalPrerequisiteView,...]=()
+    dispatch_authorized:Literal[False]=False
+
+
 class RecordGoalEvidenceCommand(GoalUserCommand):
     goal_id:UUID
     expected_goal_version:int=Field(ge=1)
