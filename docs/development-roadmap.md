@@ -502,3 +502,7 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 ### P3-F2.3b.1 candidate (Goal dependency readiness)
 
 [Dependency readiness](p3-f23b1-goal-dependency-readiness.md) builds on merged PR #191 and green CI. Transitive root prerequisites use current relationship and effective Goal achievement evidence, with separate waiting/reassessment states. Read-only projection; authority integration remains open. CI pending.
+
+### P3-F2.3b.2a candidate (Goal dependency admission gates)
+
+[Dependency admission](p3-f23b2a-goal-dependency-admission.md): merged PR #192 CI passed. New ordinary/recurring Task and Goal closure admissions revalidate inherited root prerequisites under shared graph and sorted row fences. Existing execution/actionability and ongoing-work boundaries remain open. CI pending.

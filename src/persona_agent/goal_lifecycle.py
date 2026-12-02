@@ -214,8 +214,11 @@ def close_achieved_goal(connection:Connection,actor:TrustedActor,
     if type(command) is not CloseAchievedGoalCommand:
         raise TypeError("expected Goal closure contract")
     def apply(cur,who,cmd,receipt):
-        lineage=_locked(cur,who,cmd)
+        from .goal_dependency_readiness import lock_dependency_admission,require_dependency_admission
+        _graph_read_lock(cur,who,cmd.instance_id)
+        lineage,dependency_context=lock_dependency_admission(cur,who,cmd.instance_id,cmd.goal_id)
         goal=lineage[0]
+        _version(goal,cmd.expected_goal_version)
         if goal["status"] not in ("ACTIVE","PAUSED") or any(
             g["status"]!="ACTIVE" for g in lineage[1:]):
             raise VersionConflict("Goal or ancestry not eligible for closure")
@@ -254,6 +257,7 @@ def close_achieved_goal(connection:Connection,actor:TrustedActor,
             or _met_assessment(cur,who,lineage,cmd.assessment_id) is None):
             raise VersionConflict("Goal achievement evidence changed before closure")
         _require_retired_work(cur,who,goal)
+        require_dependency_admission(cur,who,dependency_context)
         return GoalCommandResult(goal_id=cmd.goal_id,goal_version=version,event_id=evt,
                                  entity_id=closure,action="GOAL_ACHIEVED")
     return _command(connection,actor,command,"goal.lifecycle.close_achieved.v1",apply)

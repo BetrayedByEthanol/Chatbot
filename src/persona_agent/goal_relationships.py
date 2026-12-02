@@ -1,7 +1,8 @@
 """Goal-owned root relationships: authorization, CAS, DAG and provenance.
 
-This first graph slice records planning links only. It never schedules,
-cancels, completes, or authorizes work, nor alters approved outcomes.
+This graph records explicit links. New Task/closure admission revalidates
+their transitive readiness through the Goal owner. A link itself never
+schedules, cancels, completes or authorizes work, nor alters approved outcomes.
 """
 import hashlib
 from uuid import UUID,NAMESPACE_URL,uuid5

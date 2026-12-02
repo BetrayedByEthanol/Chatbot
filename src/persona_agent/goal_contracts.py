@@ -116,8 +116,8 @@ class GoalRelationshipView(BaseModel):
     approval_turn_id:UUID
     event_id:UUID
     evidence_status:Literal["CURRENT","REASSESSMENT_REQUIRED"]
-    # First slice is a planning-only projection. No dispatch or closure
-    # caller may interpret an edge as an executable prerequisite gate.
+    # The edge view alone is not an executable prerequisite gate.
+    # Admission must re-evaluate the whole reachable graph transactionally.
     execution_gate:Literal[False]=False
 
 

@@ -40,10 +40,8 @@ def _digest(value:str)->str:
     return sha256(value.encode("utf-8")).hexdigest()
 
 
-def _locked_lineage(cur,actor,instance_id,goal_id,*,write):
-    """Lock directly approved ancestry in UUID order; historical review may
-    remain valid for inactive goals. Do not treat parent attainment as proof.
-    """
+def _read_lineage(cur,actor,instance_id,goal_id):
+    """Read bounded ancestry identities before acquiring any Goal row lock."""
     cur.execute(
         """WITH RECURSIVE chain AS (
                SELECT goal_id,parent_goal_id,depth,0 AS distance
@@ -62,14 +60,28 @@ def _locked_lineage(cur,actor,instance_id,goal_id,*,write):
         or chain[0]["depth"]!=len(chain)-1
         or len({row["goal_id"] for row in chain})!=len(chain)):
         raise VersionConflict("invalid Goal assessment ancestry")
+    return chain
+
+
+def _lock_lineage_with_goals(cur,actor,instance_id,chain,*,write,additional_ids=()):
+    """Lock the ancestry and any prerequisite roots in one UUID order."""
+    goal_id=chain[0]["goal_id"]
+    ids={row["goal_id"] for row in chain}|set(additional_ids)
     locked={gid:_goal(cur,actor,instance_id,gid,
                       lock="UPDATE" if write and gid==goal_id else "SHARE")
-            for gid in sorted(row["goal_id"] for row in chain)}
+            for gid in sorted(ids)}
     lineage=tuple(locked[row["goal_id"]] for row in chain)
     for i,(before,after) in enumerate(zip(chain,lineage)):
         if (before["parent_goal_id"]!=after["parent_goal_id"]
             or before["depth"]!=after["depth"] or after["depth"]!=len(lineage)-i-1):
             raise VersionConflict("Goal assessment ancestry changed")
+    return lineage,locked
+
+
+def _locked_lineage(cur,actor,instance_id,goal_id,*,write):
+    """Existing local outcome fence; independent of dependency readiness."""
+    chain=_read_lineage(cur,actor,instance_id,goal_id)
+    lineage,_=_lock_lineage_with_goals(cur,actor,instance_id,chain,write=write)
     return lineage
 
 

@@ -380,13 +380,20 @@ def create_task(connection: Connection, actor: TrustedActor,
                 command: CreateTaskCommand) -> TaskCommandResult:
     def apply(cur, receipt):
         recurring=isinstance(command,CreateRecurringTaskCommand)
-        # Use the same UUID-ordered ancestry locks for ordinary creation
-        # and Goal closure. Only recurring slot allocation needs an
-        # exclusive graph fence; independent ordinary goals stay concurrent.
-        from .goal_state import _locked_active_goal_ancestry
+        # Dependency achievement can consult Task evidence. Fence that
+        # graph before the relationship graph and all Goal rows. Ordinary
+        # task admissions share the graph fence; recurring allocation keeps
+        # its existing exclusive fence.
+        from .goal_dependency_readiness import lock_dependency_admission,require_dependency_admission
         if recurring:
             _graph_lock(cur,actor,command.instance_id)
-        goal=_locked_active_goal_ancestry(cur,actor,command.instance_id,command.goal_id)
+        else:
+            _graph_read_lock(cur,actor,command.instance_id)
+        lineage,dependency_context=lock_dependency_admission(
+            cur,actor,command.instance_id,command.goal_id)
+        if any(g["status"]!="ACTIVE" for g in lineage):
+            raise VersionConflict("goal or ancestor paused, abandoned or changed")
+        goal=lineage[0]
         if goal["version"]!=command.expected_goal_version:
             raise VersionConflict("goal changed during task creation")
         if recurring:
@@ -447,6 +454,12 @@ def create_task(connection: Connection, actor: TrustedActor,
                WHERE goal_id=%s AND user_id=%s AND instance_id=%s""",
             (command.goal_id,actor.user_id,command.instance_id),
         )
+        # All owner writes are complete. Recheck the root's transitive
+        # prerequisites under the same late Memory fence used by the
+        # outer command source check. A denial rolls back the plan, slot,
+        # Goal version, event, outbox and receipt together.
+        lock_scope(cur,actor.user_id,command.instance_id)
+        require_dependency_admission(cur,actor,dependency_context)
         return TaskCommandResult(task_id=command.task_id,version=1,
                                  event_id=event,action="TASK_CREATED")
     return _command(connection,actor,command,
