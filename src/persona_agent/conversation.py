@@ -481,7 +481,28 @@ def prepare_text_context(
                 if needs_historical_read_fence(item["input_text"]) else None
             )
             from .goal_conversation_contracts import parse_goal_dialogue
-            if parse_goal_dialogue(item["input_text"]) is not None:
+            goal_action=parse_goal_dialogue(item["input_text"])
+            if goal_action is not None and goal_action.kind=="COGNITIVE_PROPOSE":
+                from .cognitive_goal_discovery import read_discovery_source,discovery_prompt
+                # A separate late fence, not context.historical_fence:
+                # the Goal owner must finish its writes before locking Memory.
+                fence=capture_historical_read_fence(cursor,actor.user_id,item["instance_id"])
+                source=read_discovery_source(cursor,actor.user_id,item["instance_id"],
+                    item["conversation_id"],item["selection_generation"],turn_id,new_request=True)
+                messages=discovery_prompt(source,item["input_text"]) if source is not None else ()
+                if not messages or sum(len(m.content) for m in messages)>max_context_chars:
+                    source=None
+                    messages=(ModelMessage("system","No eligible Goal discovery observation."),
+                              ModelMessage("user",item["input_text"]))
+                return ResponseContext(
+                    conversation_id=item["conversation_id"],turn_id=turn_id,
+                    instance_id=item["instance_id"],selection_generation=item["selection_generation"],
+                    conversation_revision=item["revision"],messages=messages,
+                    temporal_context=_temporal_from_anchor(cursor,actor,item,turn_id),
+                    goal_dialogue_action=True,cognitive_goal_source=source,
+                    cognitive_goal_fence=fence if source is not None else None,
+                )
+            if goal_action is not None:
                 # The candidate is constructed only from authenticated text
                 # at commit. A diagnostic model may see the input, never
                 # the approval authority or a writable candidate payload.
@@ -1629,7 +1650,8 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             goal_raw_fence=None
             if writes_goal:
                 from .goal_conversation import apply_goal_dialogue
-                text=apply_goal_dialogue(cursor,actor,context,scoped,response_id,goal_action)
+                text=apply_goal_dialogue(cursor,actor,context,scoped,response_id,goal_action,
+                                         generated=generated if goal_dialogue_direct else None)
                 from .goal_contextual_capture import contextual_response_dependencies
                 goal_dependencies=contextual_response_dependencies(
                     cursor,actor.user_id,context.instance_id,context.conversation_id,
@@ -1637,8 +1659,9 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                 if goal_dependencies is not None:
                     goal_raw_fence,broad=goal_dependencies
                     if broad:
-                        historical=merge_read_fences(historical,capture_historical_read_fence(
-                            cursor,actor.user_id,context.instance_id))
+                        historical=merge_read_fences(historical,
+                            context.cognitive_goal_fence if context.cognitive_goal_source is not None
+                            else capture_historical_read_fence(cursor,actor.user_id,context.instance_id))
             if writes_guidance:
                 # Canonical guidance is read/rendered at commit. A broad
                 # evidence fence guards bound instructions across delivery;
@@ -2206,7 +2229,16 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
             generated=ModelReply(model_id=ROUTE_ID,text="Procedure guidance response.")
         elif goal_direct:
             from .goal_conversation_contracts import ROUTE_ID
-            generated=ModelReply(model_id=ROUTE_ID,text="Goal dialogue response.")
+            if context.cognitive_goal_source is not None:
+                from .cognitive_goal_contracts import CognitiveGoalDraft
+                structured=getattr(gateway,"generate_structured",None)
+                if callable(structured):
+                    generated=structured(context.messages,schema=CognitiveGoalDraft.model_json_schema(),
+                                         max_tokens=256)
+                else:
+                    generated=gateway.generate(context.messages)
+            else:
+                generated=ModelReply(model_id=ROUTE_ID,text="Goal dialogue response.")
         elif direct:
             generated=ModelReply(model_id="conversation.meaning_change.v1",
                                  text="Meaning change response.")

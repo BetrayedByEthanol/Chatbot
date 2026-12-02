@@ -217,7 +217,7 @@ def current_contextual_origin(cur,row):
 
 
 def contextual_response_dependencies(cur,uid,iid,cid,turn_id,response_id):
-    """Exact raw dependencies of contextual or persona-suggested Goal replies.
+    """Exact raw dependencies of contextual, persona-suggested or cognitive Goal replies.
 
     Used at the existing response commit/delivery boundary; generic
     unrelated responses and retirement messages carry no contextual text.
@@ -225,7 +225,8 @@ def contextual_response_dependencies(cur,uid,iid,cid,turn_id,response_id):
     cur.execute(
         """SELECT * FROM goal_conversation_candidates
            WHERE user_id=%s AND instance_id=%s AND conversation_id=%s
-             AND (contextual_signal_id IS NOT NULL OR suggestion_origin_response_id IS NOT NULL)
+             AND (contextual_signal_id IS NOT NULL OR suggestion_origin_response_id IS NOT NULL
+                  OR cognitive_reflection_id IS NOT NULL)
              AND (proposal_response_id=%s OR
                   (decision_turn_id=%s AND status='APPROVED'))""",
         (uid,iid,cid,response_id,turn_id))
@@ -238,8 +239,19 @@ def contextual_response_dependencies(cur,uid,iid,cid,turn_id,response_id):
 
     ids={turn_id}
     broad=False
+    reusable=True
     for row in rows:
-        if row["contextual_signal_id"] is not None:
+        if row["cognitive_reflection_id"] is not None:
+            from .cognitive_goal_discovery import current_cognitive_origin
+            source=current_cognitive_origin(cur,row)
+            if source is None:
+                raise VersionConflict("cognitive Goal discovery evidence changed before response")
+            ids.update(source.source_ids)
+            # Cognitive proposals retain a broad Memory revision fence. Do
+            # not reuse their assistant text as ordinary raw dialogue input.
+            broad=True
+            reusable=False
+        elif row["contextual_signal_id"] is not None:
             origin=current_contextual_origin(cur,row)
             if origin is None:
                 raise VersionConflict("contextual Goal evidence changed before response")
@@ -252,4 +264,4 @@ def contextual_response_dependencies(cur,uid,iid,cid,turn_id,response_id):
         ids.update((row["source_turn_id"],row["proposal_turn_id"]))
     if len(ids)>MAX_RAW_SOURCES:
         raise VersionConflict("contextual Goal response evidence exceeds bound")
-    return RawContextFence(tuple(sorted(ids))),broad
+    return RawContextFence(tuple(sorted(ids)),reusable=reusable),broad
