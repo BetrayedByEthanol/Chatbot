@@ -131,6 +131,22 @@ def _active_goal_chain(cur, actor: TrustedActor, instance_id: UUID,
         raise VersionConflict("goal or ancestor paused or abandoned")
 
 
+def _require_goal_not_achieved(cur,actor,instance_id,task_id):
+    """New guided work / exclusive priority cannot bypass a closed Goal.
+    Historical corrections remain available. Closure is currently leaf-only.
+    """
+    cur.execute(
+        """SELECT g.status FROM goal_records g JOIN goal_tasks t
+             ON t.goal_id=g.goal_id AND t.user_id=g.user_id AND t.instance_id=g.instance_id
+           WHERE t.task_id=%s AND t.user_id=%s AND t.instance_id=%s FOR SHARE OF g""",
+        (task_id,actor.user_id,instance_id))
+    row=cur.fetchone()
+    if row is None:
+        raise PermissionDenied("Task goal outside authenticated scope")
+    if row["status"]=="ACHIEVED":
+        raise VersionConflict("Goal is closed; explicit reopening required")
+
+
 def _would_cycle(cur, actor: TrustedActor, instance_id: UUID,
                  task_id: UUID, predecessor: UUID) -> bool:
     """Test reachability across prerequisites and current RUN_AFTER edges."""
@@ -364,21 +380,19 @@ def create_task(connection: Connection, actor: TrustedActor,
                 command: CreateTaskCommand) -> TaskCommandResult:
     def apply(cur, receipt):
         recurring=isinstance(command,CreateRecurringTaskCommand)
+        # Use the same UUID-ordered ancestry locks for ordinary creation
+        # and Goal closure. Only recurring slot allocation needs an
+        # exclusive graph fence; independent ordinary goals stay concurrent.
+        from .goal_state import _locked_active_goal_ancestry
         if recurring:
-            # Graph before ancestry locks: same ordering as outcome correction
-            # and progress reads; never lock one goal before its ancestors.
-            from .goal_state import _locked_active_goal_ancestry
             _graph_lock(cur,actor,command.instance_id)
-            goal=_locked_active_goal_ancestry(cur,actor,command.instance_id,command.goal_id)
-        else:
-            goal=_goal(cur,actor,command.instance_id,command.goal_id)
+        goal=_locked_active_goal_ancestry(cur,actor,command.instance_id,command.goal_id)
         if goal["version"]!=command.expected_goal_version:
             raise VersionConflict("goal changed during task creation")
         if recurring:
             from .goal_cycle import validate_recurring_task
             validate_recurring_task(cur,actor,goal,command)
         else:
-            _active_goal_chain(cur,actor,command.instance_id,command.goal_id)
             # Ordinary work retains its lifetime cap, including cancelled
             # rows. Approved recurring slots have their own owner-validated
             # cycle bound and must not consume this independent budget.
@@ -908,6 +922,7 @@ def set_task_priority(connection: Connection, actor: TrustedActor,
         elif command.rule in ("ONLY","CLEAR_ONLY"):
             changes["exclusive_only"]=command.rule=="ONLY"
             if command.rule=="ONLY":
+                _require_goal_not_achieved(cur,actor,command.instance_id,command.task_id)
                 cur.execute(
                     """SELECT 1 FROM goal_tasks
                        WHERE user_id=%s AND instance_id=%s

@@ -325,3 +325,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F1.2b candidate](p3-f12b-durable-task-completion.md) addresses US-048/057/099 through durable registered AGENT completion and mixed prerequisite identity. No classification change; independent review and technical CI pending.
 
 [P3-F1.2c.1 candidate](p3-f12c1-goal-outcome-assessment.md) adds reviewed reported and independently verified Goal outcomes for US-046/057 without changing classifications. No automatic Goal attainment or terminal lifecycle.
+
+[P3-F1.2c.2 candidate](p3-f12c2-goal-lifecycle-closure.md) addresses US-046/057 with separate one-time lifecycle and correction-aware evidence. No story classifications changed; parent retirement and generalized dependencies remain open.

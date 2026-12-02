@@ -13,7 +13,7 @@ from uuid import UUID
 from pydantic import BaseModel,ConfigDict,Field,model_validator,field_validator
 
 GoalHorizon=Literal["SHORT","MEDIUM","LONG","OPEN"]
-GoalStatus=Literal["ACTIVE","PAUSED","ABANDONED"]
+GoalStatus=Literal["ACTIVE","PAUSED","ABANDONED","ACHIEVED"]
 EvidenceKind=Literal["UNCLASSIFIED","PROGRESS","OBSTACLE","SUCCESS_REPORTED"]
 
 
@@ -71,7 +71,7 @@ class CreateGoalCommand(GoalUserCommand):
 class SetGoalStatusCommand(GoalUserCommand):
     goal_id:UUID
     expected_goal_version:int=Field(ge=1)
-    new_status:GoalStatus
+    new_status:Literal["ACTIVE","PAUSED","ABANDONED"]
 
 
 class RecordGoalEvidenceCommand(GoalUserCommand):
@@ -161,6 +161,51 @@ class GoalOutcomeView(BaseModel):
     dispatch_authorized:Literal[False]=False
 
 
+class DeclareOneTimeGoalCommand(GoalUserCommand):
+    """Explicitly classify the existing approved objective as one-time.
+
+    No inferred classification, objective edit, or execution authority.
+    """
+    goal_id:UUID
+    expected_goal_version:int=Field(ge=1)
+    completion_policy:Literal["ONE_TIME"]="ONE_TIME"
+
+
+class CloseAchievedGoalCommand(GoalUserCommand):
+    goal_id:UUID
+    expected_goal_version:int=Field(ge=1)
+    assessment_id:UUID
+
+
+class ReopenAchievedGoalCommand(GoalUserCommand):
+    goal_id:UUID
+    expected_goal_version:int=Field(ge=1)
+    closure_id:UUID
+    reason:str=Field(min_length=10,max_length=600)
+
+    @field_validator("reason")
+    @classmethod
+    def substantive(cls,value):
+        if len(value.strip())<10:
+            raise ValueError("reopening requires a substantive reason")
+        return value
+
+
+class GoalLifecycleView(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    goal_id:UUID
+    goal_version:int=Field(ge=1)
+    status:GoalStatus
+    completion_policy:Literal["UNSPECIFIED","ONE_TIME"]="UNSPECIFIED"
+    declaration_current:bool=False
+    closure_id:UUID|None=None
+    assessment_id:UUID|None=None
+    effective_achievement:bool=False
+    epistemic_status:Literal["USER_CONFIRMED","INDEPENDENTLY_VERIFIED","UNKNOWN"]="UNKNOWN"
+    needs_reassessment:bool=False
+    dispatch_authorized:Literal[False]=False
+
+
 class ProposeGoalStrategyCommand(GoalUserCommand):
     goal_id:UUID
     strategy_id:UUID
@@ -233,6 +278,7 @@ class GoalCommandResult(BaseModel):
     action:Literal[
         "GOAL_CREATED","STATUS_CHANGED","EVIDENCE_RECORDED",
         "STRATEGY_PROPOSED","STRATEGY_SELECTED","OUTCOME_REVIEWED",
+        "ONE_TIME_DECLARED","GOAL_ACHIEVED","GOAL_REOPENED",
     ]
     entity_id:UUID
     replayed:bool=False
@@ -248,6 +294,7 @@ class GoalView(BaseModel):
     success_criterion:str
     horizon:GoalHorizon
     status:GoalStatus
+    completion_policy:Literal["UNSPECIFIED","ONE_TIME"]="UNSPECIFIED"
     creation_authority:Literal["USER_APPROVED","DELEGATED_MILESTONE","DELEGATED_VERIFIED","DELEGATED_REVIEWED"]="USER_APPROVED"
     version:int=Field(ge=1)
     selected_strategy_id:UUID|None
@@ -283,6 +330,7 @@ def goal_action_approval_phrase(command:GoalUserCommand)->str:
     if not isinstance(command,(
         CreateGoalCommand,SetGoalStatusCommand,SelectGoalStrategyCommand,
         ResearchGoalStrategiesCommand,ProposeResearchStrategyCommand,ReviewGoalOutcomeCommand,
+        DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
     )):
         raise ValueError("action does not require approval")
     payload=command.model_dump(

@@ -139,6 +139,27 @@ def _evidence_step_event(cur, actor: TrustedActor, cmd, run: dict,
     )
 
 
+def _require_run_goal_not_achieved(cur,actor,instance_id,run):
+    """Check both Task-bound and personalized Goal-bound work.
+
+    A variant may be linked to a Goal even when the run has no Task.
+    Retain the source pins; closing a Goal does not rewrite a Procedure.
+    """
+    if run["task_id"] is None and run["variant_id"] is None:
+        return
+    cur.execute(
+        """SELECT g.status FROM goal_records g
+           WHERE g.user_id=%s AND g.instance_id=%s AND (
+               g.goal_id=(SELECT t.goal_id FROM goal_tasks t WHERE t.task_id=%s
+                   AND t.user_id=g.user_id AND t.instance_id=g.instance_id)
+               OR g.goal_id=(SELECT p.goal_id FROM personalized_procedures p WHERE p.variant_id=%s
+                   AND p.user_id=g.user_id AND p.instance_id=g.instance_id))
+           ORDER BY g.goal_id FOR SHARE""",
+        (actor.user_id,instance_id,run["task_id"],run["variant_id"]))
+    if any(row["status"]=="ACHIEVED" for row in cur.fetchall()):
+        raise VersionConflict("Goal is closed; explicit reopening required")
+
+
 def _step_admission(cur, actor, cmd, *, allow_finished: bool=False,
                     allow_inactive_correction: bool=False):
     run=_run(cur,actor,cmd.instance_id,cmd.run_id)
@@ -149,6 +170,8 @@ def _step_admission(cur, actor, cmd, *, allow_finished: bool=False,
         raise VersionConflict("procedure run is terminal")
     if run["status"]=="PAUSED" and not allow_inactive_correction:
         raise VersionConflict("resume procedure before recording new step progress")
+    if not allow_inactive_correction:
+        _require_run_goal_not_achieved(cur,actor,cmd.instance_id,run)
     step=_step(cur,cmd.run_id,cmd.step_id)
     if step["version"]!=cmd.expected_step_version:
         raise VersionConflict("procedure step version changed")
@@ -161,6 +184,9 @@ def start_procedure_run(connection: Connection, actor: TrustedActor,
     def apply(cur,receipt):
         persona=_current_persona(cur,actor,command.instance_id)
         definition=_definition(cur,command.template_id,command.template_version,persona)
+        # Match the Task graph -> Goal lock order even for variant-only runs.
+        if command.task_id is not None or command.variant_id is not None:
+            _graph_read_lock(cur,actor,command.instance_id)
         if command.variant_id is not None:
             cur.execute(
                 """SELECT p.template_id,p.persona_id,p.goal_id,p.strategy_id,
@@ -190,7 +216,6 @@ def start_procedure_run(connection: Connection, actor: TrustedActor,
         if command.task_id is not None:
             # A tracked method is allowed only for an actionable USER task.
             # This does not authorize any AGENT tool execution.
-            _graph_read_lock(cur,actor,command.instance_id)
             task=_task(cur,actor,command.instance_id,command.task_id,lock="SHARE")
             _active_goal_chain(cur,actor,command.instance_id,task["goal_id"])
             if (task["status"]!="PLANNED" or task["suspended"]):
@@ -459,6 +484,7 @@ def _status_apply(cur,actor,command,receipt):
     if old not in eligible:
         raise VersionConflict("invalid procedure run status transition")
     if command.action in ("FINISH","RESUME"):
+        _require_run_goal_not_achieved(cur,actor,command.instance_id,run)
         require_current(cur,actor.user_id,command.instance_id,"run",run["run_id"])
         cur.execute(
             """SELECT status,executor FROM procedure_run_steps WHERE run_id=%s""",

@@ -466,3 +466,7 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 ### P3-F1.2c.1 candidate (Goal outcome assessment)
 
 [Outcome assessment](p3-f12c1-goal-outcome-assessment.md) builds on merged PR #182 (both final CI workflows passed). Explicit window-bound Goal review and independently qualified one-time result evidence, with revision/supersession. Terminal lifecycle c.2 remains separate. CI and review pending.
+
+### P3-F1.2c.2 candidate (one-time Goal lifecycle)
+
+[Goal closure and reopening](p3-f12c2-goal-lifecycle-closure.md) builds on merged PR #183 and green final CI. Explicit one-time declaration and leaf-goal closure pin current MET evidence; stale evidence keeps work closed pending explicit reopening. CI and review pending; no recurring auto-termination or gate promotion.
