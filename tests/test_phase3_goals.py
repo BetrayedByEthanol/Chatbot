@@ -1704,3 +1704,175 @@ def test_goal_evidence_withdrawal_preserves_approved_goal(dsn,change):
         assert conn.execute("SELECT source_quote FROM goal_evidence WHERE evidence_id=%s",
                             (cmd.evidence_id,)).fetchone()==(cmd.evidence_quote,)
     assert call(dsn,record_goal_evidence,actor(user),cmd).replayed
+
+# P3-F1.2c.1 — Outcome review is not Goal lifecycle completion.
+def outcome_window(dsn,goal_id):
+    from persona_agent.goal_contracts import GoalOutcomeWindow
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        start,end=conn.execute(
+            "SELECT created_at,clock_timestamp() FROM goal_records WHERE goal_id=%s",
+            (goal_id,)).fetchone()
+    return GoalOutcomeWindow(start_at=start,end_at=end)
+
+
+def outcome_review(dsn,user,instance,conversation,goal,version,window,**changes):
+    from persona_agent.goal_contracts import ReviewGoalOutcomeCommand
+    source=turn(dsn,user,instance,conversation,"Review the goal's outcome for this exact window.")
+    fields=dict(instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+                conversation_id=conversation,evidence_turn_id=source.turn_id,
+                evidence_quote="Review the goal's outcome for this exact window.",
+                goal_id=goal,expected_goal_version=version,window=window,
+                basis="USER_REPORTS",disposition="MET")
+    fields.update(changes)
+    return ReviewGoalOutcomeCommand(**fields)
+
+
+def outcome_report(dsn,user,instance,conversation,goal,version,text,kind):
+    source=turn(dsn,user,instance,conversation,text)
+    cmd=RecordGoalEvidenceCommand(instance_id=instance,expected_generation=1,
+        idempotency_key=uuid4().hex,conversation_id=conversation,evidence_turn_id=source.turn_id,
+        evidence_quote=text,goal_id=goal,expected_goal_version=version,
+        evidence_kind=kind,evidence_id=uuid4())
+    return cmd,call(dsn,record_goal_evidence,actor(user),cmd)
+
+
+def test_goal_review_requires_all_window_evidence_and_explicit_reassessment(dsn):
+    from persona_agent.goal_contracts import ReadGoalOutcome
+    from persona_agent.goal_outcome import review_goal_outcome,read_goal_outcome
+    from workflow_evidence_helpers import link_memory,invalidate
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source=turn(dsn,user,instance,conv,"I want to improve my eating habits.")
+    goal,_,_=root(dsn,user,instance,conv,source)
+    first,progress=outcome_report(dsn,user,instance,conv,goal,1,
+                                  "I met my meal target this week.","SUCCESS_REPORTED")
+    contrary,progress=outcome_report(dsn,user,instance,conv,goal,progress.goal_version,
+                                     "Actually I missed the agreed target.","OBSTACLE")
+    saved=link_memory(dsn,user,instance,conv,contrary.evidence_turn_id)
+    window=outcome_window(dsn,goal)
+    read=ReadGoalOutcome(instance_id=instance,goal_id=goal,window=window)
+    initial=call(dsn,read_goal_outcome,actor(user),read)
+    assert initial.state=="NO_ASSESSMENT" and initial.disposition=="UNKNOWN"
+    partial=outcome_review(dsn,user,instance,conv,goal,progress.goal_version,window,
+                           report_ids=(first.evidence_id,))
+    with pytest.raises(VersionConflict):
+        call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,partial))
+    review=outcome_review(dsn,user,instance,conv,goal,progress.goal_version,window,
+                          disposition="NOT_MET",report_ids=(first.evidence_id,contrary.evidence_id))
+    with pytest.raises(PermissionDenied):
+        call(dsn,review_goal_outcome,actor(user),review)
+    approved=authorize(dsn,user,instance,review)
+    result=call(dsn,review_goal_outcome,actor(user),approved)
+    assert call(dsn,review_goal_outcome,actor(user),approved).replayed
+    view=call(dsn,read_goal_outcome,actor(user),read)
+    assert view.disposition=="NOT_MET" and view.epistemic_status=="USER_CONFIRMED"
+    assert view.assessment_id==result.entity_id and view.goal_status=="ACTIVE"
+    assert not view.dispatch_authorized and not view.goal_completion_changed
+    # Source withdrawal cannot convert historical negative to success.
+    invalidate(dsn,user,instance,saved)
+    stale=call(dsn,read_goal_outcome,actor(user),read)
+    assert stale.state=="REQUIRES_REASSESSMENT" and stale.disposition=="UNKNOWN"
+    assert stale.recorded_disposition=="NOT_MET" and not stale.report_ids
+    replacement=outcome_review(dsn,user,instance,conv,goal,result.goal_version,window,
+        disposition="UNKNOWN",basis="INSUFFICIENT_EVIDENCE",report_ids=(first.evidence_id,),
+        expected_previous_assessment_id=result.entity_id)
+    second=call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,replacement))
+    current=call(dsn,read_goal_outcome,actor(user),read)
+    assert current.state=="CURRENT" and current.disposition=="UNKNOWN"
+    assert current.assessment_id==second.entity_id
+    assert call(dsn,list_goals,actor(user),instance)[0].status=="ACTIVE"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM goal_outcome_assessments WHERE goal_id=%s",(goal,)
+        ).fetchone()==(2,)
+        assert conn.execute(
+            "SELECT previous_assessment_id FROM goal_outcome_assessments WHERE assessment_id=%s",
+            (second.entity_id,)).fetchone()==(result.entity_id,)
+
+
+def test_goal_review_rejects_future_window_wrong_scope_and_stale_version(dsn):
+    from persona_agent.goal_contracts import GoalOutcomeWindow,ReadGoalOutcome
+    from persona_agent.goal_outcome import review_goal_outcome,read_goal_outcome
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source=turn(dsn,user,instance,conv,"I want to improve my eating habits.")
+    goal,_,_=root(dsn,user,instance,conv,source)
+    window=outcome_window(dsn,goal)
+    future=GoalOutcomeWindow(start_at=window.start_at,end_at=window.end_at+timedelta(days=1))
+    command=outcome_review(dsn,user,instance,conv,goal,1,future,
+                           basis="INSUFFICIENT_EVIDENCE",disposition="UNKNOWN")
+    with pytest.raises(VersionConflict):
+        call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,command))
+    with pytest.raises(PermissionDenied):
+        call(dsn,read_goal_outcome,actor(uuid4()),
+             ReadGoalOutcome(instance_id=instance,goal_id=goal,window=window))
+    review=outcome_review(dsn,user,instance,conv,goal,1,window,
+                          basis="INSUFFICIENT_EVIDENCE",disposition="UNKNOWN")
+    first=authorize(dsn,user,instance,review)
+    other=outcome_review(dsn,user,instance,conv,goal,1,window,
+                         basis="INSUFFICIENT_EVIDENCE",disposition="UNKNOWN")
+    second=authorize(dsn,user,instance,other)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        def commit(c):
+            try:
+                return call(dsn,review_goal_outcome,actor(user),c)
+            except VersionConflict:
+                return None
+        assert sum(r is not None for r in pool.map(commit,(first,second)))==1
+
+def test_goal_review_cannot_extend_parent_window(dsn):
+    from persona_agent.goal_contracts import GoalOutcomeWindow
+    from persona_agent.goal_outcome import review_goal_outcome
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source=turn(dsn,user,instance,conv,"Review my main and intermediate goals later.")
+    # Parent has a future evaluation start, child has no narrower dates.
+    parent=CreateGoalCommand(instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+        conversation_id=conv,evidence_turn_id=source.turn_id,
+        evidence_quote="Review my main and intermediate goals later.",
+        goal_id=uuid4(),title="Main outcome",desired_outcome="Improve my skill",
+        success_criterion="Agreed independent skill review",horizon="MEDIUM",
+        evaluation_start_at=datetime.now(timezone.utc)+timedelta(days=1))
+    call(dsn,create_goal,actor(user),authorize(dsn,user,instance,parent))
+    child_source=turn(dsn,user,instance,conv,"Add the intermediate goal.")
+    child=CreateGoalCommand(instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+        conversation_id=conv,evidence_turn_id=child_source.turn_id,evidence_quote="Add the intermediate goal.",
+        goal_id=uuid4(),parent_goal_id=parent.goal_id,expected_parent_version=1,
+        title="Intermediate outcome",desired_outcome="Practice the skill",
+        success_criterion="User reviews the practice session",horizon="SHORT")
+    call(dsn,create_goal,actor(user),authorize(dsn,user,instance,child))
+    review=outcome_review(dsn,user,instance,conv,child.goal_id,1,outcome_window(dsn,child.goal_id),
+                          disposition="UNKNOWN",basis="INSUFFICIENT_EVIDENCE")
+    with pytest.raises(VersionConflict):
+        call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,review))
+
+
+def test_new_report_recorded_after_assessment_requires_reassessment(dsn):
+    from persona_agent.goal_contracts import ReadGoalOutcome
+    from persona_agent.goal_outcome import read_goal_outcome,review_goal_outcome
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source=turn(dsn,user,instance,conv,"I want to improve my eating habits.")
+    goal,_,_=root(dsn,user,instance,conv,source)
+    # Authenticated evidence existed in the interval, but Goal owner has not
+    # recorded it when the initial UNKNOWN assessment is reviewed.
+    later=turn(dsn,user,instance,conv,"I did not meet my meal target.")
+    window=outcome_window(dsn,goal)
+    cmd=outcome_review(dsn,user,instance,conv,goal,1,window,
+                       disposition="UNKNOWN",basis="INSUFFICIENT_EVIDENCE")
+    saved=call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,cmd))
+    read=ReadGoalOutcome(instance_id=instance,goal_id=goal,window=window)
+    assert call(dsn,read_goal_outcome,actor(user),read).state=="CURRENT"
+    evidence=RecordGoalEvidenceCommand(instance_id=instance,expected_generation=1,
+        idempotency_key=uuid4().hex,conversation_id=conv,evidence_turn_id=later.turn_id,
+        evidence_quote="I did not meet my meal target.",goal_id=goal,expected_goal_version=saved.goal_version,
+        evidence_kind="OBSTACLE",evidence_id=uuid4())
+    result=call(dsn,record_goal_evidence,actor(user),evidence)
+    stale=call(dsn,read_goal_outcome,actor(user),read)
+    assert stale.state=="REQUIRES_REASSESSMENT" and stale.disposition=="UNKNOWN"
+    replacement=outcome_review(dsn,user,instance,conv,goal,result.goal_version,window,
+        disposition="NOT_MET",report_ids=(evidence.evidence_id,),
+        expected_previous_assessment_id=saved.entity_id)
+    call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,replacement))
+    current=call(dsn,read_goal_outcome,actor(user),read)
+    assert current.disposition=="NOT_MET" and current.epistemic_status=="USER_CONFIRMED"

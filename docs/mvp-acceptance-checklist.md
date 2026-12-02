@@ -670,3 +670,5 @@ Current sequence (2 December): maintain BASE regression; P2-F1–F3 and R1.1–R
 [P3-F1.2a candidate](p3-f12a-task-outcome-qualification.md) adds bounded internal Task outcome qualification with no status change or permission grant. PR #180's two technical workflows passed; F1.2a local database tests unavailable, CI pending. No acceptance gate promotion.
 
 [P3-F1.2b candidate](p3-f12b-durable-task-completion.md): PR #181 technical CI passed. Migration 0078 and mixed evidence owner acceptance require fresh PostgreSQL/CI validation; no formal acceptance or deployment waiver.
+
+[P3-F1.2c.1 candidate](p3-f12c1-goal-outcome-assessment.md): PR #182 final technical CI passed. Migration 0079 and window-bound Goal assessment require fresh CI and review. Formal Phase 2/3 exit and deployment gates unchanged.

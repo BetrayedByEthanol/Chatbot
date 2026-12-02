@@ -844,7 +844,7 @@ def test_reconfirmed_prerequisite_does_not_revive_old_agent_grant(dsn):
 
 # P3-F1.2a uses real owner-approved tasks, runs and operations. No direct
 # state mutation or injected result data in the qualification read.
-def qualified_staged(dsn, *, input_text=None, max_words=5):
+def qualified_staged(dsn, *, input_text=None, max_words=5, exact_goal=False):
     from persona_agent.task_contracts import CreateTaskCommand
     from persona_agent.task_state import create_task
     from persona_agent.task_outcome_contracts import TextStatisticsCriterion
@@ -855,7 +855,23 @@ def qualified_staged(dsn, *, input_text=None, max_words=5):
     )
     user,_,instance,conv,template=published(dsn,defined=method)
     configured_pool(dsn)
-    goal=make_goal(dsn,user,instance,conv)
+    if exact_goal:
+        from persona_agent.goal_contracts import CreateGoalCommand
+        from persona_agent.goal_outcome import one_time_text_statistics_goal_fields
+        from persona_agent.goal_state import create_goal
+        from test_phase3_goals import authorize
+        source=turn(dsn,user,instance,conv,"Obtain the exact local text statistics once.")
+        goal_command=CreateGoalCommand(
+            instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+            conversation_id=conv,evidence_turn_id=source.turn_id,
+            evidence_quote="Obtain the exact local text statistics once.",
+            goal_id=uuid4(),title="Obtain exact text statistics",horizon="SHORT",
+            **one_time_text_statistics_goal_fields(criterion),
+        )
+        call(dsn,create_goal,actor(user),authorize(dsn,user,instance,goal_command))
+        goal=goal_command.goal_id
+    else:
+        goal=make_goal(dsn,user,instance,conv)
     text="Create a task to return these exact text statistics."
     source=turn(dsn,user,instance,conv,text)
     task=CreateTaskCommand(
@@ -1016,8 +1032,8 @@ def accept_task(dsn,user,command):
         TrustedPlatformActor(user_id=user,source_id="task.outcome_verification.v1"),command)
 
 
-def completed_candidate(dsn,*,wrong=False):
-    user,instance,conv,goal,task,run,criterion=qualified_staged(dsn)
+def completed_candidate(dsn,*,wrong=False,exact_goal=False):
+    user,instance,conv,goal,task,run,criterion=qualified_staged(dsn,exact_goal=exact_goal)
     cmd=authorization(dsn,user,instance,conv,run)
     call(dsn,schedule_agent_step,actor(user),cmd)
     kwargs={"executor":lambda *_:"Not the registered deterministic output"} if wrong else {}
@@ -1225,3 +1241,41 @@ def test_task_acceptance_revalidates_memory_after_qualification(dsn,monkeypatch)
                WHERE instance_id=%s AND idempotency_key=%s
                  AND command_type='goal.task.agent_completion.accept.v1'""",
             (instance,command.idempotency_key)).fetchone()==(0,)
+
+@pytest.mark.parametrize("exact_goal",[False,True])
+def test_goal_independent_assessment_requires_own_approved_criterion(dsn,exact_goal):
+    from persona_agent.goal_contracts import GoalAgentCompletionPin,ReadGoalOutcome
+    from persona_agent.goal_outcome import read_goal_outcome,review_goal_outcome
+    from test_phase3_goals import outcome_review,outcome_window,authorize
+    from persona_agent.goal_state import list_goals
+    from test_phase3_runs import correction
+    from persona_agent.procedure_run_state import correct_procedure_step
+    user,instance,conv,goal,task,run,command=completed_candidate(dsn,exact_goal=exact_goal)
+    completed=accept_task(dsn,user,command)
+    version=call(dsn,list_goals,actor(user),instance)[0].version
+    window=outcome_window(dsn,goal)
+    pin=GoalAgentCompletionPin(task_id=task,completion_id=completed.completion_id)
+    read=ReadGoalOutcome(instance_id=instance,goal_id=goal,window=window)
+    review=outcome_review(dsn,user,instance,conv,goal,version,window,
+        basis="VERIFIED_AGENT_TASK",agent_completion=pin,report_ids=())
+    approved=authorize(dsn,user,instance,review)
+    assert call(dsn,read_goal_outcome,actor(user),read).disposition=="UNKNOWN"
+    if not exact_goal:
+        with pytest.raises(VersionConflict):
+            call(dsn,review_goal_outcome,actor(user),approved)
+        assert call(dsn,read_goal_outcome,actor(user),read).state=="NO_ASSESSMENT"
+        return
+    accepted=call(dsn,review_goal_outcome,actor(user),approved)
+    view=call(dsn,read_goal_outcome,actor(user),read)
+    assert view.disposition=="MET" and view.epistemic_status=="INDEPENDENTLY_VERIFIED"
+    assert view.agent_completion==pin and view.assessment_id==accepted.entity_id
+    assert view.goal_status=="ACTIVE" and not view.goal_completion_changed
+    state=call(dsn,read_procedure_run,actor(user),instance,run)
+    step=state.steps[0]
+    fix=correction(dsn,user,instance,conv,run,state.version,step.step_id,step.version,
+                   step.last_step_event_id)
+    call(dsn,correct_procedure_step,actor(user),fix)
+    stale=call(dsn,read_goal_outcome,actor(user),read)
+    assert stale.state=="REQUIRES_REASSESSMENT" and stale.disposition=="UNKNOWN"
+    assert stale.recorded_disposition=="MET" and stale.agent_completion is None
+    assert call(dsn,list_goals,actor(user),instance)[0].status=="ACTIVE"

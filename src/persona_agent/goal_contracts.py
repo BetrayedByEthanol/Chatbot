@@ -81,6 +81,86 @@ class RecordGoalEvidenceCommand(GoalUserCommand):
     evidence_id:UUID
 
 
+class GoalOutcomeWindow(BaseModel):
+    """Closed observation window (source timestamps, end exclusive)."""
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    start_at:datetime
+    end_at:datetime
+
+    @model_validator(mode="after")
+    def ordered(self):
+        for value in (self.start_at,self.end_at):
+            if value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError("outcome window requires explicit timezone")
+        if self.end_at<=self.start_at:
+            raise ValueError("outcome window must increase")
+        return self
+
+
+class GoalAgentCompletionPin(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    task_id:UUID
+    completion_id:UUID
+
+
+GoalOutcomeDisposition=Literal["MET","NOT_MET","UNKNOWN"]
+GoalOutcomeBasis=Literal["USER_REPORTS","VERIFIED_AGENT_TASK","INSUFFICIENT_EVIDENCE"]
+
+
+class ReviewGoalOutcomeCommand(GoalUserCommand):
+    """Exact separate user approval of one Goal-owned assessment.
+
+    This is not a request to change Goal lifecycle, Task state, or strategy.
+    The verifier must derive independent evidence from owner records.
+    """
+    goal_id:UUID
+    expected_goal_version:int=Field(ge=1)
+    window:GoalOutcomeWindow
+    disposition:GoalOutcomeDisposition
+    basis:GoalOutcomeBasis
+    report_ids:tuple[UUID,...]=Field(default=(),max_length=16)
+    agent_completion:GoalAgentCompletionPin|None=None
+    expected_previous_assessment_id:UUID|None=None
+
+    @model_validator(mode="after")
+    def evidence_shape(self):
+        if len(set(self.report_ids))!=len(self.report_ids):
+            raise ValueError("duplicate goal evidence pins")
+        if self.basis=="VERIFIED_AGENT_TASK":
+            if self.disposition!="MET" or self.agent_completion is None or self.report_ids:
+                raise ValueError("independent result requires exact one-time criterion and Task pin")
+        elif self.basis=="USER_REPORTS":
+            if self.disposition=="UNKNOWN" or not self.report_ids or self.agent_completion is not None:
+                raise ValueError("reported outcome requires user evidence and explicit assessment")
+        elif self.disposition!="UNKNOWN" or self.agent_completion is not None:
+            raise ValueError("insufficient evidence is unknown, not failure")
+        return self
+
+
+class ReadGoalOutcome(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    instance_id:UUID
+    goal_id:UUID
+    window:GoalOutcomeWindow
+
+
+class GoalOutcomeView(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    goal_id:UUID
+    goal_version:int=Field(ge=1)
+    goal_status:GoalStatus
+    window:GoalOutcomeWindow
+    assessment_id:UUID|None=None
+    recorded_disposition:GoalOutcomeDisposition|None=None
+    disposition:GoalOutcomeDisposition="UNKNOWN"
+    epistemic_status:Literal["USER_CONFIRMED","INDEPENDENTLY_VERIFIED","UNKNOWN"]="UNKNOWN"
+    state:Literal["NO_ASSESSMENT","CURRENT","REQUIRES_REASSESSMENT"]
+    report_ids:tuple[UUID,...]=()
+    agent_completion:GoalAgentCompletionPin|None=None
+    goal_completion_changed:Literal[False]=False
+    dispatch_authorized:Literal[False]=False
+
+
 class ProposeGoalStrategyCommand(GoalUserCommand):
     goal_id:UUID
     strategy_id:UUID
@@ -152,7 +232,7 @@ class GoalCommandResult(BaseModel):
     event_id:UUID
     action:Literal[
         "GOAL_CREATED","STATUS_CHANGED","EVIDENCE_RECORDED",
-        "STRATEGY_PROPOSED","STRATEGY_SELECTED",
+        "STRATEGY_PROPOSED","STRATEGY_SELECTED","OUTCOME_REVIEWED",
     ]
     entity_id:UUID
     replayed:bool=False
@@ -202,7 +282,7 @@ def goal_action_approval_phrase(command:GoalUserCommand)->str:
     """
     if not isinstance(command,(
         CreateGoalCommand,SetGoalStatusCommand,SelectGoalStrategyCommand,
-        ResearchGoalStrategiesCommand,ProposeResearchStrategyCommand,
+        ResearchGoalStrategiesCommand,ProposeResearchStrategyCommand,ReviewGoalOutcomeCommand,
     )):
         raise ValueError("action does not require approval")
     payload=command.model_dump(
