@@ -203,6 +203,20 @@ def _evidence_current(cur,actor,lineage,window,report_ids,agent_pin):
     return True
 
 
+def _assessment_current(cur,actor,lineage,row):
+    """Shared exact-assessment predicate; caller owns Goal/graph/Memory fences."""
+    from .goal_contracts import GoalOutcomeWindow
+    goal=lineage[0]
+    window=GoalOutcomeWindow(start_at=row["window_start_at"],end_at=row["window_end_at"])
+    reports=_pinned_reports(cur,row)
+    pin=_pin(row)
+    return (row["objective_sha256"]==_digest(goal["desired_outcome"])
+        and row["criterion_sha256"]==_digest(goal["success_criterion"])
+        and source_current(cur,actor.user_id,goal["instance_id"],
+              row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"])
+        and _evidence_current(cur,actor,lineage,window,reports,pin))
+
+
 def review_goal_outcome(connection:Connection,actor:TrustedActor,
                         command:ReviewGoalOutcomeCommand)->GoalCommandResult:
     if type(command) is not ReviewGoalOutcomeCommand:
@@ -292,11 +306,7 @@ def read_goal_outcome(connection:Connection,actor:TrustedActor,
             lock_scope(cur,actor.user_id,command.instance_id)
             reports=_pinned_reports(cur,row)
             pin=_pin(row)
-            valid=(row["objective_sha256"]==_digest(goal["desired_outcome"])
-                and row["criterion_sha256"]==_digest(goal["success_criterion"])
-                and source_current(cur,actor.user_id,command.instance_id,
-                      row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"])
-                and _evidence_current(cur,actor,lineage,command.window,reports,pin))
+            valid=_assessment_current(cur,actor,lineage,row)
             historical=dict(assessment_id=row["assessment_id"],
                             recorded_disposition=row["disposition"])
             if not valid:

@@ -29,7 +29,7 @@ from .runtime import PermissionDenied, VersionConflict
 from .workflow_evidence import current as evidence_current,lock_scope,require_current,require_command_source
 from .task_state import (
     _active_goal_chain, _confirmation_state, _graph_read_lock, _graph_lock, _task,
-    require_current_recurring_window,
+    require_current_recurring_window, _require_goal_not_achieved,
 )
 
 
@@ -149,6 +149,8 @@ def _step_admission(cur, actor, cmd, *, allow_finished: bool=False,
         raise VersionConflict("procedure run is terminal")
     if run["status"]=="PAUSED" and not allow_inactive_correction:
         raise VersionConflict("resume procedure before recording new step progress")
+    if run["task_id"] is not None and not allow_inactive_correction:
+        _require_goal_not_achieved(cur,actor,cmd.instance_id,run["task_id"])
     step=_step(cur,cmd.run_id,cmd.step_id)
     if step["version"]!=cmd.expected_step_version:
         raise VersionConflict("procedure step version changed")
@@ -459,6 +461,8 @@ def _status_apply(cur,actor,command,receipt):
     if old not in eligible:
         raise VersionConflict("invalid procedure run status transition")
     if command.action in ("FINISH","RESUME"):
+        if run["task_id"] is not None:
+            _require_goal_not_achieved(cur,actor,command.instance_id,run["task_id"])
         require_current(cur,actor.user_id,command.instance_id,"run",run["run_id"])
         cur.execute(
             """SELECT status,executor FROM procedure_run_steps WHERE run_id=%s""",

@@ -1279,3 +1279,44 @@ def test_goal_independent_assessment_requires_own_approved_criterion(dsn,exact_g
     assert stale.state=="REQUIRES_REASSESSMENT" and stale.disposition=="UNKNOWN"
     assert stale.recorded_disposition=="MET" and stale.agent_completion is None
     assert call(dsn,list_goals,actor(user),instance)[0].status=="ACTIVE"
+
+def test_independently_achieved_goal_requires_finished_run_and_reopening(dsn):
+    from persona_agent.goal_lifecycle import declare_one_time_goal,close_achieved_goal,read_goal_lifecycle,reopen_achieved_goal
+    from persona_agent.goal_outcome import review_goal_outcome
+    from persona_agent.goal_contracts import GoalAgentCompletionPin
+    from test_phase3_goals import outcome_review,outcome_window,lifecycle_command,authorize
+    from persona_agent.goal_state import list_goals
+    from test_phase3_runs import correction
+    from persona_agent.procedure_run_state import correct_procedure_step
+    user,instance,conv,goal,task,run,command=completed_candidate(dsn,exact_goal=True)
+    completion=accept_task(dsn,user,command)
+    version=call(dsn,list_goals,actor(user),instance)[0].version
+    declare=lifecycle_command(dsn,user,instance,conv,goal,version,"declare")
+    declared=call(dsn,declare_one_time_goal,actor(user),authorize(dsn,user,instance,declare))
+    assessment=outcome_review(dsn,user,instance,conv,goal,declared.goal_version,outcome_window(dsn,goal),
+        basis="VERIFIED_AGENT_TASK",agent_completion=GoalAgentCompletionPin(
+            task_id=task,completion_id=completion.completion_id),report_ids=())
+    reviewed=call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,assessment))
+    close=lifecycle_command(dsn,user,instance,conv,goal,reviewed.goal_version,"close",
+                             assessment_id=reviewed.entity_id)
+    with pytest.raises(VersionConflict,match="outstanding Procedure"):
+        call(dsn,close_achieved_goal,actor(user),authorize(dsn,user,instance,close))
+    state=call(dsn,read_procedure_run,actor(user),instance,run)
+    run_status(dsn,user,instance,conv,run,state.version,"FINISH")
+    closed=call(dsn,close_achieved_goal,actor(user),authorize(dsn,user,instance,close))
+    effective=call(dsn,read_goal_lifecycle,actor(user),instance,goal)
+    assert effective.effective_achievement and effective.epistemic_status=="INDEPENDENTLY_VERIFIED"
+    state=call(dsn,read_procedure_run,actor(user),instance,run)
+    step=state.steps[0]
+    fix=correction(dsn,user,instance,conv,run,state.version,step.step_id,step.version,
+                   step.last_step_event_id)
+    call(dsn,correct_procedure_step,actor(user),fix)
+    stale=call(dsn,read_goal_lifecycle,actor(user),instance,goal)
+    assert stale.status=="ACHIEVED" and stale.needs_reassessment
+    assert not stale.effective_achievement
+    assert not call(dsn,list_tasks,actor(user),instance,goal)[0].actionable
+    reopen=lifecycle_command(dsn,user,instance,conv,goal,closed.goal_version,"reopen",
+                            closure_id=closed.entity_id,reason="The verified procedure evidence needs reassessment.")
+    call(dsn,reopen_achieved_goal,actor(user),authorize(dsn,user,instance,reopen))
+    assert call(dsn,read_goal_lifecycle,actor(user),instance,goal).status=="ACTIVE"
+    assert operation_row(dsn,command.operation_id)[0]=="COMPLETED"

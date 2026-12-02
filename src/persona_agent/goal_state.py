@@ -26,6 +26,7 @@ from .goal_contracts import (
     CreateGoalCommand,EvidenceView,GoalCommandResult,GoalUserCommand,GoalView,
     ProposeGoalStrategyCommand,ProposeResearchStrategyCommand,RecordGoalEvidenceCommand,
     SelectGoalStrategyCommand,SetGoalStatusCommand,StrategyView,ReviewGoalOutcomeCommand,
+    DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
     goal_action_approval_phrase,
 )
 from .operation_contracts import require_idle
@@ -224,6 +225,7 @@ def _command_in_transaction(
     if isinstance(command,(
         CreateGoalCommand,SetGoalStatusCommand,
         SelectGoalStrategyCommand,ProposeResearchStrategyCommand,ReviewGoalOutcomeCommand,
+        DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
     )):
         if conversational:
             from .goal_conversation import validate_conversational_approval
@@ -566,13 +568,14 @@ def set_goal_status(
 )->GoalCommandResult:
     """Only the authenticated user can pause/resume/abandon a goal.
 
-    No automatic ACHIEVED state exists: reported success is not verification.
+    ACHIEVED has a distinct evidence-bound closure/reopening contract.
     """
     def apply(cur,who,cmd,receipt):
         goal=_goal(cur,who,cmd.instance_id,cmd.goal_id)
         _version(goal,cmd.expected_goal_version)
         old=goal["status"]
-        if (old=="ABANDONED" or old==cmd.new_status
+        if (old in ("ABANDONED","ACHIEVED") or cmd.new_status not in ("ACTIVE","PAUSED","ABANDONED")
+            or old==cmd.new_status
             or (old=="ACTIVE" and cmd.new_status=="ACTIVE")
             or (old=="PAUSED" and cmd.new_status=="PAUSED")):
             raise VersionConflict("goal status transition is not actionable")
@@ -613,7 +616,9 @@ def record_goal_evidence(
     def apply(cur,who,cmd,receipt):
         goal=_goal(cur,who,cmd.instance_id,cmd.goal_id)
         _version(goal,cmd.expected_goal_version)
-        if goal["status"]!="ACTIVE":
+        # Historical corrections/new reports may challenge closed evidence;
+        # reporting never reopens a closed goal or creates work.
+        if goal["status"] not in ("ACTIVE","ACHIEVED"):
             raise VersionConflict("cannot record live progress on paused/abandoned goal")
         cur.execute(
             """SELECT 1 FROM goal_evidence
@@ -778,6 +783,8 @@ def list_goals(
                 """SELECT g.goal_id,g.parent_goal_id,g.depth,g.title,
                           g.desired_outcome,g.success_criterion,g.horizon,
                           g.status,g.version,g.creation_authority,
+                          CASE WHEN g.one_time_declaration_event_id IS NULL THEN 'UNSPECIFIED'
+                               ELSE 'ONE_TIME' END AS completion_policy,
                           (SELECT s.strategy_id FROM goal_strategy_selections s
                            WHERE s.goal_id=g.goal_id
                            ORDER BY s.goal_version DESC LIMIT 1)

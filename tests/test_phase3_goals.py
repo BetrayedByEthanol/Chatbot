@@ -1876,3 +1876,151 @@ def test_new_report_recorded_after_assessment_requires_reassessment(dsn):
     call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,replacement))
     current=call(dsn,read_goal_outcome,actor(user),read)
     assert current.disposition=="NOT_MET" and current.epistemic_status=="USER_CONFIRMED"
+
+# P3-F1.2c.2 — separately declared one-time lifecycle.
+def lifecycle_command(dsn,user,instance,conv,goal,version,kind,**changes):
+    from persona_agent.goal_contracts import (
+        DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
+    )
+    message="Please explicitly "+kind+" this one-time goal."
+    source=turn(dsn,user,instance,conv,message)
+    cls={"declare":DeclareOneTimeGoalCommand,"close":CloseAchievedGoalCommand,
+         "reopen":ReopenAchievedGoalCommand}[kind]
+    return cls(instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+        conversation_id=conv,evidence_turn_id=source.turn_id,evidence_quote=message,
+        goal_id=goal,expected_goal_version=version,**changes)
+
+
+def one_time_reported_goal(dsn):
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source=turn(dsn,user,instance,conv,"I want to finish this one-time household repair.")
+    command=CreateGoalCommand(instance_id=instance,expected_generation=1,
+        idempotency_key=uuid4().hex,conversation_id=conv,evidence_turn_id=source.turn_id,
+        evidence_quote="I want to finish this one-time household repair.",
+        goal_id=uuid4(),title="Repair the cupboard",desired_outcome="Cupboard door repaired",
+        success_criterion="User confirms the door closes properly",horizon="SHORT")
+    call(dsn,create_goal,actor(user),authorize(dsn,user,instance,command))
+    return user,instance,conv,command.goal_id
+
+
+def test_goal_closure_is_explicit_and_correction_never_automatically_reopens(dsn):
+    from persona_agent.goal_lifecycle import (
+        declare_one_time_goal,close_achieved_goal,reopen_achieved_goal,read_goal_lifecycle,
+    )
+    from persona_agent.goal_outcome import review_goal_outcome
+    from workflow_evidence_helpers import link_memory,invalidate
+    from test_phase3_tasks import make_task
+    user,instance,conv,goal=one_time_reported_goal(dsn)
+    report,recorded=outcome_report(dsn,user,instance,conv,goal,1,
+                                  "The repaired door now closes properly.","SUCCESS_REPORTED")
+    saved=link_memory(dsn,user,instance,conv,report.evidence_turn_id)
+    window=outcome_window(dsn,goal)
+    review=outcome_review(dsn,user,instance,conv,goal,recorded.goal_version,window,
+                          report_ids=(report.evidence_id,))
+    met=call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,review))
+    close=lifecycle_command(dsn,user,instance,conv,goal,met.goal_version,"close",
+                             assessment_id=met.entity_id)
+    with pytest.raises(VersionConflict,match="one-time declaration"):
+        call(dsn,close_achieved_goal,actor(user),authorize(dsn,user,instance,close))
+    declare=lifecycle_command(dsn,user,instance,conv,goal,met.goal_version,"declare")
+    with pytest.raises(PermissionDenied):
+        call(dsn,declare_one_time_goal,actor(user),declare)
+    declared=call(dsn,declare_one_time_goal,actor(user),authorize(dsn,user,instance,declare))
+    close=lifecycle_command(dsn,user,instance,conv,goal,declared.goal_version,"close",
+                             assessment_id=met.entity_id)
+    approved=authorize(dsn,user,instance,close)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results=list(pool.map(lambda _:call(dsn,close_achieved_goal,actor(user),approved),range(2)))
+    assert results[0].entity_id==results[1].entity_id and sum(r.replayed for r in results)==1
+    closed=results[0]
+    view=call(dsn,read_goal_lifecycle,actor(user),instance,goal)
+    assert view.status=="ACHIEVED" and view.effective_achievement
+    assert view.epistemic_status=="USER_CONFIRMED" and not view.dispatch_authorized
+    assert call(dsn,list_goals,actor(user),instance)[0].completion_policy=="ONE_TIME"
+    with pytest.raises(VersionConflict):
+        make_task(dsn,user,instance,conv,goal,closed.goal_version)
+    legacy=SetGoalStatusCommand(instance_id=instance,expected_generation=1,
+        idempotency_key=uuid4().hex,conversation_id=conv,evidence_turn_id=close.evidence_turn_id,
+        evidence_quote=close.evidence_quote,goal_id=goal,expected_goal_version=closed.goal_version,
+        new_status="ACTIVE")
+    with pytest.raises(VersionConflict):
+        call(dsn,set_goal_status,actor(user),authorize(dsn,user,instance,legacy))
+    invalidate(dsn,user,instance,saved)
+    stale=call(dsn,read_goal_lifecycle,actor(user),instance,goal)
+    assert stale.status=="ACHIEVED" and stale.needs_reassessment
+    assert not stale.effective_achievement and stale.epistemic_status=="UNKNOWN"
+    reopen=lifecycle_command(dsn,user,instance,conv,goal,closed.goal_version,"reopen",
+                            closure_id=closed.entity_id,reason="The reported repair was mistaken.")
+    reopened=call(dsn,reopen_achieved_goal,actor(user),authorize(dsn,user,instance,reopen))
+    assert call(dsn,read_goal_lifecycle,actor(user),instance,goal).status=="ACTIVE"
+    retry=lifecycle_command(dsn,user,instance,conv,goal,reopened.goal_version,"close",
+                             assessment_id=met.entity_id)
+    with pytest.raises(VersionConflict):
+        call(dsn,close_achieved_goal,actor(user),authorize(dsn,user,instance,retry))
+    fresh,_=outcome_report(dsn,user,instance,conv,goal,reopened.goal_version,
+                           "I fixed the door again; it now closes properly.","SUCCESS_REPORTED")
+    version=call(dsn,list_goals,actor(user),instance)[0].version
+    updated=outcome_review(dsn,user,instance,conv,goal,version,outcome_window(dsn,goal),
+                            report_ids=(fresh.evidence_id,))
+    assessed=call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,updated))
+    again=lifecycle_command(dsn,user,instance,conv,goal,assessed.goal_version,"close",
+                             assessment_id=assessed.entity_id)
+    final=call(dsn,close_achieved_goal,actor(user),authorize(dsn,user,instance,again))
+    assert final.entity_id!=closed.entity_id
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM goal_achievement_closures WHERE goal_id=%s",
+                            (goal,)).fetchone()==(2,)
+        assert conn.execute("SELECT count(*) FROM goal_achievement_reopenings WHERE goal_id=%s",
+                            (goal,)).fetchone()==(1,)
+
+
+def test_recurring_goal_cannot_be_declared_one_time(dsn):
+    from persona_agent.goal_lifecycle import declare_one_time_goal
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source=turn(dsn,user,instance,conv,"Complete 3 walks per week.")
+    command=CreateGoalCommand(instance_id=instance,expected_generation=1,
+        idempotency_key=uuid4().hex,conversation_id=conv,evidence_turn_id=source.turn_id,
+        evidence_quote="Complete 3 walks per week.",goal_id=uuid4(),title="Weekly walks",
+        desired_outcome="Complete 3 walks per week",success_criterion="Complete 3 walks per week",
+        horizon="MEDIUM")
+    call(dsn,create_goal,actor(user),authorize(dsn,user,instance,command))
+    declare=lifecycle_command(dsn,user,instance,conv,command.goal_id,1,"declare")
+    with pytest.raises(VersionConflict,match="recurring Goal"):
+        call(dsn,declare_one_time_goal,actor(user),authorize(dsn,user,instance,declare))
+    assert call(dsn,list_goals,actor(user),instance)[0].status=="ACTIVE"
+
+
+def test_goal_close_requires_retired_tasks_and_current_latest_assessment(dsn):
+    from persona_agent.goal_lifecycle import declare_one_time_goal,close_achieved_goal,read_goal_lifecycle
+    from persona_agent.goal_outcome import review_goal_outcome
+    from test_phase3_tasks import make_task,approve as approve_task
+    from persona_agent.task_state import cancel_task
+    from persona_agent.task_contracts import CancelTaskCommand
+    user,instance,conv,goal=one_time_reported_goal(dsn)
+    task,created,_=make_task(dsn,user,instance,conv,goal,1)
+    report,recorded=outcome_report(dsn,user,instance,conv,goal,2,
+                                   "The repaired door closes properly.","SUCCESS_REPORTED")
+    window=outcome_window(dsn,goal)
+    declare=lifecycle_command(dsn,user,instance,conv,goal,recorded.goal_version,"declare")
+    declared=call(dsn,declare_one_time_goal,actor(user),authorize(dsn,user,instance,declare))
+    review=outcome_review(dsn,user,instance,conv,goal,declared.goal_version,window,
+                           report_ids=(report.evidence_id,))
+    assessed=call(dsn,review_goal_outcome,actor(user),authorize(dsn,user,instance,review))
+    close=lifecycle_command(dsn,user,instance,conv,goal,assessed.goal_version,"close",
+                             assessment_id=assessed.entity_id)
+    with pytest.raises(VersionConflict,match="outstanding Task"):
+        call(dsn,close_achieved_goal,actor(user),authorize(dsn,user,instance,close))
+    source=turn(dsn,user,instance,conv,"Cancel the remaining unnecessary work.")
+    cancel=CancelTaskCommand(instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+        conversation_id=conv,evidence_turn_id=source.turn_id,evidence_quote="Cancel the remaining unnecessary work.",
+        task_id=task,expected_task_version=created.version)
+    call(dsn,cancel_task,actor(user),approve_task(dsn,user,instance,cancel))
+    closed=call(dsn,close_achieved_goal,actor(user),authorize(dsn,user,instance,close))
+    # A new contradictory report is admitted as evidence, not execution.
+    _,reported=outcome_report(dsn,user,instance,conv,goal,closed.goal_version,
+                              "The door has stopped closing properly again.","OBSTACLE")
+    stale=call(dsn,read_goal_lifecycle,actor(user),instance,goal)
+    assert stale.goal_version==reported.goal_version and stale.status=="ACHIEVED"
+    assert stale.needs_reassessment and not stale.effective_achievement

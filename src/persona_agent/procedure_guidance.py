@@ -12,9 +12,9 @@ from .procedure_run_contracts import (
     RecordProcedureStepCommand,AcknowledgeProcedureInstructionCommand,
     SetProcedureRunStatusCommand,ProcedureRunResult,
 )
-from .runtime import PermissionDenied
+from .runtime import PermissionDenied,VersionConflict
 from .workflow_evidence import current as evidence_current
-from .task_state import _graph_read_lock,_graph_lock,_confirmation_state
+from .task_state import _graph_read_lock,_graph_lock,_confirmation_state,_require_goal_not_achieved
 
 _FINISHED={"USER_CONFIRMED","VERIFIED"}
 _TERMINAL={"USER_CONFIRMED","CANCELLED"}
@@ -290,6 +290,10 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
         if not evidence_current(cur,actor.user_id,context.instance_id,"run",run_id):
             return "The recorded procedure evidence requires reassessment. No step was changed."
         if run["task_id"] is not None:
+            try:
+                _require_goal_not_achieved(cur,actor,context.instance_id,run["task_id"])
+            except VersionConflict:
+                return "The associated goal is closed. Reopen it explicitly before continuing work."
             unmet,_,_,_=_confirmation_state(cur,actor,context.instance_id,[run["task_id"]])
             if unmet.get(run["task_id"]):
                 return "A task prerequisite requires reassessment. No step was changed."
