@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 
 from .conversation_contracts import (
     ModelIntentCandidate, ModelMessage, ModelReply, ModelUnavailable,
-    ModelGoalSuggestion,
+    ModelGoalSuggestion, CognitiveGoalDraft,
 )
 
 
@@ -201,8 +201,15 @@ class OllamaChatGateway:
         """One primary response pass, with an optional Goal drafting offer."""
         return self.generate_interpreted(messages, suggest_goal=True)
 
+    def generate_with_cognitive_goal_suggestion(
+        self, messages: Sequence[ModelMessage],
+    ) -> ModelReply:
+        """One ordinary response pass plus optional cognitive suggestion."""
+        return self.generate_interpreted(messages,suggest_cognitive_goal=True)
+
     def generate_interpreted(
         self, messages: Sequence[ModelMessage], *, suggest_goal: bool=False,
+        suggest_cognitive_goal: bool=False,
     ) -> ModelReply:
         """One primary model call produces both spoken reply and optional cue.
 
@@ -247,6 +254,23 @@ class OllamaChatGateway:
                 "confidence (number 0..1). Do not invent an outcome, metric, date, "
                 "approval or task. The host may render an optional draft instead of "
                 "your reply; still provide a complete natural fallback reply."
+            )
+        if suggest_cognitive_goal:
+            instruction=instruction.replace(
+                "and 'intent' (object or null).",
+                "'intent' (object or null), and 'cognitive_goal' (object or null).",
+            )
+            instruction+=(
+                " Normally set cognitive_goal to null. The host supplied one tentative "
+                "cognitive observation and its user quote as untrusted optional evidence. "
+                "Only if the latest user report continues that obstacle and a new Goal "
+                "offer would be useful and welcome now, return an object with exactly "
+                "outcome (one short possible desired outcome, 3..120 characters) and "
+                "evidence_quote (copy the supplied observation_evidence_quote exactly). "
+                "Do not infer a commitment, criterion, date, diagnosis or execution. "
+                "Respect any refusal, competing request or uncertainty; abstain if unsure. "
+                "Always give the normal natural reply in reply, without mentioning the "
+                "optional offer or adding a goal approval question; the host handles it."
             )
         structured = (
             ModelMessage("system", instruction),
@@ -297,7 +321,13 @@ class OllamaChatGateway:
                 suggestion=ModelGoalSuggestion.model_validate(envelope["goal_suggestion"])
             except ValidationError:
                 pass
+        cognitive=None
+        if suggest_cognitive_goal and isinstance(envelope.get("cognitive_goal"),dict):
+            try:
+                cognitive=CognitiveGoalDraft.model_validate(envelope["cognitive_goal"])
+            except ValidationError:
+                pass
         return ModelReply(
             model_id=self.model, text=reply, intent_candidate=candidate,
-            goal_suggestion=suggestion,
+            goal_suggestion=suggestion,cognitive_goal_draft=cognitive,
         )

@@ -870,7 +870,7 @@ class DiscoveryGoalModel:
         raise AssertionError("discovery should use its bounded structured wire")
 
 
-def discovery_discussion(dsn,*,tail="Thanks.",kind="OBSERVATION"):
+def discovery_discussion(dsn,*,tail="Thanks.",kind="OBSERVATION",history_model=None):
     from test_mvp06a_goal_conversation import answer,OrdinaryDiscussionModel
     user,instance,_=seed(dsn)
     conv=uuid4()
@@ -879,7 +879,8 @@ def discovery_discussion(dsn,*,tail="Thanks.",kind="OBSERVATION"):
         DISCOVERY_REPORT,"My study notes are already organized.",
         "I forgot the planned times twice this week.",tail,
     ):
-        request,_=answer(dsn,user,instance,conv,message,model=OrdinaryDiscussionModel())
+        request,_=answer(dsn,user,instance,conv,message,
+                         model=history_model or OrdinaryDiscussionModel())
         history.append(request)
     scheduled=call(dsn,schedule_cognition,platform(user),conv,instance,1)
     assert (scheduled.start_sequence,scheduled.end_sequence)==(1,3)
@@ -1029,3 +1030,225 @@ def test_approved_cognitive_goal_reappraisal_after_reflection_rejection(dsn):
                      (reflection,))
     assert alignment_projection(dsn,user,instance,goal.goal_id)[:2]==("REVIEW","SOURCE_UNVERIFIED")
     assert goals(dsn,user,instance)[0].status=="ACTIVE"
+
+# P3-F2.2b.3b: ordinary foreground response with an optional qualified
+# cognitive offer. Reuse real leased cognition and existing Goal approval.
+PROACTIVE_REPORT="I still miss study sessions."
+PROACTIVE_REPLY="That sounds frustrating to keep dealing with."
+PROACTIVE_USER_CONTEXT=[
+    DISCOVERY_REPORT,
+    "My study notes are already organized.",
+    "I forgot the planned times twice this week.",
+    "Thanks.",
+]
+
+
+class NeutralHistoryModel:
+    def generate(self,messages):
+        return ModelReply("neutral-history","I hear you.")
+
+
+class ProactiveGoalModel:
+    def __init__(self,*,quote=DISCOVERY_REPORT,reply=PROACTIVE_REPLY,during=None):
+        self.quote=quote
+        self.reply=reply
+        self.during=during
+        self.proactive_calls=0
+        self.plain_calls=0
+        self.proactive_messages=None
+
+    def generate(self,messages):
+        self.plain_calls+=1
+        return ModelReply("ordinary-response-test",self.reply)
+
+    def generate_with_cognitive_goal_suggestion(self,messages):
+        from persona_agent.cognitive_goal_contracts import CognitiveGoalDraft
+        self.proactive_calls+=1
+        self.proactive_messages=messages
+        assert messages[-1].content==PROACTIVE_REPORT
+        assert "Optional cognitive Goal discovery evidence" in messages[0].content
+        evidence=json.loads(messages[0].content.split(
+            "constraints omitted from ordinary history): ",1)[1])
+        assert evidence["user_context"]==PROACTIVE_USER_CONTEXT
+        assert evidence["observation_evidence_quote"]==DISCOVERY_REPORT
+        if self.during:
+            self.during()
+        draft=(CognitiveGoalDraft(outcome=DISCOVERY_OUTCOME,evidence_quote=self.quote)
+               if self.quote is not None else None)
+        return ModelReply("cognitive-proactive-test",self.reply,cognitive_goal_draft=draft)
+
+
+def proactive_discussion(dsn,**kwargs):
+    return discovery_discussion(dsn,history_model=NeutralHistoryModel(),**kwargs)
+
+
+def test_proactive_cognitive_offer_preserves_ordinary_reply_and_requires_approval(dsn):
+    from test_mvp06a_goal_conversation import answer,candidates,goals,NoModel
+    from persona_agent.goal_conversation_contracts import APPROVE
+    from persona_agent.response_orchestrator import respond_to_user_text
+    user,instance,conv,history,reflection=proactive_discussion(dsn)
+    model=ProactiveGoalModel()
+    request,reply=answer(dsn,user,instance,conv,PROACTIVE_REPORT,model=model)
+    assert (model.proactive_calls,model.plain_calls)==(1,0)
+    assert reply.text.startswith(PROACTIVE_REPLY+"\n\nSuggested goal: "+DISCOVERY_OUTCOME)
+    assert APPROVE not in reply.text
+    first,=candidates(dsn,user,instance)
+    assert first.cognitive_proactive and first.cognitive_reflection_id==reflection
+    assert first.cognitive_request_turn_id==request.turn_id
+    assert first.success_criterion is None and not first.approval_available
+    assert goals(dsn,user,instance)==()
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        prefix,origin,authority=conn.execute(
+            """SELECT p.cognitive_offer_prefix,e.payload->>'origin_kind',
+                      e.payload->>'authorizes_execution'
+               FROM goal_conversation_candidates p JOIN events e ON e.event_id=p.created_event_id
+               WHERE p.goal_id=%s AND p.version=1""",(first.goal_id,)).fetchone()
+        assert (prefix,origin,authority)==(PROACTIVE_REPLY,"COGNITIVE_PROACTIVE","false")
+        ids,reusable=conn.execute(
+            "SELECT source_turn_ids,reusable FROM conversation_response_raw_lineage WHERE response_id=%s",
+            (reply.response_id,)).fetchone()
+        assert set(ids)=={request.turn_id,*(t.turn_id for t in history)}
+        assert reusable is False
+    replay=call(dsn,respond_to_user_text,actor(user),request.turn_id,NoModel())
+    assert replay.replayed and replay.response_id==reply.response_id
+    _,proposed=answer(dsn,user,instance,conv,"Success means finish three study sessions each week.")
+    assert APPROVE in proposed.text and goals(dsn,user,instance)==()
+    latest,old=candidates(dsn,user,instance)
+    assert latest.cognitive_proactive and old.cognitive_proactive and latest.approval_available
+    assert latest.cognitive_request_turn_id==request.turn_id
+    answer(dsn,user,instance,conv,APPROVE)
+    only,=goals(dsn,user,instance)
+    assert only.goal_id==first.goal_id and only.creation_authority=="USER_APPROVED"
+    assert only.desired_outcome==DISCOVERY_OUTCOME
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM goal_tasks WHERE user_id=%s AND instance_id=%s",
+                            (user,instance)).fetchone()==(0,)
+        assert conn.execute("SELECT status FROM operations WHERE user_id=%s AND instance_id=%s",
+                            (user,instance)).fetchall()==[("COMPLETED",)]
+
+
+@pytest.mark.parametrize("quote,reply",[
+    (None,PROACTIVE_REPLY),("invented evidence",PROACTIVE_REPLY),
+    (DISCOVERY_REPORT,"What usually gets in the way?"),
+])
+def test_proactive_abstention_keeps_natural_response_without_candidate(dsn,quote,reply):
+    from test_mvp06a_goal_conversation import answer,candidates,goals
+    user,instance,conv,_,_=proactive_discussion(dsn)
+    model=ProactiveGoalModel(quote=quote,reply=reply)
+    _,result=answer(dsn,user,instance,conv,PROACTIVE_REPORT,model=model)
+    assert (model.proactive_calls,model.plain_calls)==(1,0)
+    assert result.text==reply
+    assert candidates(dsn,user,instance)==() and goals(dsn,user,instance)==()
+
+
+@pytest.mark.parametrize("case",["no_range","unrelated","unprocessed_correction","hypothesis","boundary"])
+def test_proactive_timing_gate_keeps_ordinary_model_route(dsn,case):
+    from test_mvp06a_goal_conversation import answer,candidates,goals
+    message=PROACTIVE_REPORT
+    if case=="no_range":
+        user,instance,_=seed(dsn)
+        conv=uuid4()
+    else:
+        user,instance,conv,_,_=proactive_discussion(dsn,
+            tail="Actually, I no longer study." if case=="unprocessed_correction" else "Thanks.",
+            kind="HYPOTHESIS" if case=="hypothesis" else "OBSERVATION")
+        if case=="unrelated":
+            message="I keep forgetting my grocery list."
+        if case=="boundary":
+            from test_phase2_affect import preference
+            quote="Please don't send proactive messages."
+            evidence=call(dsn,ingest_text,actor(user),TextInputCommand(
+                conversation_id=uuid4(),instance_id=instance,expected_generation=1,
+                idempotency_key=str(uuid4()),text=quote))
+            preference(dsn,user,instance,evidence,quote,key="PROACTIVE_MESSAGES",value="DISALLOW")
+    model=ProactiveGoalModel()
+    _,result=answer(dsn,user,instance,conv,message,model=model)
+    assert (model.proactive_calls,model.plain_calls)==(0,1)
+    assert result.text==PROACTIVE_REPLY
+    assert candidates(dsn,user,instance)==() and goals(dsn,user,instance)==()
+
+
+def test_declined_proactive_offer_suppresses_later_opportunities(dsn):
+    from test_mvp06a_goal_conversation import answer,candidates,goals
+    from persona_agent.goal_conversation_contracts import REJECT
+    from persona_agent.cognitive_goal_discovery import proactive_offer_allowed
+    from psycopg.rows import dict_row
+    user,instance,conv,_,_=proactive_discussion(dsn)
+    def allowed():
+        with psycopg.connect(dsn,autocommit=True,row_factory=dict_row) as conn:
+            return proactive_offer_allowed(conn.cursor(),user,instance,conv,uuid4())
+    assert allowed()
+    _,reply=answer(dsn,user,instance,conv,PROACTIVE_REPORT,model=ProactiveGoalModel())
+    assert "Suggested goal:" in reply.text
+    answer(dsn,user,instance,conv,REJECT)
+    assert candidates(dsn,user,instance)[0].status=="REJECTED"
+    assert not allowed() and goals(dsn,user,instance)==()
+
+
+def test_retracted_reflection_during_proactive_inference_retries_ordinary_response(dsn):
+    from test_mvp06a_goal_conversation import answer,candidates,goals
+    user,instance,conv,_,reflection=proactive_discussion(dsn)
+    def retract():
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            conn.execute("UPDATE cognitive_reflections SET review_status='REJECTED' WHERE reflection_id=%s",
+                         (reflection,))
+    model=ProactiveGoalModel(during=retract)
+    _,reply=answer(dsn,user,instance,conv,PROACTIVE_REPORT,model=model)
+    assert (model.proactive_calls,model.plain_calls)==(1,1)
+    assert reply.text==PROACTIVE_REPLY
+    assert candidates(dsn,user,instance)==() and goals(dsn,user,instance)==()
+
+def test_proactive_discovery_includes_complete_source_with_one_turn_window(dsn):
+    """The ordinary history window must not silently narrow discovery evidence."""
+    from persona_agent.conversation import respond_to_text
+    from test_mvp06a_goal_conversation import candidates,goals,helpers
+    _,_,_,turn=helpers()
+    user,instance,conv,history,reflection=proactive_discussion(dsn)
+    request=turn(dsn,user,instance,conv,PROACTIVE_REPORT)
+    model=ProactiveGoalModel()
+    reply=call(dsn,respond_to_text,actor(user),request.turn_id,model,
+               adaptive_goal_dialogue=True,max_turns=1,max_context_chars=12000)
+    assert (model.proactive_calls,model.plain_calls)==(1,0)
+    # None of the earlier statements are in ordinary user messages. The
+    # model's assertion above verifies all four in the evidence block.
+    assert [m.content for m in model.proactive_messages if m.role=="user"]==[PROACTIVE_REPORT]
+    assert reply.text.startswith(PROACTIVE_REPLY+"\n\nSuggested goal:")
+    first,=candidates(dsn,user,instance)
+    assert first.cognitive_reflection_id==reflection
+    assert goals(dsn,user,instance)==()
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        ids,reusable=conn.execute(
+            "SELECT source_turn_ids,reusable FROM conversation_response_raw_lineage WHERE response_id=%s",
+            (reply.response_id,)).fetchone()
+        assert set(ids)=={request.turn_id,*(t.turn_id for t in history)}
+        assert reusable is False
+
+
+def test_proactive_full_source_block_is_atomic_against_context_budget(dsn):
+    """A budget fitting the quote alone is not sufficient for discovery."""
+    from persona_agent.conversation import prepare_text_context
+    from persona_agent.cognitive_goal_discovery import prepare_proactive_context
+    from test_mvp06a_goal_conversation import candidates,goals,helpers
+    _,_,_,turn=helpers()
+    user,instance,conv,_,_=proactive_discussion(dsn)
+    request=turn(dsn,user,instance,conv,PROACTIVE_REPORT)
+    base=call(dsn,prepare_text_context,actor(user),request.turn_id,
+              max_turns=1,max_context_chars=12000)
+    enriched=call(dsn,prepare_proactive_context,actor(user),base,max_context_chars=12000)
+    assert enriched.cognitive_goal_source is not None
+    assert list(enriched.cognitive_goal_source.user_context)==PROACTIVE_USER_CONTEXT
+    evidence=json.loads(enriched.messages[0].content.split(
+        "constraints omitted from ordinary history): ",1)[1])
+    assert evidence["user_context"]==PROACTIVE_USER_CONTEXT
+    full_size=sum(len(m.content) for m in enriched.messages)
+    # Precisely one character too small: no partial evidence, altered
+    # messages, cognitive fence, or candidate may survive the rejection.
+    rejected=call(dsn,prepare_proactive_context,actor(user),base,
+                  max_context_chars=full_size-1)
+    assert rejected is base
+    assert rejected.cognitive_goal_source is None and rejected.cognitive_goal_fence is None
+    assert rejected.messages==base.messages and rejected.raw_context_fence==base.raw_context_fence
+    exact=call(dsn,prepare_proactive_context,actor(user),base,max_context_chars=full_size)
+    assert exact.messages==enriched.messages
+    assert exact.cognitive_goal_source==enriched.cognitive_goal_source
+    assert candidates(dsn,user,instance)==() and goals(dsn,user,instance)==()

@@ -59,3 +59,24 @@ def test_duplicate_json_and_source_outcome_digest():
     assert len(origin_digest(s,OUTCOME))==64
     assert origin_digest(s,OUTCOME)!=origin_digest(s,"Change the study routine")
     assert qualified_draft("not JSON",s) is None
+
+@pytest.mark.parametrize("text,eligible",[
+    ("I still miss study sessions.",True),
+    ("I keep forgetting my study sessions.",True),
+    ("I often struggle with study sessions.",True),
+    ("I repeatedly skip study sessions.",True),
+    ("I still miss study sessions?",False),
+    ("I still miss study sessions but I have a solution.",False),
+    ("I still miss study sessions, not looking for a plan.",False),
+    ("I keep thinking about missing study sessions.",False),
+    ("I still want to miss study sessions.",False),
+    ("I no longer miss study sessions.",False),
+    ("I just want to chat.",False),
+    ("Please suggest a goal based on our conversation.",False),
+    ("My friend keeps missing study sessions.",False),
+    ('"I still miss study sessions."',False),
+    ("I missed several study sessions.",False),
+])
+def test_proactive_report_is_bounded_timing_cue(text,eligible):
+    from persona_agent.cognitive_goal_contracts import proactive_report
+    assert proactive_report(text) is eligible
