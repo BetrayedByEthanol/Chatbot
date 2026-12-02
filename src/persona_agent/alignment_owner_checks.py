@@ -11,6 +11,7 @@ from .contracts import TrustedActor
 from .task_state import _confirmation_state, _graph_read_lock
 from .runtime import VersionConflict
 from .workflow_evidence import current as evidence_current
+from .goal_alignment import goal_alignment
 
 
 def _outcome(decision,reason,task,goal_versions=None,run=None,priority=1):
@@ -32,35 +33,11 @@ def validate_task_alignment(cur,user_id:UUID,instance_id:UUID,task:dict)->dict:
     eligible to pass the later P4-04 authority gate.
     """
     priority=0 if task["exclusive_only"] else 1
-    cur.execute(
-        """WITH RECURSIVE chain AS (
-             SELECT goal_id,parent_goal_id,status,version,created_event_id,
-                    source_turn_id,0 AS distance
-             FROM goal_records
-             WHERE user_id=%s AND instance_id=%s AND goal_id=%s
-             UNION ALL
-             SELECT g.goal_id,g.parent_goal_id,g.status,g.version,
-                    g.created_event_id,g.source_turn_id,c.distance+1
-             FROM chain c JOIN goal_records g ON g.goal_id=c.parent_goal_id
-             WHERE g.user_id=%s AND g.instance_id=%s AND c.distance < 6
-           )
-           SELECT c.*,e.trust_level AS source_trust,
-                  e.payload->>'source_turn_id' AS event_source
-           FROM chain c LEFT JOIN events e ON e.event_id=c.created_event_id
-           ORDER BY c.distance""",
-        (user_id,instance_id,task["goal_id"],user_id,instance_id),
-    )
-    goals=cur.fetchall()
-    versions={str(g["goal_id"]):g["version"] for g in goals}
-    if not goals or goals[0]["goal_id"]!=task["goal_id"] or len(goals)>6:
-        return _outcome("BLOCKED","GOAL_LINEAGE_INVALID",task,versions,priority=priority)
-    if (goals[-1]["parent_goal_id"] is not None
-        or len(set(g["goal_id"] for g in goals))!=len(goals)
-        or any(g["source_trust"]!="AUTHENTICATED_USER"
-               or g["event_source"]!=str(g["source_turn_id"]) for g in goals)):
-        return _outcome("BLOCKED","GOAL_LINEAGE_INVALID",task,versions,priority=priority)
-    if any(g["status"]!="ACTIVE" for g in goals):
-        return _outcome("BLOCKED","GOAL_INACTIVE",task,versions,priority=priority)
+    decision,reason,versions=goal_alignment(cur,user_id,instance_id,task["goal_id"])
+    # Preserve the independent Task gate ordering for an otherwise valid
+    # but unreviewed contribution; a missing/withdrawn origin fails closed.
+    if decision!="ELIGIBLE" and reason!="GOAL_LINEAGE_UNVERIFIED":
+        return _outcome(decision,reason,task,versions,priority=priority)
     if task["executor"]!="AGENT":
         return _outcome("BLOCKED","NOT_AGENT_WORK",task,versions,priority=priority)
     # An agent Task must originate in a real authenticated Task-owned event.
@@ -96,10 +73,8 @@ def validate_task_alignment(cur,user_id:UUID,instance_id:UUID,task:dict)->dict:
     )
     if unmet.get(task["task_id"]):
         return _outcome("BLOCKED","PREREQUISITE_UNMET",task,versions,priority=priority)
-    # An inferred contribution between a child goal and its parent is not
-    # yet represented by an explicitly approved contribution contract.
-    if len(goals)>1:
-        return _outcome("REVIEW","GOAL_LINEAGE_UNVERIFIED",task,versions,priority=priority)
+    if decision!="ELIGIBLE":
+        return _outcome(decision,reason,task,versions,priority=priority)
 
     cur.execute(
         """SELECT * FROM procedure_runs

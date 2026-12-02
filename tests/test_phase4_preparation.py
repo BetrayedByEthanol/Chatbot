@@ -1004,7 +1004,8 @@ def _close_fixture_turns(dsn,monkeypatch):
     import test_phase3_procedures as procedures
     import test_phase3_runs as runs
     import test_phase3_tasks as tasks
-    for module in (procedures,runs,tasks):
+    import test_phase3_goals as goals
+    for module in (procedures,runs,tasks,goals):
         original=module.turn
         def close_turn(*args,_original=original,**kwargs):
             result=_original(*args,**kwargs)

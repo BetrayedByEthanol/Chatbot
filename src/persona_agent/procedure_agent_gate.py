@@ -23,7 +23,7 @@ def prerequisite_snapshot(cur,actor,instance_id,task_id):
     return {str(t):str(confirmations[t]) for t in sorted(predecessors,key=str)}
 
 
-def require_agent_evidence_current(cur,stage,*,serialize=False):
+def require_agent_evidence_current(cur,stage,*,serialize=False,check_goal_alignment=True):
     """Recheck exact approval, pinned procedure and the approved DAG heads.
 
     Stage/graph/run/task locks are already held by the caller. Claim scans
@@ -43,6 +43,24 @@ def require_agent_evidence_current(cur,stage,*,serialize=False):
             raise VersionConflict("legacy AGENT grant has unknown prerequisite lineage")
     elif pinned!=observed:
         raise VersionConflict("AGENT task prerequisite confirmation changed")
+    # Foreground approval/stage-only recovery does not itself grant P2.
+    # Actual Background dispatch/completion/reconciliation requires current
+    # contribution evidence all the way to the authenticated root. Late
+    # calls under the Memory fence close the evidence-withdrawal race.
+    if check_goal_alignment and stage["approved_background_epoch"] is not None:
+        from .goal_alignment import goal_alignment
+        cur.execute(
+            """SELECT goal_id FROM goal_tasks
+               WHERE task_id=%s AND user_id=%s AND instance_id=%s""",
+            (stage["task_id"],uid,iid))
+        task=cur.fetchone()
+        if task is None:
+            raise VersionConflict("Background Goal target missing")
+        decision,reason,versions=goal_alignment(cur,uid,iid,task["goal_id"])
+        if decision!="ELIGIBLE":
+            raise VersionConflict("Background Goal contribution requires reassessment: "+reason)
+        return versions
+    return None
 
 
 def require_procedure_agent_gate(cur, operation: dict, *,
@@ -162,8 +180,24 @@ def require_procedure_agent_gate(cur, operation: dict, *,
     )
     if cur.fetchone() is not None:
         raise VersionConflict("another task has exclusive priority")
-    require_agent_evidence_current(cur,stage)
+    versions=require_agent_evidence_current(cur,stage,check_goal_alignment=not stage_only)
     if not stage_only and operation.get("execution_policy")=="BACKGROUND_RESUMABLE":
+        if not historical_result:
+            # The cheap policy prefilter ran before Goal row locks. Now
+            # validate exact pins against the locked chain AND approved run.
+            cur.execute(
+                """SELECT goal_versions,procedure_run_id,procedure_run_version
+                   FROM background_alignment_task_checks
+                   WHERE user_id=%s AND instance_id=%s AND background_epoch=%s
+                     AND task_id=%s AND decision='ELIGIBLE' AND task_version=%s""",
+                (user_id,instance_id,stage["approved_background_epoch"],
+                 stage["task_id"],stage["task_version"]),
+            )
+            checked=cur.fetchone()
+            if (checked is None or checked["goal_versions"]!=versions
+                or checked["procedure_run_id"]!=stage["run_id"]
+                or checked["procedure_run_version"]!=stage["run_version"]):
+                raise VersionConflict("Background Goal/Procedure alignment pins changed")
         # The new grant must carry valid source lineage at EVERY P0 fence;
         # the predecessor's old epoch is never an execution permission.
         from .procedure_agent_checkpoint import require_resume_lineage

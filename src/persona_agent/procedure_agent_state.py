@@ -209,7 +209,9 @@ def authorize_agent_step(connection: Connection, actor: TrustedActor,
                 "procedure_step":command.expected_step_version,
             },
         },stage_only=True)
-        require_agent_evidence_current(cur,stage,serialize=True)
+        # A Foreground stage is consent, not an ALIGN decision. It may
+        # wait for contribution review; P0 still requires the live proof.
+        require_agent_evidence_current(cur,stage,serialize=True,check_goal_alignment=False)
         return AgentStepAuthorizationResult(
             operation_id=command.operation_id,run_id=command.run_id,
             task_id=run["task_id"],event_id=event,

@@ -2024,3 +2024,68 @@ def test_goal_close_requires_retired_tasks_and_current_latest_assessment(dsn):
     stale=call(dsn,read_goal_lifecycle,actor(user),instance,goal)
     assert stale.goal_version==reported.goal_version and stale.status=="ACHIEVED"
     assert stale.needs_reassessment and not stale.effective_achievement
+
+# P3-F2.1 — current Goal-owned contribution evidence (not execution grants).
+def alignment_projection(dsn,user,instance,goal):
+    from psycopg.rows import dict_row
+    from persona_agent.goal_alignment import goal_alignment
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            return goal_alignment(cur,user,instance,goal)
+
+
+def test_alignment_accepts_exact_reviewed_and_count_edges_but_not_unreviewed_child(dsn):
+    user,instance,parent,proposed=pending_reading_habit(dsn)
+    review=call(dsn,review_pending_subgoal,semantic_reviewer(user),
+                semantic_command(instance,proposed.proposal_id),FakeSemanticGateway(semantic_finding()))
+    assert review.decision=="ACCEPTED"
+    child=proposed.proposed_goal_id
+    decision,reason,pins=alignment_projection(dsn,user,instance,child)
+    assert (decision,reason)==("ELIGIBLE","VALIDATED")
+    assert pins=={str(parent):2,str(child):1}
+    count=generalized_command(dsn,instance,child,count=1,
+        title="Daily reading milestone",outcome="Read 5 pages per day",
+        criterion="Read 5 pages per day")
+    accepted=call(dsn,propose_derived_subgoal,goal_evaluator(user),count)
+    assert accepted.status=="ACCEPTED"
+    decision,reason,pins=alignment_projection(dsn,user,instance,count.proposed_goal_id)
+    assert (decision,reason)==("ELIGIBLE","VALIDATED")
+    assert pins=={str(parent):2,str(child):2,str(count.proposed_goal_id):1}
+    conv=uuid4()
+    source=turn(dsn,user,instance,conv,"I want to improve my eating habits.")
+    unrelated,_,_=root(dsn,user,instance,conv,source,parent=parent,parent_version=2)
+    assert alignment_projection(dsn,user,instance,unrelated)[:2]==("REVIEW","GOAL_LINEAGE_UNVERIFIED")
+    assert alignment_projection(dsn,uuid4(),instance,child)[:2]==("BLOCKED","GOAL_LINEAGE_INVALID")
+
+
+def test_alignment_legacy_milestone_and_current_parent_approval(dsn):
+    from workflow_evidence_helpers import link_memory,invalidate
+    from persona_agent.goal_state import derive_weekly_walking_milestone
+    user,instance,parent=approved_walking_root(dsn)
+    cmd=derived_walking_cmd(instance,parent)
+    call(dsn,derive_weekly_walking_milestone,goal_decomposer(user),cmd)
+    assert alignment_projection(dsn,user,instance,cmd.goal_id)[:2]==("ELIGIBLE","VALIDATED")
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conversation,approval=conn.execute(
+            """SELECT g.source_conversation_id,(e.payload->>'approval_turn_id')::uuid
+               FROM goal_records g JOIN events e ON e.event_id=g.created_event_id
+               WHERE g.goal_id=%s""",(parent,)).fetchone()
+    saved=link_memory(dsn,user,instance,conversation,approval)
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    assert alignment_projection(dsn,user,instance,cmd.goal_id)[:2]==("REVIEW","SOURCE_UNVERIFIED")
+
+
+def test_alignment_rejects_mismatched_review_record(dsn):
+    # Corruption injection is intentionally test-only. The accepted child
+    # and its journal event still look legitimate; ALIGN must inspect the
+    # actual owner record, not accept a generic TRUSTED_PLATFORM label.
+    user,instance,parent,proposed=pending_reading_habit(dsn)
+    command=semantic_command(instance,proposed.proposal_id)
+    call(dsn,review_pending_subgoal,semantic_reviewer(user),command,FakeSemanticGateway(semantic_finding()))
+    assert alignment_projection(dsn,user,instance,proposed.proposed_goal_id)[0]=="ELIGIBLE"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conn.execute(
+            """UPDATE goal_subgoal_semantic_reviews SET reviewed_parent_version=reviewed_parent_version+1
+               WHERE review_id=%s""",(command.review_id,))
+    assert alignment_projection(dsn,user,instance,proposed.proposed_goal_id)[:2]==(
+        "REVIEW","GOAL_LINEAGE_UNVERIFIED")

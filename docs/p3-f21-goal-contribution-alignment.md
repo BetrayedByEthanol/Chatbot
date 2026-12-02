@@ -1,0 +1,21 @@
+# P3-F2.1 — Goal contribution and ALIGN integration
+
+Baseline main 230dae55e766dca2cbd305e1365f31f8a1da2323, PR #184 merged with [PostgreSQL CI](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46845169334) and [live integration](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46845169369) passing. F02 from [P3-F0](p3-f0-implementation-gap-review.md), US-047/058. Goal -> Subgoal -> Strategy -> Procedure -> Task -> Operation remains distinct.
+
+## Owner contract
+
+Before this increment ALIGN rejected any non-authenticated-user Goal creation event and blanket-reviewed all child goals. Goal-owned `goal_alignment` now reads the bounded full ancestry (max depth 5), scopes each event to its exact user/persona, requires current root user source and separate approval, and validates every delegated edge using the already persisted owner acceptance:
+- DELEGATED_MILESTONE: exact parent/child count and legacy method/version, source and event pins.
+- DELEGATED_VERIFIED: exact accepted deterministic proposal, child and parent event/version identity, recomputed proposal digest and same-unit lower-count proof.
+- DELEGATED_REVIEWED: exact accepted proposal/review and their trusted events, accepted child event, original parent version, reviewed flags/quotes and existing deterministic owner-admission checks. The review remains semantic evidence, not independent outcome verification or permission.
+- USER_APPROVED child: remains REVIEW without an independently accepted contribution relationship. Pending, rejected, unsupported, altered or missing links never become executable. Inactive ancestors block.
+
+A parent version normally advances when a child is created and when further work is admitted; historical acceptance versions are bound to their creation events, not incorrectly required to equal the latest parent version. ALIGN pins the complete current ancestry version map. Source turn/approval and exact proposal input evidence (including existing late-subscription/legacy NULL policy and stronger workflow source eligibility) must remain current. A new review is not inferred if evidence has been withdrawn. No automatic task roll-up or cascading goal achievement.
+
+## Execution boundaries
+
+ALIGN task validation still requires authenticated Task plan, active AGENT task, dependencies, priority, approved run, current strategy/variant and registered step capability. Existing P2 authorization, selection generation, exact epoch and P0 scheduler are unchanged. Certification rechecks each distinct eligible Goal and exact full version map under the existing late Memory fence. P0 actual enqueue/claim/dispatch/completion and reconciliation reuse current contribution checks; the live operation gate rechecks full version and exact run pins after Goal locks (not just the cheap policy prefilter). Existing last controlled Memory fence on dispatch, completion, reconciliation rechecks sources. A Foreground staged grant remains consent only; it may wait for ALIGN. Completed historical P2 reconciliation does not need a new epoch certificate but still needs current contribution sources. Foreground-only AGENT gates are unchanged. No new scheduling permission, model/tool call, migration or provider.
+
+## Validation and limits
+
+Regressions for mixed-depth semantic/count links, legacy milestone, cross-scope, directly approved but unreviewed link, corrupted review identity, withdrawn root approval, real Background certificate without separate grant, withdrawal between scan/seal, seal/enqueue and claim/dispatch. Existing root/paused ancestor/strategy/priority/task/operation tests remain. No local PostgreSQL execution; candidate CI pending. Final seal checks distinct eligible goals, each bounded by ancestry depth, but high-cardinality latency and full Background contention measurements remain to be evaluated. This increment does not expand Goal evaluation-job admission, infer general Task-to-Goal semantic suitability, create new contribution reviews for directly user-approved children, or support general Goal dependency DAGs. Further Goal capture/decomposition and strategy arbitration remain separate. No formal phase exit, story reclassification or deployment approval.

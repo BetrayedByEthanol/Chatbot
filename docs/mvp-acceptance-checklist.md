@@ -674,3 +674,5 @@ Current sequence (2 December): maintain BASE regression; P2-F1–F3 and R1.1–R
 [P3-F1.2c.1 candidate](p3-f12c1-goal-outcome-assessment.md): PR #182 final technical CI passed. Migration 0079 and window-bound Goal assessment require fresh CI and review. Formal Phase 2/3 exit and deployment gates unchanged.
 
 [P3-F1.2c.2 candidate](p3-f12c2-goal-lifecycle-closure.md): PR #183 final technical CI passed. Migration 0080 and closure/reopening need fresh PostgreSQL/CI validation. Formal phase exits and deployment unchanged.
+
+[P3-F2.1 candidate](p3-f21-goal-contribution-alignment.md): PR #184 final technical CI passed. Contribution-lineage and Background regression checks require fresh CI. Formal Phase 2/3 and deployment gates unchanged.
