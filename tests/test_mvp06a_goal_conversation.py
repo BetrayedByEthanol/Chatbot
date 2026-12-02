@@ -537,7 +537,7 @@ def test_contextual_objective_adoption_reuses_existing_intent_signal(dsn,model_a
     approval,approved=answer(dsn,user,instance,conv,APPROVE)
     only,=goals(dsn,user,instance)
     assert only.goal_id==first.goal_id and only.creation_authority=="USER_APPROVED"
-    assert only.success_criterion=="finish ten conversation exercises."
+    assert only.success_criterion=="finish ten conversation exercises"
     assert only.parent_goal_id is None
     replay=call(dsn,respond_to_user_text,actor(user),approval.turn_id,NoModel())
     assert replay.replayed and replay.response_id==approved.response_id
@@ -621,3 +621,22 @@ def test_contextual_request_withdrawal_survives_criterion_revision(dsn):
     invalidate(dsn,user,instance,saved,"EXPIRE")
     assert alignment_projection(dsn,user,instance,goal.goal_id)[:2]==("REVIEW","SOURCE_UNVERIFIED")
     assert goals(dsn,user,instance)[0].status=="ACTIVE"
+
+def test_contextual_draft_withdrawal_fences_undelivered_response(dsn):
+    from persona_agent.conversation import acknowledge_text_delivery
+    from persona_agent.conversation_contracts import InvalidatedResponse
+    from workflow_evidence_helpers import link_memory,invalidate
+    actor,call,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    source,_=answer(dsn,user,instance,conv,"I want to learn conversational Portuguese.",
+                    model=OrdinaryDiscussionModel())
+    saved=link_memory(dsn,user,instance,conv,source.turn_id)
+    _,draft=answer(dsn,user,instance,conv,CONTEXT_REQUEST,deliver=False)
+    assert "Draft goal:" in draft.text
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    with pytest.raises(InvalidatedResponse):
+        call(dsn,acknowledge_text_delivery,actor(user),draft.response_id)
+    assert goals(dsn,user,instance)==()
+    _,reply=answer(dsn,user,instance,conv,APPROVE)
+    assert "no current goal proposal" in reply.text and goals(dsn,user,instance)==()

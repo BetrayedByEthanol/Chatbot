@@ -179,7 +179,11 @@ def resolve_contextual_goal(cur,uid,iid,cid,generation,request_turn_id,*,new_req
     # Leave space for the candidate criterion/proposal and decision pins.
     if len(ids)>MAX_RAW_SOURCES-4:
         return None
-    if any(not source_current(cur,uid,iid,cid,i) for i in ids):
+    # Validate the entire bounded dependency set in one owner query, not
+    # one round trip per source (which may multiply across revision checks).
+    cur.execute("SELECT raw_context_sources_current(%s,%s,%s,%s::uuid[]) AS eligible",
+                (uid,iid,cid,list(sorted(ids))))
+    if not cur.fetchone()["eligible"]:
         return None
     return ContextualGoalOrigin(
         root["signal_id"],last["signal_id"],request_turn_id,root["turn_id"],
