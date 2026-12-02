@@ -297,8 +297,8 @@ RELATED_WEEKLY="I'd like to eat fewer sweets and walk twice a week."
 
 
 @pytest.mark.parametrize("text",[
-    "I want to eat fewer sweets.","I'd like to exercise more.",
-    "I want to eat less sweets.","Success means at most two sweets per week.",
+    "I want to set a goal to eat fewer sweets.","I'd like to set a goal to exercise more.",
+    "I'd like to create a goal to eat less sweets.","Success means at most two sweets per week.",
 ])
 def test_natural_goal_or_criterion_capture(text):
     parsed=parse_goal_dialogue(text)
@@ -330,6 +330,36 @@ def test_related_outcomes_have_separate_drafts(text):
 ])
 def test_related_capture_abstains_instead_of_guessing(text):
     assert parse_goal_dialogue(text) is None
+
+
+@pytest.mark.parametrize("prefix",["I want to","I'd like to"])
+@pytest.mark.parametrize("outcome",[
+    "eat fewer sweets","eat less sweets","eat less sugar","exercise more",
+    "work out more","workout more","work out","workout","read more",
+    "sleep better","drink more water","eat healthier","cook more meals at home",
+    "walk three times a week",
+])
+def test_standalone_wishes_preserve_conversational_intent_route(prefix,outcome):
+    # Regression: MVP-01A intent continuity and MVP-01C pending acts
+    # must not be bypassed just because a desire matches a habit phrase.
+    assert parse_goal_dialogue(f"{prefix} {outcome}.") is None
+
+
+def test_explicit_natural_single_goal_keeps_separate_approval(dsn):
+    _,_,seed,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    _,draft=answer(dsn,user,instance,conv,"I'd like to set a goal to exercise more.")
+    assert "Draft goal: exercise more" in draft.text
+    assert goals(dsn,user,instance)==()
+    _,reply=answer(dsn,user,instance,conv,"Success means three exercise sessions per week.")
+    assert APPROVE in reply.text
+    assert goals(dsn,user,instance)==()
+    answer(dsn,user,instance,conv,APPROVE)
+    goal,=goals(dsn,user,instance)
+    assert goal.desired_outcome=="exercise more"
+    assert goal.related_group_id is None
+    assert goal.success_criterion=="three exercise sessions per week"
 
 
 def test_related_goals_approved_individually_and_linked_not_dependent(dsn):

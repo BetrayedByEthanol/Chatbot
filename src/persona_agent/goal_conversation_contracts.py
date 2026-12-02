@@ -1,7 +1,7 @@
 """Bounded goal candidate requests, not a general intent classifier.
 
-Explicit goals and a narrow set of personal habit statements can be captured
-as drafts. Ordinary discussion, ambiguous compounds and hypotheticals abstain.
+Explicit goals and bounded related habit requests can be captured as drafts.
+Standalone ordinary wishes, ambiguous compounds and hypotheticals abstain.
 No model output can enter this grammar as evidence or authorization.
 """
 from dataclasses import dataclass
@@ -32,7 +32,7 @@ class GoalDialogueAction:
 
 _REQUEST=re.compile(
     r"(?P<prefix>(?:please )?(?:set|create|help me set) a goal to|"
-    r"i want to (?:set|create) a goal to|my goal is to|"
+    r"(?:i want to|i'd like to) (?:set|create) a goal to|my goal is to|"
     r"(?:please )?change (?:this|the) goal to) "
     r"(?P<outcome>[^.;!?\r\n\t]{1,120}?)"
     r"(?:; success means (?P<criterion>[^.;!?\r\n\t]{1,160}))?[.!]?",
@@ -48,8 +48,8 @@ _RELATED_REQUEST=re.compile(
     r"(?P<outcomes>[^.;!?\r\n\t]{1,260})[.!]?",re.I,
 )
 # These are complete outcome phrases, not broad verb or keyword matches.
-# Single ordinary frequency statements keep the existing intent/discussion
-# route; supported frequency phrases may be split in an explicit group.
+# All standalone ordinary wishes keep the existing intent/discussion route.
+# Supported frequency and habit phrases may be split in a related group.
 _HABIT_OUTCOMES=frozenset((
     "eat fewer sweets","eat less sweets","eat less sugar","exercise more",
     "work out more","workout more","work out","workout","read more",
@@ -80,13 +80,13 @@ def _weekly_fields(outcome):
         criterion=f"Complete at least {count} {activity} session{'s' if count!=1 else ''} per week"
     return canonical,criterion
 
-def _habit_draft(value,*,allow_frequency):
+def _habit_draft(value):
     value=value.strip()
     if not value or len(value)>120 or _UNCERTAIN.search(value) or _COMPOUND.search(value):
         return None
     if value.casefold() in _HABIT_OUTCOMES:
         return GoalDraft(outcome=value)
-    if allow_frequency and _WEEKLY.fullmatch(value):
+    if _WEEKLY.fullmatch(value):
         outcome,criterion=_weekly_fields(value)
         return GoalDraft(outcome=outcome,criterion=criterion)
     return None
@@ -100,20 +100,18 @@ def _related_request(value):
     if _UNCERTAIN.search(body):
         return None
     parts=_SPLIT_RELATED.split(body)
-    if not 1<=len(parts)<=MAX_RELATED_GOALS:
-        return None
-    natural=match["prefix"].casefold() in ("i want to","i'd like to")
-    if len(parts)==1 and not natural:
+    # A standalone desire is an intent signal, not a request to enter
+    # Goal approval dialogue. Preserve the ordinary inference route and
+    # its pending acts, even for an exactly recognized habit phrase.
+    if not 2<=len(parts)<=MAX_RELATED_GOALS:
         return None
     # Do not split arbitrary coordinated verbs ("write and publish a
     # report") or partially accept a compound with an unsupported clause.
-    drafts=tuple(_habit_draft(p,allow_frequency=len(parts)>1) for p in parts)
+    drafts=tuple(_habit_draft(p) for p in parts)
     if any(d is None for d in drafts):
         return None
     if len({d.outcome.casefold() for d in drafts})!=len(drafts):
         return None
-    if len(drafts)==1:
-        return GoalDialogueAction("PROPOSE",drafts[0].outcome,drafts[0].criterion)
     return GoalDialogueAction("PROPOSE_GROUP",drafts=drafts)
 
 
