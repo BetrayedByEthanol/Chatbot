@@ -690,3 +690,5 @@ Current sequence (2 December): maintain BASE regression; P2-F1–F3 and R1.1–R
 [P3-F2.3a candidate](p3-f23a-goal-relationship-graph.md): PR #190 corrected CI passed. Migration 0086 and scoped graph/approval regressions require fresh CI. Formal Phase 2/3 and deployment gates unchanged.
 
 [P3-F2.3b.1 candidate](p3-f23b1-goal-dependency-readiness.md): PR #191 CI passed. Readiness projection and lifecycle regression require fresh CI. Formal Phase 2/3 and deployment gates unchanged.
+
+[P3-F2.3b.2a candidate](p3-f23b2a-goal-dependency-admission.md): PR #192 CI passed. Admission/rollback and prior lifecycle regressions require fresh CI. Formal Phase 2/3 and deployment gates unchanged.
