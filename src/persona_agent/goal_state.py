@@ -27,7 +27,7 @@ from .goal_contracts import (
     ProposeGoalStrategyCommand,ProposeResearchStrategyCommand,RecordGoalEvidenceCommand,
     SelectGoalStrategyCommand,SetGoalStatusCommand,StrategyView,ReviewGoalOutcomeCommand,
     DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
-    goal_action_approval_phrase,
+    SetGoalRelationshipCommand,goal_action_approval_phrase,
 )
 from .operation_contracts import require_idle
 from .runtime import (
@@ -226,6 +226,7 @@ def _command_in_transaction(
         CreateGoalCommand,SetGoalStatusCommand,
         SelectGoalStrategyCommand,ProposeResearchStrategyCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
+        SetGoalRelationshipCommand,
     )):
         if conversational:
             from .goal_conversation import validate_conversational_approval

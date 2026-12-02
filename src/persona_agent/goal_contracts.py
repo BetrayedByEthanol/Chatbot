@@ -74,6 +74,53 @@ class SetGoalStatusCommand(GoalUserCommand):
     new_status:Literal["ACTIVE","PAUSED","ABANDONED"]
 
 
+GoalRelationshipKind=Literal["RELATED","DEPENDS_ON"]
+
+
+class SetGoalRelationshipCommand(GoalUserCommand):
+    """Explicit planning link, not a parent edge or an execution grant.
+
+    DEPENDS_ON is directed: goal_id depends on other_goal_id.
+    RELATED is symmetric. Both endpoint versions and the exact edge
+    revision are pinned in the separate user approval.
+    """
+    goal_id:UUID
+    other_goal_id:UUID
+    expected_goal_version:int=Field(ge=1)
+    expected_other_goal_version:int=Field(ge=1)
+    relationship_kind:GoalRelationshipKind
+    action:Literal["ADD","REMOVE"]
+    expected_relationship_version:int=Field(ge=0)
+
+    @model_validator(mode="after")
+    def distinct_endpoints(self):
+        if self.goal_id==self.other_goal_id:
+            raise ValueError("Goal relationship endpoints must differ")
+        if self.action=="REMOVE" and self.expected_relationship_version==0:
+            raise ValueError("removal requires an existing relationship revision")
+        return self
+
+
+class GoalRelationshipView(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    relationship_id:UUID
+    goal_id:UUID
+    other_goal_id:UUID
+    relationship_kind:GoalRelationshipKind
+    status:Literal["ACTIVE","REMOVED"]
+    version:int=Field(ge=1)
+    goal_version:int=Field(ge=1)
+    other_goal_version:int=Field(ge=1)
+    source_conversation_id:UUID
+    source_turn_id:UUID
+    approval_turn_id:UUID
+    event_id:UUID
+    evidence_status:Literal["CURRENT","REASSESSMENT_REQUIRED"]
+    # First slice is a planning-only projection. No dispatch or closure
+    # caller may interpret an edge as an executable prerequisite gate.
+    execution_gate:Literal[False]=False
+
+
 class RecordGoalEvidenceCommand(GoalUserCommand):
     goal_id:UUID
     expected_goal_version:int=Field(ge=1)
@@ -279,6 +326,7 @@ class GoalCommandResult(BaseModel):
         "GOAL_CREATED","STATUS_CHANGED","EVIDENCE_RECORDED",
         "STRATEGY_PROPOSED","STRATEGY_SELECTED","OUTCOME_REVIEWED",
         "ONE_TIME_DECLARED","GOAL_ACHIEVED","GOAL_REOPENED",
+        "RELATIONSHIP_ADDED","RELATIONSHIP_REMOVED",
     ]
     entity_id:UUID
     replayed:bool=False
@@ -333,6 +381,7 @@ def goal_action_approval_phrase(command:GoalUserCommand)->str:
         CreateGoalCommand,SetGoalStatusCommand,SelectGoalStrategyCommand,
         ResearchGoalStrategiesCommand,ProposeResearchStrategyCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
+        SetGoalRelationshipCommand,
     )):
         raise ValueError("action does not require approval")
     payload=command.model_dump(

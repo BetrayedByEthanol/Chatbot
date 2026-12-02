@@ -494,3 +494,7 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 ### P3-F2.2b.3b candidate (proactive cognitive Goal suggestions)
 
 [Proactive cognitive Goal suggestions](p3-f22b3b-proactive-cognitive-goal-suggestions.md) builds on merged PR #189 and green CI. Optional single-pass foreground recommendations reuse qualified observations, preserve the ordinary reply, respect timing boundaries, and require separate criteria and approval. Broader discovery and timing calibration remain open. CI pending.
+
+### P3-F2.3a candidate (independent Goal relationship graph)
+
+[Goal relationship graph](p3-f23a-goal-relationship-graph.md): merged PR #190 corrected CI passed. User-approved root RELATED / DEPENDS_ON links, scoped CAS, cycle safety and current-evidence projection. Dependency evaluation and execution gate integration remain separate. CI pending.
