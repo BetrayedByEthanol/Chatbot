@@ -341,3 +341,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F2.2b.3b candidate](p3-f22b3b-proactive-cognitive-goal-suggestions.md) advances US-098 criterion 2 with bounded non-invited cognitive Goal offers inside an ordinary foreground reply; no story reclassification.
 
 [P3-F2.3a candidate](p3-f23a-goal-relationship-graph.md) advances US-046, US-047 and US-098 criterion 3 with independent root planning links and a cycle-safe dependency DAG. Dependency enforcement and conflict handling remain open; no story reclassification.
+
+[P3-F2.3b.1 candidate](p3-f23b1-goal-dependency-readiness.md) advances US-046/047/057/098 through source-current transitive prerequisite evaluation, not automatic execution or completion enforcement. No story reclassification.

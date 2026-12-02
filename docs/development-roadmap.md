@@ -498,3 +498,7 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 ### P3-F2.3a candidate (independent Goal relationship graph)
 
 [Goal relationship graph](p3-f23a-goal-relationship-graph.md): merged PR #190 corrected CI passed. User-approved root RELATED / DEPENDS_ON links, scoped CAS, cycle safety and current-evidence projection. Dependency evaluation and execution gate integration remain separate. CI pending.
+
+### P3-F2.3b.1 candidate (Goal dependency readiness)
+
+[Dependency readiness](p3-f23b1-goal-dependency-readiness.md) builds on merged PR #191 and green CI. Transitive root prerequisites use current relationship and effective Goal achievement evidence, with separate waiting/reassessment states. Read-only projection; authority integration remains open. CI pending.
