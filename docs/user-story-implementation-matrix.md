@@ -345,3 +345,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F2.3b.1 candidate](p3-f23b1-goal-dependency-readiness.md) advances US-046/047/057/098 through source-current transitive prerequisite evaluation, not automatic execution or completion enforcement. No story reclassification.
 
 [P3-F2.3b.2a candidate](p3-f23b2a-goal-dependency-admission.md) advances US-046/047/057/098/099 through dependency-aware new Task and Goal closure admission. Procedure, dispatch, ongoing-work and broader evaluation integration remain open; no story reclassification.
+
+[P3-F2.3b.2b.1 candidate](p3-f23b2b1-goal-dependency-run-gates.md) advances US-046/047/054/057/098/099 through current Task blockers and Procedure start/resume gates. Dispatch, delivery-time continuing guidance and ongoing-work boundaries remain open; no story reclassification.

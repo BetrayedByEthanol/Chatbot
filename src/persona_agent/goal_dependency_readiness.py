@@ -90,6 +90,48 @@ def lock_dependency_admission(cur,actor,instance_id,goal_id):
     return lineage,(root_id,selected,prerequisite_ids,goals)
 
 
+class GoalDependencyBlocked(VersionConflict):
+    """Current prerequisite constraint prevents new work, not a bad report."""
+
+
+def lock_dependency_reads(cur,actor,instance_id,goal_ids):
+    """Shared fence for one or more run/read Goal bindings.
+
+    Caller holds the Task graph fence, and any required Task/Run locks.
+    Lock the union of both ancestries and reachable prerequisite roots in
+    one UUID order, before any other Goal lock. No Memory lock here.
+    """
+    goal_ids=sorted(set(goal_ids))
+    if not goal_ids:
+        return {},()
+    _graph_lock(cur,actor,instance_id,read=True)
+    chains={gid:_read_lineage(cur,actor,instance_id,gid) for gid in goal_ids}
+    roots=sorted({chain[-1]["goal_id"] for chain in chains.values()})
+    edges={root:_dependency_edges(cur,actor.user_id,instance_id,root) for root in roots}
+    ids={row["goal_id"] for chain in chains.values() for row in chain}
+    ids.update(gid for _,prerequisites in edges.values() for gid in prerequisites)
+    goals={gid:_goal(cur,actor,instance_id,gid,lock="SHARE") for gid in sorted(ids)}
+    lineages={}
+    for gid,chain in chains.items():
+        lineage=tuple(goals[row["goal_id"]] for row in chain)
+        for i,(before,after) in enumerate(zip(chain,lineage)):
+            if (before["parent_goal_id"]!=after["parent_goal_id"]
+                or before["depth"]!=after["depth"] or after["depth"]!=len(lineage)-i-1):
+                raise VersionConflict("Goal dependency ancestry changed")
+        lineages[gid]=lineage
+    return lineages,tuple((root,*edges[root],goals) for root in roots)
+
+
+def dependency_blocker(cur,actor,context):
+    root_id,selected,prerequisite_ids,goals=context
+    if not selected:
+        return None
+    readiness=_project_readiness(cur,actor,root_id,selected,prerequisite_ids,goals)
+    if readiness.state=="SATISFIED":
+        return None
+    return readiness
+
+
 def require_dependency_admission(cur,actor,context):
     """Check under the caller's late Memory fence; rollback on denial.
 
@@ -98,12 +140,9 @@ def require_dependency_admission(cur,actor,context):
     origin gate to unrelated legacy Task creation. With edges, validate
     every reachable prerequisite and relationship, never just status.
     """
-    root_id,selected,prerequisite_ids,goals=context
-    if not selected:
-        return
-    readiness=_project_readiness(cur,actor,root_id,selected,prerequisite_ids,goals)
-    if readiness.state!="SATISFIED":
-        raise VersionConflict("Goal dependencies not satisfied: "+readiness.reason)
+    blocked=dependency_blocker(cur,actor,context)
+    if blocked is not None:
+        raise GoalDependencyBlocked("Goal dependencies not satisfied: "+blocked.reason)
 
 
 def read_goal_dependency_readiness(connection:Connection,actor:TrustedActor,

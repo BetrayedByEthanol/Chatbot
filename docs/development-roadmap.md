@@ -506,3 +506,7 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 ### P3-F2.3b.2a candidate (Goal dependency admission gates)
 
 [Dependency admission](p3-f23b2a-goal-dependency-admission.md): merged PR #192 CI passed. New ordinary/recurring Task and Goal closure admissions revalidate inherited root prerequisites under shared graph and sorted row fences. Existing execution/actionability and ongoing-work boundaries remain open. CI pending.
+
+### P3-F2.3b.2b.1 candidate (Goal-aware Task and Procedure gates)
+
+[Dependency-aware Task/Procedure gates](p3-f23b2b1-goal-dependency-run-gates.md): merged PR #193 CI passed. Existing Task actionability and Procedure start/resume revalidate current inherited root prerequisites, including variant bindings. Operation and continuing-guidance gates remain open. CI pending.
