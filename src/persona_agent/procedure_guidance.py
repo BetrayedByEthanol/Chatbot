@@ -270,6 +270,7 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
     """
     from .procedure_run_state import (
         _run,_record_step_apply,_status_apply,_require_run_goal_not_achieved,ClosedRunGoal,
+        _lock_run_dependencies,
     )
     prior=_previous(cur,user_id=actor.user_id,instance_id=context.instance_id,
         conversation_id=context.conversation_id,turn_id=context.turn_id,
@@ -288,6 +289,9 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
     else:
         _graph_read_lock(cur,actor,context.instance_id)
     run=_run(cur,actor,context.instance_id,run_id)
+    dependency_contexts=()
+    if action.kind not in ("PAUSE","CANCEL","CONFIRM_PAUSE","CONFIRM_CANCEL","CONFIRM_RESUME"):
+        dependency_contexts=_lock_run_dependencies(cur,actor,context.instance_id,run)
     if action.kind not in ("PAUSE","CANCEL","CONFIRM_PAUSE","CONFIRM_CANCEL"):
         if not evidence_current(cur,actor.user_id,context.instance_id,"run",run_id):
             return "The recorded procedure evidence requires reassessment. No step was changed."
@@ -303,6 +307,21 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
             unmet,_,_,_=_confirmation_state(cur,actor,context.instance_id,[run["task_id"]])
             if unmet.get(run["task_id"]):
                 return "A task prerequisite requires reassessment. No step was changed."
+    def blocked_instruction(*,prefix=""):
+        # Evaluate only before issuing new guidance, after any factual
+        # report/confirmation writes. Do not deny or roll back those reports.
+        from .goal_dependency_readiness import dependency_blocker
+        from .workflow_evidence import lock_scope
+        if not any(dependency[1] for dependency in dependency_contexts):
+            return None
+        lock_scope(cur,actor.user_id,context.instance_id)
+        for dependency in dependency_contexts:
+            if dependency_blocker(cur,actor,dependency) is not None:
+                _bind(cur,actor,context,response_id,run,"STATUS")
+                return (prefix+"A goal prerequisite is unfinished or requires reassessment. "
+                        "No further instruction was issued. Recorded progress is unchanged by this block.")
+        return None
+
     title=_title(cur,run)
     steps=_steps(cur,run)
     outstanding=_outstanding(steps)
@@ -429,12 +448,15 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
             if kind=="USER_REPORTED_DONE":
                 _bind(cur,actor,context,response_id,run,"REPORT",outstanding)
                 return _report_text(outstanding)
+            prefix=("Obstacle recorded; the step remains unresolved.\n"
+                    if kind in ("FAILED","BLOCKED") else
+                    "Attempt recorded; the step remains unresolved.\n" if recorded else
+                    "An attempt is already recorded; the step remains unresolved.\n")
+            blocked=blocked_instruction(prefix=prefix)
+            if blocked is not None:
+                return blocked
             _bind(cur,actor,context,response_id,run,"GUIDE",outstanding)
-            if kind in ("FAILED","BLOCKED"):
-                return ("Obstacle recorded; the step remains unresolved.\n"
-                        + _guide_text(outstanding))
-            return ("Attempt recorded; the step remains unresolved.\n" if recorded
-                    else "An attempt is already recorded; the step remains unresolved.\n")+_guide_text(outstanding)
+            return prefix+_guide_text(outstanding)
 
     if kind=="BACK" or (kind in ("REPEAT","CLARIFY") and prior
                          and prior["run_id"]==run_id and prior["kind"]=="REVIEW"):
@@ -442,14 +464,20 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
         target=anchor
         if kind=="BACK":
             target=next((s for s in reversed(steps) if s["position"]<anchor["position"]),anchor)
+        blocked=blocked_instruction()
+        if blocked is not None:
+            return blocked
         _bind(cur,actor,context,response_id,run,"REVIEW",target)
         return _guide_text(target,review=True)+"\nReview only; recorded progress is unchanged."
+    if outstanding["status"]=="USER_REPORTED_DONE" and outstanding["executor"]=="USER":
+        _bind(cur,actor,context,response_id,run,"REPORT",outstanding)
+        return _report_text(outstanding)
+    blocked=blocked_instruction(prefix="Step user-confirmed. " if action.kind=="USER_CONFIRMED" else "")
+    if blocked is not None:
+        return blocked
     if outstanding["executor"]=="AGENT":
         _bind(cur,actor,context,response_id,run,"STATUS",outstanding)
         return "The next unresolved step requires authorized agent execution. No operation was started."
-    if outstanding["status"]=="USER_REPORTED_DONE":
-        _bind(cur,actor,context,response_id,run,"REPORT",outstanding)
-        return _report_text(outstanding)
     _bind(cur,actor,context,response_id,run,"GUIDE",outstanding)
     prefix="Required steps cannot be marked complete by skipping.\n" if kind=="SKIP" else ""
     if kind=="CLARIFY":
@@ -457,7 +485,29 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
     return prefix+_guide_text(outstanding)
 
 
-def bind_delivered_guidance(cur,actor,row):
+def lock_guidance_delivery(cur,actor,row):
+    """Before response-lineage/Memory locks: graph, run, then Goal union.
+
+    Non-guidance deliveries take no Task graph lock. All guide/review
+    bindings are checked again even when a step was already instructed.
+    """
+    from .procedure_run_state import _run,_lock_run_dependencies
+    cur.execute(
+        """SELECT run_id,kind FROM procedure_guidance_responses
+           WHERE response_id=%s AND user_id=%s AND instance_id=%s""",
+        (row["response_id"],actor.user_id,row["instance_id"]),
+    )
+    binding=cur.fetchone()
+    if binding is None:
+        return ()
+    _graph_read_lock(cur,actor,row["instance_id"])
+    run=_run(cur,actor,row["instance_id"],binding["run_id"])
+    if binding["kind"] in ("GUIDE","REVIEW"):
+        return _lock_run_dependencies(cur,actor,row["instance_id"],run)
+    return ()
+
+
+def bind_delivered_guidance(cur,actor,row,dependency_contexts):
     """Acknowledge instruction only after actual delivery of exact step.
 
     Late delivery may still be recorded by Conversation, but cannot create
@@ -485,6 +535,16 @@ def bind_delivered_guidance(cur,actor,row):
     if (binding["kind"] not in ("PAUSE","CANCEL","STATUS")
             and not evidence_current(cur,actor.user_id,row["instance_id"],"run",run["run_id"])):
         return
+    if binding["kind"] in ("GUIDE","REVIEW"):
+        from .goal_dependency_readiness import dependency_blocker
+        from .workflow_evidence import lock_scope
+        if any(dependency[1] for dependency in dependency_contexts):
+            lock_scope(cur,actor.user_id,row["instance_id"])
+            if any(dependency_blocker(cur,actor,dependency) is not None
+                   for dependency in dependency_contexts):
+                # Delivery is a historical fact. Leave this binding unbound
+                # and the Procedure step/version untouched.
+                return
     step=None
     if binding["step_id"] is not None:
         step=_step(cur,run["run_id"],binding["step_id"])
@@ -503,7 +563,14 @@ def bind_delivered_guidance(cur,actor,row):
             expected_run_version=run["version"],step_id=step["step_id"],
             expected_step_version=step["version"],response_id=row["response_id"],
         )
-        result=_owner_command(cur,actor,command,"delivery",_instruction_apply)
+        from .goal_dependency_readiness import GoalDependencyBlocked
+        try:
+            with cur.connection.transaction():
+                result=_owner_command(cur,actor,command,"delivery",
+                    lambda c,a,cmd,receipt: _instruction_apply(
+                        c,a,cmd,receipt,dependency_contexts=dependency_contexts))
+        except GoalDependencyBlocked:
+            return
         binding["run_version"]=result.version
         binding["step_version"]=result.step_version
     cur.execute(
