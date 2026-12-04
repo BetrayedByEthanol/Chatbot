@@ -510,3 +510,7 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 ### P3-F2.3b.2b.1 candidate (Goal-aware Task and Procedure gates)
 
 [Dependency-aware Task/Procedure gates](p3-f23b2b1-goal-dependency-run-gates.md): merged PR #193 CI passed. Existing Task actionability and Procedure start/resume revalidate current inherited root prerequisites, including variant bindings. Operation and continuing-guidance gates remain open. CI pending.
+
+### P3-F2.3b.2b.2 candidate (Goal-aware continuing guidance)
+
+[Continuing guidance](p3-f23b2b2-goal-dependency-guidance.md): merged PR #194 CI passed. Canonical continuing instructions and delivery binding revalidate root prerequisites, preserving historical reports. Operation and ALIGN gates remain open. CI pending.

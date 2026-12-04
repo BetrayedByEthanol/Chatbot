@@ -371,7 +371,20 @@ def record_procedure_step(connection: Connection, actor: TrustedActor,
     )
 
 
-def _instruction_apply(cur,actor,command,receipt):
+def _lock_run_dependencies(cur,actor,instance_id,run):
+    """Task graph and run already fenced; acquire Goal union before Memory."""
+    from .goal_dependency_readiness import lock_dependency_reads
+    _,contexts=lock_dependency_reads(cur,actor,instance_id,
+        _run_goal_ids(cur,actor,instance_id,run))
+    return contexts
+
+
+def _instruction_apply(cur,actor,command,receipt,*,dependency_contexts=None):
+    if dependency_contexts is None:
+        # Typed delivery admission has no surrounding Conversation fence.
+        _graph_read_lock(cur,actor,command.instance_id)
+        locked_run=_run(cur,actor,command.instance_id,command.run_id)
+        dependency_contexts=_lock_run_dependencies(cur,actor,command.instance_id,locked_run)
     run,step=_step_admission(cur,actor,command)
     if step["executor"]!="USER":
         raise PermissionDenied("agent instruction cannot be user-delivered")
@@ -404,6 +417,9 @@ def _instruction_apply(cur,actor,command,receipt):
                 (command.response_id,actor.user_id,command.instance_id))
     if not cur.fetchone()["eligible"]:
         raise VersionConflict("instruction response source evidence requires reassessment")
+    from .goal_dependency_readiness import require_dependency_admission
+    for dependency in dependency_contexts:
+        require_dependency_admission(cur,actor,dependency)
     return result
 
 

@@ -2112,17 +2112,10 @@ def acknowledge_text_delivery(connection: Connection, actor: TrustedActor,
             current=cursor.fetchone()
             if current is None:
                 raise PermissionDenied("response outside authenticated scope")
-            # Delivery may append Procedure-owned evidence. Lock its run
-            # before the historical revision lock, not the other way round.
-            cursor.execute(
-                """SELECT r.run_id FROM procedure_guidance_responses g
-                   JOIN procedure_runs r ON r.run_id=g.run_id AND r.user_id=g.user_id
-                     AND r.instance_id=g.instance_id
-                   WHERE g.response_id=%s AND g.user_id=%s AND g.instance_id=%s
-                   FOR UPDATE OF r""",
-                (response_id,actor.user_id,row["instance_id"]),
-            )
-            cursor.fetchone()
+            # Delivery may append Procedure-owned evidence. Fence the
+            # Task graph, run and applicable Goal dependencies before Memory.
+            from .procedure_guidance import lock_guidance_delivery
+            dependency_contexts=lock_guidance_delivery(cursor,actor,row)
             require_response_lineage(cursor,actor.user_id,row["instance_id"],response_id)
             if current["delivery_status"]=="DELIVERED":
                 return TextResponseResult(
@@ -2165,7 +2158,7 @@ def acknowledge_text_delivery(connection: Connection, actor: TrustedActor,
                     response_id=response_id,delivery_event_id=delivery_event_id,
                 )
             from .procedure_guidance import bind_delivered_guidance
-            bind_delivered_guidance(cursor,actor,row)
+            bind_delivered_guidance(cursor,actor,row,dependency_contexts)
             # MVP-01C: adapt discussion state only after actual delivery.
             # The enclosing short transaction owns the conversation lock;
             # generated or stale output never creates pending questions.
