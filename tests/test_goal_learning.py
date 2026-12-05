@@ -8,6 +8,10 @@ from uuid import uuid4
 
 import pytest
 
+# CI also collects tests without the optional PostgreSQL driver installed.
+# This module imports the database-backed Goal learning owner at collection.
+psycopg=pytest.importorskip("psycopg")
+
 from persona_agent.goal_contracts import (
     GoalOutcomeWindow,StrategyEffectivenessView,ReviewGoalLearningCommand,
 )
@@ -102,7 +106,7 @@ def test_discomfort_not_overwritten_by_success_and_uncertain_evidence_not_positi
 
 @pytest.fixture
 def postgres():
-    return pytest.importorskip("psycopg")
+    return psycopg
 
 
 def read(dsn,user,instance,goal):
