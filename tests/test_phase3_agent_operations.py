@@ -1517,6 +1517,7 @@ def _retire_contested_pool_test_work(dsn):
                    ))
                    ORDER BY o.operation_id""",(RESOURCE_KEY,RESOURCE_KEY))
             rows=cur.fetchall()
+    recovery_needed=False
     for row in rows:
         # All matching attempts are from completed test invocations. Never
         # simulate cooperative acknowledgement for an external effect.
@@ -1534,9 +1535,13 @@ def _retire_contested_pool_test_work(dsn):
             except StaleOperation:
                 # An expired attempt cannot acknowledge; the real recovery
                 # path must release its claim instead.
-                call(dsn,reap_stale_operations,limit=1000)
+                recovery_needed=True
         else:
             assert status.value=="CANCELLED"
+    # Recover only after cancelling all snapshot rows: the global reaper
+    # can also revise other expired rows, invalidating their snapshot CAS.
+    if recovery_needed:
+        call(dsn,reap_stale_operations,limit=1000)
     with psycopg.connect(dsn,autocommit=True) as conn:
         assert conn.execute(
             "SELECT count(*) FROM operation_resource_reservations WHERE resource_key=%s",
