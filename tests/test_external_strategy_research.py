@@ -154,7 +154,7 @@ def pause(dsn,user,instance,conv,goal):
     return call(dsn,set_goal_status,actor(user),authorize(dsn,user,instance,cmd))
 
 
-def test_external_stage_requires_exact_approval_and_generic_enqueue_cannot_bypass(dsn,postgres):
+def test_external_stage_requires_exact_approval_and_generic_enqueue_cannot_bypass(dsn,postgres,monkeypatch):
     from test_phase3_goals import call,actor
     from persona_agent.external_research import request_external_research,research_operation
     from persona_agent.operation_scheduler import enqueue_operation,claim_operation
@@ -174,9 +174,17 @@ def test_external_stage_requires_exact_approval_and_generic_enqueue_cannot_bypas
                             (cmd.research_id,)).fetchone()==(0,)
     queued=call(dsn,request_external_research,actor(user),cmd)
     assert queued.status.value=="QUEUED"
-    # Generic workers cannot steal research simply by advertising the capability.
-    assert call(dsn,claim_operation,worker_id="generic",capabilities=(RESEARCH_OPERATION,)) is None
-    assert cancel(dsn,user,cmd.research_id).value=="CANCELLED"
+    # Isolate this assertion from unrelated queued work in the session DB.
+    # Preserve the real eligibility policy for this exact research row.
+    import persona_agent.operation_scheduler as scheduler
+    policy=scheduler._eligible_for_policy
+    monkeypatch.setattr(scheduler,"_eligible_for_policy",
+        lambda cur,op,selected: op["operation_id"]==cmd.research_id and policy(cur,op,selected))
+    try:
+        # Advertising a capability without the explicit worker type is insufficient.
+        assert call(dsn,claim_operation,worker_id="generic",capabilities=(RESEARCH_OPERATION,)) is None
+    finally:
+        assert cancel(dsn,user,cmd.research_id).value=="CANCELLED"
 
 
 def test_research_replay_recovers_staged_admission_and_provider_only_gets_query(dsn,postgres):
@@ -362,6 +370,89 @@ def test_p0_completion_requires_actual_exact_attempt_and_scope(dsn,postgres):
         with pytest.raises(PermissionDenied):
             read(dsn,foreign,other,cmd.research_id)
         assert read(dsn,user,instance,cmd.research_id).status=="RUNNING"
+    finally:
+        cancel(dsn,user,cmd.research_id)
+        call(dsn,acknowledge_cancel,lease)
+
+
+def test_late_withdrawal_after_attempt_persistence_denies_completion_and_adoption(dsn,postgres,monkeypatch):
+    from test_phase3_goals import call,actor
+    from persona_agent.goal_state import propose_goal_strategy
+    from persona_agent.goal_contracts import ExternalResearchPin
+    from persona_agent.runtime import VersionConflict
+    from workflow_evidence_helpers import link_memory,invalidate
+    import persona_agent.external_research as owner
+    user,instance,conv,goal=setup(dsn)
+    cmd=request(dsn,user,instance,conv,goal)
+    call(dsn,owner.request_external_research,actor(user),cmd)
+    saved=link_memory(dsn,user,instance,conv,cmd.evidence_turn_id)
+    original=owner.complete_operation
+    def withdraw_before_complete(connection,lease,*,result_ref):
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+        return original(connection,lease,result_ref=result_ref)
+    monkeypatch.setattr(owner,"complete_operation",withdraw_before_complete)
+    lease=call(dsn,owner.run_one_external_research,worker_id="research",provider=lambda _: (REFERENCE,))
+    assert read(dsn,user,instance,cmd.research_id).status=="FAILED"
+    with postgres.connect(dsn,autocommit=True) as conn:
+        digest=conn.execute(
+            "SELECT content_sha256 FROM external_strategy_research_results WHERE research_id=%s",
+            (cmd.research_id,)).fetchone()[0]
+        assert not conn.execute("SELECT external_research_result_current(%s,%s,%s,%s)",
+            (user,instance,cmd.research_id,lease.claim_generation)).fetchone()[0]
+        assert conn.execute("SELECT active_units FROM execution_resource_pools WHERE resource_key=%s",
+                            (RESEARCH_RESOURCE,)).fetchone()==(0,)
+    pin=ExternalResearchPin(research_id=cmd.research_id,claim_generation=lease.claim_generation,
+                            ordinal=1,content_sha256=digest)
+    with pytest.raises(VersionConflict,match="reference unavailable"):
+        call(dsn,propose_goal_strategy,actor(user),candidate(dsn,user,instance,conv,cmd,[pin]))
+
+
+def test_withdrawn_reference_cannot_authorize_first_selection(dsn,postgres):
+    from test_phase3_goals import call,actor
+    from test_mvp06d_strategy_research import select_command
+    from persona_agent.external_research import request_external_research,run_one_external_research
+    from persona_agent.goal_state import propose_goal_strategy,select_goal_strategy,list_goals
+    from persona_agent.runtime import VersionConflict
+    from workflow_evidence_helpers import link_memory,invalidate
+    user,instance,conv,goal=setup(dsn)
+    cmd=request(dsn,user,instance,conv,goal)
+    call(dsn,request_external_research,actor(user),cmd)
+    call(dsn,run_one_external_research,worker_id="research",provider=lambda _: (REFERENCE,))
+    proposal=candidate(dsn,user,instance,conv,cmd,read(dsn,user,instance,cmd.research_id).pins)
+    call(dsn,propose_goal_strategy,actor(user),proposal)
+    selection=select_command(dsn,user,instance,conv,goal,proposal.strategy_id,1)
+    invalidate(dsn,user,instance,link_memory(dsn,user,instance,conv,cmd.approval_turn_id),"EXPIRE")
+    with pytest.raises(VersionConflict,match="external research source unavailable"):
+        call(dsn,select_goal_strategy,actor(user),selection)
+    goal_view=call(dsn,list_goals,actor(user),instance)[0]
+    assert goal_view.version==1 and goal_view.selected_strategy_id is None
+
+
+def test_expired_attempt_cannot_complete_even_with_matching_digest(dsn,postgres):
+    from test_phase3_goals import call,actor
+    from persona_agent.external_research import request_external_research
+    from persona_agent.external_research_contracts import digest
+    from persona_agent.operation_scheduler import claim_operation
+    from persona_agent.operation_control import complete_operation,acknowledge_cancel
+    from persona_agent.runtime import VersionConflict
+    user,instance,conv,goal=setup(dsn)
+    cmd=request(dsn,user,instance,conv,goal)
+    call(dsn,request_external_research,actor(user),cmd)
+    lease=call(dsn,claim_operation,worker_id="research",capabilities=(RESEARCH_OPERATION,),
+               operation_types=(RESEARCH_OPERATION,),lease_seconds=60)
+    try:
+        payload=encode_references((REFERENCE,))
+        with postgres.connect(dsn,autocommit=True) as conn:
+            conn.execute(
+                """INSERT INTO external_strategy_research_results(
+                      research_id,claim_generation,user_id,instance_id,payload,content_sha256,
+                      retrieved_at,expires_at)
+                   VALUES(%s,%s,%s,%s,%s,%s,clock_timestamp()-interval '8 days',
+                          clock_timestamp()-interval '2 days')""",
+                (cmd.research_id,lease.claim_generation,user,instance,payload,digest(payload)))
+        with pytest.raises(VersionConflict,match="missing or corrupt"):
+            call(dsn,complete_operation,lease,result_ref=result_ref(cmd.research_id,lease.claim_generation))
+        assert not read(dsn,user,instance,cmd.research_id).references
     finally:
         cancel(dsn,user,cmd.research_id)
         call(dsn,acknowledge_cancel,lease)

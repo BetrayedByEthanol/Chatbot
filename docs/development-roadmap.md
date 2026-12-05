@@ -545,4 +545,8 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 
 ### P3-F4.2 candidate (adaptive guided dialogue and failure diagnosis)
 
-[Adaptive guidance](p3-f42-adaptive-procedure-guidance.md): migration 0091 extends delivered guidance bindings, routes explicit observation-based optional decisions through existing branch owner approval, and records user-attributed diagnostic causes through existing evaluation owner. Policy-aware review recommendations do not change active paths or private methods. Bounded deterministic language, no new model/tool inference. Fresh CI/review pending. General semantic diagnosis, natural adaptation proposal/review and broader runtime branching remain open.
+[Adaptive guidance](p3-f42-adaptive-procedure-guidance.md): migration 0091 extends delivered guidance bindings, routes explicit observation-based optional decisions through existing branch owner approval, and records user-attributed diagnostic causes through existing evaluation owner. Policy-aware review recommendations do not change active paths or private methods. Bounded deterministic language, no new model/tool inference. Merged PR #203: both CI workflows passed. General semantic diagnosis, natural adaptation proposal/review and broader runtime branching remain open.
+
+### P3-F5a candidate (authorized external reference discovery)
+
+[External reference research](p3-f5a-external-research.md): migration 0092; fixed Crossref metadata adapter, exact query approval, durable P1 operation, bounded references and attempt/content provenance, separate candidate and selection approvals. No inferred findings or automatic adoption. Fresh CI/review pending. F5b remains licensed source-content retrieval, claim-level evidence and synthesis/suitability review, broader provider and Goal-derived Task orchestration.
