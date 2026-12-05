@@ -337,6 +337,11 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
     kind=action.kind
 
     if run["status"] in _TERMINAL:
+        if run["status"]=="USER_CONFIRMED" and run["runtime_optional_step_id"] is not None:
+            from .procedure_runtime_branch import branch_state
+            if branch_state(cur,run)=="REASSESSMENT_REQUIRED":
+                return ("The recorded finish is historical; the runtime branch decision requires "
+                        "reassessment. No step was changed.")
         return f"The tracked procedure '{title}' is {run['status']}. No step was changed."
     if kind.startswith("CONFIRM_"):
         requested=kind.removeprefix("CONFIRM_")

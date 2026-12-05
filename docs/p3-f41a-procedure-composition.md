@@ -18,3 +18,7 @@ Pure tests cover legacy JSON/hash/approval compatibility, exact paths, strict va
 ## Remaining scope
 
 P3-F4.1b: observation-driven conditional transitions during a run, explicit user-reviewed optional skips, branch decision evidence/reassessment and safe path revision without reinterpreting accepted historical execution; nested composition only if justified. Preserve scope/version/authority and avoid a general-purpose workflow language. P3-F4.2: natural guidance and diagnosis integrated with the persisted path. Generalized parameter binding and child evaluation remain open; no automatic learning or optimization from path choice.
+
+## Merge checkpoint
+
+PR #201 merged at 7273a3974c34275f86b8727b68312dcc690b57ca after [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47549933076) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47549932969) passed. This is technical verification, not formal Phase 3 acceptance. The [runtime optional branch increment](p3-f41b-runtime-branch.md) retains the immutable initial materialization and adds separate, evidence-linked runtime decision history.

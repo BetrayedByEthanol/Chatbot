@@ -361,3 +361,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F3.2b candidate](p3-f32b-contested-operation-priority.md) advances US-051/058 and R09 through current, nonexclusive Goal/Task preference enforcement at the actual contested registered AGENT resource claim. No formal acceptance or story reclassification.
 
 [P3-F4.1a candidate](p3-f41a-procedure-composition.md) advances US-100/GAP-16 through bounded pinned composition, deterministic optional/conditional branches at run admission, and persisted path recovery; existing STABLE linear navigation and authority remain unchanged. No story reclassification or formal acceptance.
+
+[P3-F4.1b candidate](p3-f41b-runtime-branch.md) advances US-100/GAP-16 through a bounded observation-dependent optional step, reviewed skip, persistent runtime decision revision and exact evidence reassessment. No automatic execution, story reclassification or formal acceptance.
