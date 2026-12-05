@@ -254,6 +254,7 @@ class StrategyComparisonItem:
     observations_truncated:bool
     independently_verified_effectiveness:bool=False
     external_references:tuple[ResearchReference,...]=()
+    synthesis_id:UUID|None=None
 
 
 @dataclass(frozen=True)
@@ -332,6 +333,16 @@ def compare_goal_strategies(connection,actor,instance_id,goal_id):
                 from .external_research import has_external_pins,external_candidate_references
                 external=bool(record and has_external_pins(cur,record))
                 references=external_candidate_references(cur,record) if external else ()
+                synthesis_id=None
+                if references:
+                    # Keep comparisons bounded; source passages and claim
+                    # review are available via read_research_synthesis.
+                    cur.execute(
+                        """SELECT synthesis_id FROM goal_strategy_synthesis_links
+                           WHERE strategy_id=%s AND user_id=%s AND instance_id=%s""",
+                        (row["strategy_id"],actor.user_id,instance_id))
+                    link=cur.fetchone()
+                    synthesis_id=link["synthesis_id"] if link else None
                 sources=(_resolve_pins(cur,actor,instance_id,record["query"],_pins(cur,record))
                          if record and not external and research_provenance_current(cur,record) else None)
                 observations,truncated=_observations(cur,actor,instance_id,goal_id,row["strategy_id"])
@@ -343,10 +354,12 @@ def compare_goal_strategies(connection,actor,instance_id,goal_id):
                 items.append(StrategyComparisonItem(**row,
                     selected=row["strategy_id"]==selected,
                     limitations=record["limitations"] if record and (sources or references) else None,
-                    source_status=("CURRENT_EXTERNAL_REFERENCE" if references else
+                    source_status=("CURRENT_SYNTHESIS_DRAFT" if synthesis_id else
+                                   "CURRENT_EXTERNAL_REFERENCE" if references else
                                    "CURRENT_SUPPLIED_SOURCE" if sources else
                                    "SOURCE_UNAVAILABLE" if record else "UNSOURCED"),
                     sources=sources or (),observations=observations,
-                    observations_truncated=truncated,external_references=references))
+                    observations_truncated=truncated,external_references=references,
+                    synthesis_id=synthesis_id))
             return StrategyComparison(goal_id,goal["version"],goal["desired_outcome"],
                 goal["success_criterion"],tuple(items),len(rows)>MAX_STRATEGIES)

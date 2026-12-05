@@ -29,11 +29,13 @@ def _text(node):
     return " ".join("".join(node.itertext()).split())
 
 
-def _paragraphs(parent,section="Body"):
+def _paragraphs(parent,section="Body",depth=0):
+    if depth>20:
+        raise ValueError("article section nesting exceeds budget")
     for node in parent:
         if node.tag=="sec":
             heading=_text(node.find("title")) or section
-            yield from _paragraphs(node,heading[:120])
+            yield from _paragraphs(node,heading[:120].strip(),depth+1)
         elif node.tag=="p" and not any(x.tag in _SKIP for x in node.iter()):
             value=_text(node)
             if len(value)>=20:
@@ -96,8 +98,11 @@ def decode_article(body:bytes,*,doi:str,pmcid:str):
         if len(passages)>=MAX_PASSAGES or remaining<20:
             truncated=True
             break
-        excerpt=value[:min(600,remaining)]
+        excerpt=value[:min(600,remaining)].rstrip()
         truncated=truncated or len(excerpt)<len(value)
+        if len(excerpt)<20:
+            truncated=True
+            continue
         passages.append(SourcePassage(ordinal=len(passages)+1,section=section,text=excerpt))
         used+=len(excerpt)
     return LicensedSource(doi=doi,pmcid=pmcid,title=_text(meta.find("title-group/article-title")),
