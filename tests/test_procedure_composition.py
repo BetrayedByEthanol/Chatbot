@@ -286,3 +286,47 @@ def test_publication_rejects_invalid_pins_atomically(dsn,postgres,invalid):
     with postgres.connect(dsn,autocommit=True) as conn:
         assert conn.execute("SELECT count(*) FROM procedure_templates WHERE template_id=%s",
                             (parent,)).fetchone()==(0,)
+
+
+@pytest.mark.parametrize("extra",[True,False])
+def test_existing_guidance_follows_selected_composed_path_across_sessions(dsn,postgres,extra):
+    from test_phase3_runs import published,start_command
+    from test_phase3_procedures import call,actor
+    from persona_agent.procedure_run_state import start_procedure_run
+    from test_mvp06b_guided_procedures import answer,DONE,CONFIRM
+    from persona_agent.procedure_guidance_contracts import ROUTE_ID
+    user,persona,instance,conv,child=published(dsn,defined=leaf(
+        steps=(step("inspect","Inspect the selected child method"),)))
+    parent=uuid4()
+    _publish(dsn,user,persona,instance,conv,parent,0,guarded(child))
+    command=start_command(dsn,user,instance,conv,parent,parameters={"mode":"quick","extra":extra})
+    call(dsn,start_procedure_run,actor(user),command)
+    before=_read(dsn,user,instance,command.run_id)
+    expected=("prepare","check__inspect","quick","finish") if extra else ("prepare","quick","finish")
+    assert before.path.selected_step_ids==expected
+    _,first=answer(dsn,user,instance,conv,"Guide me through procedure: Reviewed method.")
+    assert first.model_id==ROUTE_ID and "Complete prepare" in first.text
+    for index,sid in enumerate(expected):
+        if index==1:
+            # Named continuation recovers the exact selected path in a
+            # different conversation; it must not compile a new one.
+            conv=uuid4()
+            _,reply=answer(dsn,user,instance,conv,"Continue procedure: Reviewed method.")
+            assert reply.model_id==ROUTE_ID
+            assert before.steps[index].step.instruction in reply.text
+        active=_read(dsn,user,instance,command.run_id)
+        assert active.next_step_id==sid
+        answer(dsn,user,instance,conv,DONE)
+        _,reply=answer(dsn,user,instance,conv,CONFIRM)
+        if index+1<len(expected):
+            assert before.steps[index+1].step.instruction in reply.text
+        assert "Complete full" not in reply.text
+        if not extra:
+            assert "Inspect the selected child method" not in reply.text
+    after=_read(dsn,user,instance,command.run_id)
+    assert after.path==before.path and after.next_step_id is None
+    assert all(s.status=="USER_CONFIRMED" for s in after.steps)
+    with postgres.connect(dsn,autocommit=True) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM operations WHERE user_id=%s AND instance_id=%s",
+            (user,instance)).fetchone()==(0,)

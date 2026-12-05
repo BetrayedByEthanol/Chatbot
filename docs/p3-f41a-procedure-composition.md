@@ -13,7 +13,7 @@ Baseline main b512cfbda4afb4977984ad192f76c1a0df4f86c1, merged PR #200. [Phase 0
 
 ## Verification
 
-Pure tests cover legacy JSON/hash/approval compatibility, exact paths, strict validated branch inputs, malformed conditions, component bounds/collisions/cycles and child policy constraints. PostgreSQL cases cover publication rejection, persisted selected/omitted path, finish and correction, pause/resume, replay, shared/variant version pinning, and composed AGENT authority with selected and omitted branches. Prior Procedure/Task/Goal/Operation/ALIGN/guidance regressions remain required. Local checkout DNS and PostgreSQL/psycopg unavailable; CI/review required. No story reclassification or formal acceptance.
+Pure tests cover legacy JSON/hash/approval compatibility, exact paths, strict validated branch inputs, malformed conditions, component bounds/collisions/cycles and child policy constraints. PostgreSQL cases cover publication rejection, persisted selected/omitted path, finish and correction, pause/resume, replay, shared/variant version pinning, composed AGENT authority with selected and omitted branches, and existing deterministic guidance across conversations following the selected child steps. Prior Procedure/Task/Goal/Operation/ALIGN/guidance regressions remain required. Local checkout DNS and PostgreSQL/psycopg unavailable; CI/review required. No story reclassification or formal acceptance.
 
 ## Remaining scope
 
