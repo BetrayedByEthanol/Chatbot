@@ -28,7 +28,8 @@ from .goal_contracts import (
     ResearchExternalStrategiesCommand,ResearchSynthesisCommand,ProposeSynthesizedStrategyCommand,RecordGoalEvidenceCommand,
     SelectGoalStrategyCommand,SetGoalStatusCommand,StrategyView,ReviewGoalOutcomeCommand,
     DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
-    SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,goal_action_approval_phrase,
+    SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
+    ReviewGoalLearningCommand,goal_action_approval_phrase,
 )
 from .operation_contracts import require_idle
 from .runtime import (
@@ -229,6 +230,7 @@ def _command_in_transaction(
         ResearchExternalStrategiesCommand,ResearchSynthesisCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
         SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
+        ReviewGoalLearningCommand,
     )):
         if conversational:
             from .goal_conversation import validate_conversational_approval
