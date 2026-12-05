@@ -25,7 +25,9 @@ from .runtime import (
     _fingerprint,
 )
 from .tool_contracts import PROCEDURE_AGENT_OPERATION, SLOW_TOOL, RESOURCE_KEY
-from .procedure_agent_gate import require_procedure_agent_gate
+from .procedure_agent_gate import (
+    require_procedure_agent_gate,require_execution_goal_dependencies,
+)
 
 
 def configure_resource_pool(
@@ -651,6 +653,9 @@ def claim_operation(
                     return None
                 for candidate in page:
                     op_id = candidate["operation_id"]
+                    # Release skipped candidates' row, graph and Memory
+                    # fences before considering a different user's work.
+                    cur.execute("SAVEPOINT claim_candidate")
                     cur.execute(
                         """
                         SELECT * FROM operations
@@ -666,18 +671,26 @@ def claim_operation(
                     )
                     op=cur.fetchone()
                     if op is None:
+                        cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                        cur.execute("RELEASE SAVEPOINT claim_candidate")
                         continue
                     if op["task_id"] is not None and op["operation_type"]!=PROCEDURE_AGENT_OPERATION:
+                        cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                        cur.execute("RELEASE SAVEPOINT claim_candidate")
                         continue
                     if op["operation_type"]==PROCEDURE_AGENT_OPERATION and (
                         allowed_types is None or PROCEDURE_AGENT_OPERATION not in allowed_types
                     ):
+                        cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                        cur.execute("RELEASE SAVEPOINT claim_candidate")
                         continue
                     cur.execute(
                         "SELECT capability FROM operation_capabilities WHERE operation_id=%s",
                         (op_id,),
                     )
                     if not {r["capability"] for r in cur.fetchall()}.issubset(capabilities):
+                        cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                        cur.execute("RELEASE SAVEPOINT claim_candidate")
                         continue
                     cur.execute(
                         """
@@ -689,6 +702,8 @@ def claim_operation(
                         (op_id,),
                     )
                     if cur.fetchone() is not None:
+                        cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                        cur.execute("RELEASE SAVEPOINT claim_candidate")
                         continue
                     cur.execute(
                         """
@@ -699,12 +714,18 @@ def claim_operation(
                     )
                     selected=cur.fetchone()
                     if not _eligible_for_policy(cur,op,selected):
+                        cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                        cur.execute("RELEASE SAVEPOINT claim_candidate")
                         continue
+                    procedure_stage=None
                     if op["operation_type"]==PROCEDURE_AGENT_OPERATION:
                         try:
-                            require_procedure_agent_gate(cur,op)
+                            procedure_stage=require_procedure_agent_gate(
+                                cur,op,execution_admission=True)
                         except (PermissionDenied,VersionConflict):
                             # Stale/cancelled work cannot be claimed.
+                            cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                            cur.execute("RELEASE SAVEPOINT claim_candidate")
                             continue
                     if "persona_instance" in op["input_versions"]:
                         cur.execute(
@@ -715,12 +736,16 @@ def claim_operation(
                         state_version=cur.fetchone()
                         if (state_version is None or
                             state_version["version"]!=op["input_versions"]["persona_instance"]):
+                            cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                            cur.execute("RELEASE SAVEPOINT claim_candidate")
                             continue
                     # Selection and input-state locks may have waited until
                     # after the admission deadline without revoking authority.
                     if op["deadline"] is not None:
                         cur.execute("SELECT clock_timestamp() AS server_now")
                         if op["deadline"] <= cur.fetchone()["server_now"]:
+                            cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                            cur.execute("RELEASE SAVEPOINT claim_candidate")
                             continue
                     cur.execute(
                         """
@@ -764,10 +789,10 @@ def claim_operation(
                             break
                         pools.append((pool,requested["units"]))
                     if not allowed:
+                        cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                        cur.execute("RELEASE SAVEPOINT claim_candidate")
                         continue
-                    # Admission writes must be reversible when the final SQL
-                    # deadline guard loses a race after pool/group acquisition.
-                    cur.execute("SAVEPOINT claim_candidate")
+                    # Candidate writes are also covered by its savepoint.
                     if op["concurrency_group"] is not None:
                         cur.execute(
                             """
@@ -804,6 +829,16 @@ def claim_operation(
                             """,
                             (op_id,pool["resource_key"],op["claim_generation"]+1,units),
                         )
+                    # Resource/group locks and reservations are acquired
+                    # before the late Memory fence (as at completion).
+                    # Denial rolls back ALL candidate writes and locks.
+                    if procedure_stage is not None:
+                        try:
+                            require_execution_goal_dependencies(cur,procedure_stage)
+                        except (PermissionDenied,VersionConflict):
+                            cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                            cur.execute("RELEASE SAVEPOINT claim_candidate")
+                            continue
                     cur.execute(
                         """
                         UPDATE operations SET

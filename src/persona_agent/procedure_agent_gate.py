@@ -63,15 +63,36 @@ def require_agent_evidence_current(cur,stage,*,serialize=False,check_goal_alignm
     return None
 
 
+def require_execution_goal_dependencies(cur,stage):
+    """Late Memory-fenced admission, never historical result acceptance.
+
+    The contexts were built by the shared gate in THIS transaction, before
+    acquiring any independent Goal row locks. Do not retain them across
+    transactions or treat a satisfied projection as a new authorization.
+    """
+    from .goal_dependency_readiness import require_dependency_admission
+    contexts=stage["_execution_goal_dependencies"]
+    if not any(context[1] for context in contexts):
+        return
+    actor=TrustedActor(user_id=stage["user_id"],source_id="procedure.gate")
+    lock_scope(cur,stage["user_id"],stage["instance_id"])
+    for context in contexts:
+        require_dependency_admission(cur,actor,context)
+
+
 def require_procedure_agent_gate(cur, operation: dict, *,
                                  allow_past_deadline_evidence: bool=False,
                                  allow_completed_background_evidence: bool=False,
-                                 stage_only: bool=False) -> dict:
+                                 stage_only: bool=False,
+                                 execution_admission: bool=False) -> dict:
     """Return approved staging record or reject a stale task/run/capability.
 
     Caller holds selected persona authority (FOR SHARE) and, when applicable,
     the P0 operation row lock. Stage, Task and Run versions are checked again
     at enqueue, claim, before the read-only tool and at completion.
+    Only claim/dispatch set execution_admission; their callers must consume
+    the transaction-local dependency contexts at the final admission fence.
+    Completion, reconciliation and consent retain their historical semantics.
     """
     if operation["operation_type"] != PROCEDURE_AGENT_OPERATION:
         raise PermissionDenied("not a registered procedure agent operation")
@@ -172,6 +193,14 @@ def require_procedure_agent_gate(cur, operation: dict, *,
         and task["deadline"]<=datetime.now(timezone.utc)):
         raise VersionConflict("task deadline expired")
     actor=TrustedActor(user_id=user_id,source_id="procedure.gate")
+    if execution_admission:
+        # Fence both independently owned run bindings. Lock the combined
+        # ancestry/prerequisite union BEFORE the existing active-chain check.
+        from .goal_dependency_readiness import lock_dependency_reads
+        from .procedure_run_state import _run_goal_ids
+        _,contexts=lock_dependency_reads(cur,actor,instance_id,
+            _run_goal_ids(cur,actor,instance_id,run))
+        stage={**stage,"_execution_goal_dependencies":contexts}
     _active_goal_chain(cur,actor,instance_id,task["goal_id"])
     cur.execute(
         """SELECT 1 FROM goal_tasks WHERE user_id=%s AND instance_id=%s

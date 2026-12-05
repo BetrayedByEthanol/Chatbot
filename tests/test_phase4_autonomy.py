@@ -524,3 +524,66 @@ def test_reviewed_subgoal_alignment_requires_live_root_and_separate_grant(dsn,mo
         operation_id=approved.operation_id,expected_version=current,idempotency_key=uuid4().hex))
     from persona_agent.operation_control import acknowledge_cancel
     call(dsn,acknowledge_cancel,lease)
+
+
+
+@pytest.mark.parametrize("withdraw_at",["queued","claimed"])
+def test_background_goal_prerequisite_expiry_blocks_operation_authority(dsn,monkeypatch,withdraw_at):
+    # Prove the P2 worker still requires live dependency evidence even with
+    # an already sealed READY/ALIGN epoch and an exact user-approved grant.
+    from psycopg.rows import dict_row
+    from persona_agent.goal_dependency_readiness import GoalDependencyBlocked
+    from persona_agent.operation_scheduler import claim_operation
+    from persona_agent.operation_control import acknowledge_cancel
+    from persona_agent.procedure_agent_state import _read_authorized_execution
+    from workflow_evidence_helpers import link_memory,invalidate
+    import test_goal_dependency_readiness as dependencies
+    import test_goal_relationships as relationships
+    import test_phase3_goals as goals
+    _close_fixture_turns(dsn,monkeypatch)
+    # These fixture modules hold their own imported aliases of turn().
+    monkeypatch.setattr(dependencies,"turn",goals.turn)
+    monkeypatch.setattr(relationships,"turn",goals.turn)
+    user,instance,conv,goal,task,run=staged(dsn)
+    prerequisite=dependencies.create_root(dsn,user,instance,conv,"prepare analysis input")
+    relationships.change(dsn,user,instance,goal,prerequisite)
+    report,_,_=dependencies.achieved(dsn,user,instance,conv,prerequisite)
+    saved=link_memory(dsn,user,instance,conv,report.evidence_turn_id)
+    approved=prepare_approval(dsn,user,instance,conv,run)
+    call(dsn,authorize_background_agent_step,user_actor(user),approved)
+    ready(dsn,user,instance)
+    assert call(dsn,dispatch_one_background_step,producer(user),instance,1).operation_id==approved.operation_id
+
+    def claim():
+        return call(dsn,claim_operation,worker_id="p2-dependency-evidence",
+                    capabilities=(SLOW_TOOL,),operation_types=(PROCEDURE_AGENT_OPERATION,),
+                    scan_limit=1)
+
+    lease=claim() if withdraw_at=="claimed" else None
+    if withdraw_at=="claimed":
+        assert lease.operation_id==approved.operation_id and lease.background_epoch==1
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    if withdraw_at=="queued":
+        assert claim() is None
+        assert check(dsn,"SELECT status,attempt_count FROM operations WHERE operation_id=%s",
+                     (approved.operation_id,))==[("QUEUED",0)]
+    else:
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            with pytest.raises(GoalDependencyBlocked,match="PREREQUISITE_REASSESSMENT"):
+                with conn.transaction():
+                    with conn.cursor(row_factory=dict_row) as cur:
+                        _read_authorized_execution(cur,lease)
+    assert check(dsn,
+        "SELECT count(*) FROM procedure_agent_operation_results WHERE operation_id=%s",
+        (approved.operation_id,))==[(0,)]
+    version=check(dsn,"SELECT version FROM operations WHERE operation_id=%s",
+                  (approved.operation_id,))[0][0]
+    cancelled=call(dsn,cancel_operation,user_actor(user),CancelOperationCommand(
+        operation_id=approved.operation_id,expected_version=version,
+        idempotency_key=uuid4().hex,
+    ))
+    if lease is not None:
+        assert cancelled==Status.CANCEL_REQUESTED
+        call(dsn,acknowledge_cancel,lease)
+    else:
+        assert cancelled==Status.CANCELLED

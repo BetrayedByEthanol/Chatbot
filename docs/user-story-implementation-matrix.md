@@ -349,3 +349,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F2.3b.2b.1 candidate](p3-f23b2b1-goal-dependency-run-gates.md) advances US-046/047/054/057/098/099 through current Task blockers and Procedure start/resume gates. Dispatch, delivery-time continuing guidance and ongoing-work boundaries remain open; no story reclassification.
 
 [P3-F2.3b.2b.2 candidate](p3-f23b2b2-goal-dependency-guidance.md) advances US-046/047/054/055/057/098/099 through generation and delivery-time guidance admission. Operation authority remains open; no story reclassification.
+
+[P3-F2.3b.2c candidate](p3-f23b2c-goal-dependency-dispatch.md) advances US-047/048/058/099 through registered AGENT Operation claim and dispatch admission. Existing completion/reconciliation semantics and canonical classifications unchanged.

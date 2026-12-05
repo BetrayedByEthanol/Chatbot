@@ -1320,3 +1320,174 @@ def test_independently_achieved_goal_requires_finished_run_and_reopening(dsn):
     call(dsn,reopen_achieved_goal,actor(user),authorize(dsn,user,instance,reopen))
     assert call(dsn,read_goal_lifecycle,actor(user),instance,goal).status=="ACTIVE"
     assert operation_row(dsn,command.operation_id)[0]=="COMPLETED"
+
+
+
+# P3-F2.3b.2c: use actual Goal lifecycle/relationship commands, not SQL
+# status mutations, to exercise the same authority and provenance paths.
+def _goal_dependency_agent_job(dsn,*,child=False,variant_binding=False):
+    from test_goal_dependency_readiness import create_root,version
+    from test_goal_dependency_run_gates import private_variant
+    user,_,instance,conv,template=published(dsn,defined=agent_method())
+    configured_pool(dsn)
+    root=create_root(dsn,user,instance,conv,"analyze local input")
+    goal=(create_root(dsn,user,instance,conv,"count local input",
+                      parent=root,parent_version=1) if child else root)
+    task,_,_=make_task(dsn,user,instance,conv,goal,version(dsn,user,instance,goal),
+                      executor="AGENT",capability=SLOW_TOOL)
+    binding=root
+    if variant_binding:
+        binding=create_root(dsn,user,instance,conv,"variant outcome")
+        variant=private_variant(dsn,user,instance,conv,template,binding)
+        start=start_command(dsn,user,instance,conv,template,task=task,
+                            variant=variant,revision=1)
+    else:
+        start=start_command(dsn,user,instance,conv,template,task=task)
+    call(dsn,start_procedure_run,actor(user),start)
+    cmd=authorization(dsn,user,instance,conv,start.run_id)
+    call(dsn,schedule_agent_step,actor(user),cmd)
+    return user,instance,conv,root,binding,goal,task,start.run_id,cmd
+
+
+def _claim_dependency_job(dsn,worker="dependency-claim",scan_limit=1):
+    return call(dsn,claim_operation,worker_id=worker,capabilities=(SLOW_TOOL,),
+                operation_types=(PROCEDURE_AGENT_OPERATION,),scan_limit=scan_limit)
+
+
+def _cancel_dependency_claim(dsn,user,lease):
+    # The fixture database is session scoped. Release real claims rather
+    # than carrying resource reservations into subsequent test modules.
+    version=operation_row(dsn,lease.operation_id)[5]
+    assert call(dsn,cancel_operation,actor(user),CancelOperationCommand(
+        operation_id=lease.operation_id,expected_version=version,
+        idempotency_key=uuid4().hex,
+    )).value=="CANCEL_REQUESTED"
+    call(dsn,acknowledge_cancel,lease)
+
+
+@pytest.mark.parametrize("binding_kind",["root","child","variant"])
+def test_goal_dependency_blocks_claim_without_attempt_and_recovers(dsn,binding_kind):
+    from test_goal_dependency_readiness import create_root,achieved
+    from test_goal_relationships import change
+    user,instance,conv,root,binding,goal,task,run,cmd=_goal_dependency_agent_job(
+        dsn,child=binding_kind=="child",variant_binding=binding_kind=="variant")
+    prerequisite=create_root(dsn,user,instance,conv,"prepare input")
+    change(dsn,user,instance,binding,prerequisite)
+    before=operation_row(dsn,cmd.operation_id)
+    assert _claim_dependency_job(dsn) is None
+    assert operation_row(dsn,cmd.operation_id)==before
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute(
+            "SELECT attempt_count FROM operations WHERE operation_id=%s",
+            (cmd.operation_id,)).fetchone()==(0,)
+        assert conn.execute(
+            "SELECT count(*) FROM operation_resource_reservations WHERE operation_id=%s",
+            (cmd.operation_id,)).fetchone()==(0,)
+        assert conn.execute(
+            "SELECT count(*) FROM operation_concurrency_locks WHERE operation_id=%s",
+            (cmd.operation_id,)).fetchone()==(0,)
+    achieved(dsn,user,instance,conv,prerequisite)
+    lease=call(dsn,run_one_agent_step,worker_id="dependency-restored")
+    assert lease.operation_id==cmd.operation_id and lease.attempt_count==1
+    assert operation_row(dsn,cmd.operation_id)[0]=="COMPLETED"
+
+
+def test_transitive_goal_dependency_does_not_hide_unrelated_work(dsn):
+    from test_goal_dependency_readiness import create_root,achieved
+    from test_goal_relationships import change
+    from test_goal_dependency_run_gates import reopen_prerequisite
+    user,instance,conv,root,_,goal,task,run,cmd=_goal_dependency_agent_job(dsn,child=True)
+    middle=create_root(dsn,user,instance,conv,"prepare intermediate input")
+    leaf=create_root(dsn,user,instance,conv,"prepare source input")
+    change(dsn,user,instance,root,middle)
+    change(dsn,user,instance,middle,leaf)
+    _,_,closed=achieved(dsn,user,instance,conv,leaf)
+    achieved(dsn,user,instance,conv,middle)
+    reopen_prerequisite(dsn,user,instance,leaf,closed.entity_id)
+    before=operation_row(dsn,cmd.operation_id)
+    other,other_instance,other_conv,_,_,other_run=staged(dsn,configured=False)
+    other_cmd=authorization(dsn,other,other_instance,other_conv,other_run)
+    call(dsn,schedule_agent_step,actor(other),other_cmd)
+    lease=_claim_dependency_job(dsn)
+    assert lease.operation_id==other_cmd.operation_id
+    _cancel_dependency_claim(dsn,other,lease)
+    assert operation_row(dsn,cmd.operation_id)==before
+    assert _claim_dependency_job(dsn,worker="blocked-only") is None
+    # Retire the blocking link via the normal authenticated command.
+    change(dsn,user,instance,middle,leaf,action="REMOVE",revision=1)
+    lease=_claim_dependency_job(dsn,worker="transitive-restored")
+    assert lease.operation_id==cmd.operation_id and lease.attempt_count==1
+    _cancel_dependency_claim(dsn,user,lease)
+
+
+@pytest.mark.parametrize("revocation",["reopen","withdraw"])
+def test_goal_prerequisite_revoked_between_claim_and_dispatch(dsn,monkeypatch,revocation):
+    from test_goal_dependency_readiness import create_root,achieved
+    from test_goal_relationships import change
+    from test_goal_dependency_run_gates import reopen_prerequisite
+    from workflow_evidence_helpers import link_memory,invalidate
+    user,instance,conv,root,_,goal,task,run,cmd=_goal_dependency_agent_job(dsn,child=True)
+    prerequisite=create_root(dsn,user,instance,conv,"prepare input")
+    change(dsn,user,instance,root,prerequisite)
+    report,_,closed=achieved(dsn,user,instance,conv,prerequisite)
+    saved=(link_memory(dsn,user,instance,conv,report.evidence_turn_id)
+           if revocation=="withdraw" else None)
+    original_claim=agent_state.claim_operation
+    def claim_then_revoke(connection,**kwargs):
+        lease=original_claim(connection,**kwargs)
+        assert lease.operation_id==cmd.operation_id
+        if revocation=="reopen":
+            reopen_prerequisite(dsn,user,instance,prerequisite,closed.entity_id)
+        else:
+            invalidate(dsn,user,instance,saved,"EXPIRE")
+        return lease
+    monkeypatch.setattr(agent_state,"claim_operation",claim_then_revoke)
+    invoked=[]
+    def executor(*args):
+        invoked.append(args)
+        return "Text analysis: must not execute."
+    lease=call(dsn,run_one_agent_step,worker_id="dependency-revoked",executor=executor)
+    assert lease.operation_id==cmd.operation_id and not invoked
+    assert operation_row(dsn,cmd.operation_id)[0]=="RUNNING"
+    assert call(dsn,read_procedure_run,actor(user),instance,run).steps[0].status=="NOT_STARTED"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM procedure_agent_operation_results WHERE operation_id=%s",
+            (cmd.operation_id,)).fetchone()==(0,)
+        reason=("PREREQUISITE_UNFINISHED" if revocation=="reopen"
+                else "PREREQUISITE_REASSESSMENT")
+        with pytest.raises(VersionConflict,match=reason):
+            with conn.transaction():
+                with conn.cursor(row_factory=dict_row) as cur:
+                    _read_authorized_execution(cur,lease)
+    # Existing claim recovery is unchanged; retirement permits revalidation
+    # of this still-current lease, not a fresh grant or automatic invocation.
+    change(dsn,user,instance,root,prerequisite,action="REMOVE",revision=1)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with conn.transaction():
+            with conn.cursor(row_factory=dict_row) as cur:
+                instruction,max_words=_read_authorized_execution(cur,lease)
+                assert instruction and max_words==5
+    _cancel_dependency_claim(dsn,user,lease)
+
+
+def test_goal_dependency_reopened_during_tool_preserves_historical_result(dsn):
+    from test_goal_dependency_readiness import create_root,achieved
+    from test_goal_relationships import change
+    from test_goal_dependency_run_gates import reopen_prerequisite
+    user,instance,conv,root,_,goal,task,run,cmd=_goal_dependency_agent_job(dsn)
+    prerequisite=create_root(dsn,user,instance,conv,"prepare input")
+    change(dsn,user,instance,root,prerequisite)
+    _,_,closed=achieved(dsn,user,instance,conv,prerequisite)
+    def executor(instruction,max_words):
+        # The real tool call is outside the DB transaction. A later
+        # dependency change is not proof this earlier invocation never ran.
+        reopen_prerequisite(dsn,user,instance,prerequisite,closed.entity_id)
+        return "Text analysis: the already invoked read-only tool returned."
+    lease=call(dsn,run_one_agent_step,worker_id="dependency-historical",executor=executor)
+    assert lease.operation_id==cmd.operation_id
+    assert operation_row(dsn,cmd.operation_id)[:2]==("COMPLETED","CONFIRMED")
+    accepted=call(dsn,reconcile_agent_step,platform(user),cmd.operation_id)
+    assert accepted.resolution=="VERIFIED"
+    assert call(dsn,read_procedure_run,actor(user),instance,run).steps[0].status=="VERIFIED"
+    assert call(dsn,list_tasks,actor(user),instance,goal)[0].status=="PLANNED"
