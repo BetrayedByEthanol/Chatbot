@@ -83,10 +83,28 @@ def dispatch_one_background_step(connection: Connection,
                 cur,actor.user_id,instance_id,background_epoch,
             )>=2:
                 return None
+            # A Goal preference is only an advisory tie-break between
+            # competing staged steps of this registered resource. P0 still
+            # owns all execution authority, resource admission and claims.
+            from .goal_arbitration import background_resource_preferences
+            preferred,other=background_resource_preferences(cur,actor.user_id,instance_id)
             cur.execute(
-                """SELECT stage.operation_id,stage.task_id,stage.run_version,
+                """WITH candidates AS (
+                   SELECT stage.operation_id,stage.task_id,stage.run_version,
                           stage.step_version,stage.task_version,
-                          checked.priority_rank
+                          checked.priority_rank,task.deadline,task.preferred_over_task_id,
+                          (SELECT goal.goal_id
+                           FROM jsonb_object_keys(checked.goal_versions) AS pin(id)
+                           JOIN goal_records goal ON goal.goal_id=pin.id::uuid
+                             AND goal.user_id=task.user_id AND goal.instance_id=task.instance_id
+                           WHERE goal.parent_goal_id IS NULL
+                           ORDER BY goal.goal_id LIMIT 1) AS root_id,
+                          (SELECT count(*) FROM goal_tasks preferred
+                             WHERE preferred.user_id=task.user_id
+                               AND preferred.instance_id=task.instance_id
+                               AND preferred.preferred_over_task_id=task.task_id
+                               AND preferred.status='PLANNED'
+                               AND NOT preferred.suspended) AS task_preference_rank
                    FROM procedure_agent_operation_authorizations stage
                    JOIN background_alignment_task_checks checked
                      ON checked.user_id=stage.user_id
@@ -125,17 +143,29 @@ def dispatch_one_background_step(connection: Connection,
                          AND running.status IN ('QUEUED','RUNNING','RETRY_WAIT',
                                                 'CANCEL_REQUESTED','SUSPEND_REQUESTED')
                      )
-                   ORDER BY checked.priority_rank,
-                            (SELECT count(*) FROM goal_tasks preferred
-                             WHERE preferred.user_id=task.user_id
-                               AND preferred.instance_id=task.instance_id
-                               AND preferred.preferred_over_task_id=task.task_id
-                               AND preferred.status='PLANNED'
-                               AND NOT preferred.suspended),
-                            task.deadline NULLS LAST,stage.task_id,stage.operation_id
+                   ), preferences AS (
+                       SELECT * FROM unnest(%s::uuid[],%s::uuid[]) AS p(preferred_id,other_id)
+                   )
+                   SELECT candidate.* FROM candidates candidate
+                   ORDER BY candidate.priority_rank,candidate.task_preference_rank,
+                            candidate.deadline NULLS LAST,
+                            (SELECT count(*) FROM preferences p
+                             WHERE p.other_id=candidate.root_id
+                               AND candidate.deadline IS NULL
+                               AND candidate.task_preference_rank=0
+                               AND candidate.preferred_over_task_id IS NULL
+                               AND EXISTS (
+                                 SELECT 1 FROM candidates peer
+                                 WHERE peer.root_id=p.preferred_id
+                                   AND peer.priority_rank=candidate.priority_rank
+                                   AND peer.task_preference_rank=0
+                                   AND peer.preferred_over_task_id IS NULL
+                                   AND peer.deadline IS NULL
+                               )),
+                            candidate.task_id,candidate.operation_id
                    LIMIT 1 OFFSET %s""",
                 (actor.user_id,instance_id,selected["generation"],
-                 background_epoch,SLOW_TOOL,epoch_state["autonomous_cursor_position"]),
+                 background_epoch,SLOW_TOOL,preferred,other,epoch_state["autonomous_cursor_position"]),
             )
             stage=cur.fetchone()
             cur.execute(
