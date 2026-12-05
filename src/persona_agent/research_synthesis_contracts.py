@@ -26,7 +26,7 @@ class BoundedTextModel(BaseModel):
     @field_validator("*",mode="after")
     @classmethod
     def text_valid(cls,value):
-        if isinstance(value,str) and (not value.strip() or any(
+        if isinstance(value,str) and (not value.strip() or value!=value.strip() or any(
                 unicodedata.category(c) in ("Cc","Cf","Cs") for c in value)):
             raise ValueError("invalid bounded research text")
         return value

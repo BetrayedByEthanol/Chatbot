@@ -35,7 +35,7 @@ from .operation_contracts import (
 from .operation_scheduler import enqueue_operation,claim_operation
 from .operation_control import complete_operation
 from .runtime import PermissionDenied,VersionConflict
-from .workflow_evidence import lock_scope,require_source_current
+from .workflow_evidence import lock_scope
 
 
 def _approved_input(cmd):
@@ -77,6 +77,8 @@ def stage_research_synthesis(connection,actor,command:ResearchSynthesisCommand):
         if cur.fetchone() is not None:
             raise VersionConflict("synthesis identifier already used")
         payload=canonical(_approved_input(cmd))
+        if len(payload)>4000:
+            raise ValueError("approved synthesis input exceeds encoded budget")
         fingerprint=digest(payload)
         event=_publish(cur,who,cmd.instance_id,"goal.research_synthesis.staged.v1",{
             "synthesis_id":str(cmd.synthesis_id),"goal_id":str(cmd.goal_id),
@@ -215,8 +217,8 @@ def _preflight(cur,lease):
 def synthesize_source(gateway,source,approved_input):
     """Use only the explicitly approved context and bounded quoted source."""
     structured=getattr(gateway,"generate_structured",None)
-    if not callable(structured):
-        raise ValueError("structured synthesis gateway required")
+    if not callable(structured) or getattr(gateway,"model",None)!=approved_input["model_id"]:
+        raise ValueError("exact approved structured synthesis model required")
     messages=(
         ModelMessage(role="system",content=(
             "You are preparing an unverified strategy draft for human review, not advice to execute. "
@@ -255,6 +257,8 @@ def run_one_research_synthesis(connection,*,worker_id,gateway,provider=fetch_lic
             with connection.cursor(row_factory=dict_row) as cur:
                 job=_preflight(cur,lease)
                 payload=_input(job)
+        if getattr(gateway,"model",None)!=payload["model_id"]:
+            raise VersionConflict("approved synthesis model is unavailable")
         # Both I/O calls happen after the transaction closes. Revalidate
         # between retrieval and model disclosure, not only after inference.
         source=LicensedSource.model_validate(provider(job["doi"],payload["pmcid"]))

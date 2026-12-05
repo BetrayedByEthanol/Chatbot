@@ -11,7 +11,7 @@ CREATE TABLE research_synthesis_jobs (
     reference_ordinal integer NOT NULL CHECK(reference_ordinal BETWEEN 1 AND 4),
     reference_sha256 text NOT NULL CHECK(reference_sha256 ~ '^[0-9a-f]{64}$'),
     doi text NOT NULL CHECK(char_length(doi) BETWEEN 8 AND 210),
-    input_payload text NOT NULL CHECK(char_length(input_payload) BETWEEN 2 AND 3000),
+    input_payload text NOT NULL CHECK(char_length(input_payload) BETWEEN 2 AND 4000),
     input_sha256 text NOT NULL CHECK(input_sha256=encode(sha256(convert_to(input_payload,'UTF8')),'hex')),
     source_conversation_id uuid NOT NULL,
     source_turn_id uuid NOT NULL,
@@ -97,6 +97,11 @@ RETURNS boolean LANGUAGE sql AS $$
           AND e.payload->>'synthesis_id'=sid::text AND e.payload->>'goal_id'=j.goal_id::text
           AND e.payload->>'goal_version'=j.goal_version::text
           AND e.payload->>'input_sha256'=j.input_sha256
+          AND e.payload->>'doi'=j.doi
+          AND e.payload->'reference'->>'research_id'=j.research_id::text
+          AND e.payload->'reference'->>'claim_generation'=j.reference_generation::text
+          AND e.payload->'reference'->>'ordinal'=j.reference_ordinal::text
+          AND e.payload->'reference'->>'content_sha256'=j.reference_sha256
           AND e.payload->>'source_turn_id'=j.source_turn_id::text
           AND e.payload->>'approval_turn_id'=j.approval_turn_id::text
           AND workflow_source_current(uid,iid,j.source_conversation_id,j.source_turn_id,j.approval_turn_id)
@@ -146,8 +151,12 @@ RETURNS boolean LANGUAGE sql AS $$
                  OR g.research_conversation_id<>j.source_conversation_id
                  OR g.research_turn_id<>j.source_turn_id
                  OR g.research_approval_turn_id<>j.approval_turn_id))
-       AND (NOT EXISTS (SELECT 1 FROM goal_strategy_synthesis_links l
+       AND ((NOT EXISTS (SELECT 1 FROM goal_strategy_synthesis_links l
                        WHERE l.strategy_id=sid AND l.user_id=uid AND l.instance_id=iid)
+             AND NOT EXISTS (SELECT 1 FROM goal_strategies s JOIN events e
+                 ON e.event_id=s.created_event_id AND e.user_id=s.user_id AND e.instance_id=s.instance_id
+                 WHERE s.strategy_id=sid AND s.user_id=uid AND s.instance_id=iid
+                   AND e.payload ? 'synthesis_id'))
             OR EXISTS (
                 SELECT 1 FROM goal_strategy_synthesis_links l
                 JOIN research_synthesis_jobs j ON j.synthesis_id=l.synthesis_id
@@ -157,7 +166,23 @@ RETURNS boolean LANGUAGE sql AS $$
                     AND r.user_id=l.user_id AND r.instance_id=l.instance_id
                 JOIN goal_strategy_external_sources x ON x.strategy_id=l.strategy_id
                     AND x.user_id=l.user_id AND x.instance_id=l.instance_id
+                JOIN goal_strategy_research g ON g.strategy_id=l.strategy_id
+                    AND g.user_id=l.user_id AND g.instance_id=l.instance_id
+                JOIN goal_strategies s ON s.strategy_id=l.strategy_id
+                    AND s.user_id=l.user_id AND s.instance_id=l.instance_id
+                JOIN events e ON e.event_id=s.created_event_id
+                    AND e.user_id=s.user_id AND e.instance_id=s.instance_id
                 WHERE l.strategy_id=sid AND l.user_id=uid AND l.instance_id=iid
+                    AND e.event_type='goal.strategy.proposed.v1' AND e.trust_level='AUTHENTICATED_USER'
+                    AND e.payload->>'synthesis_id'=l.synthesis_id::text
+                    AND e.payload->>'synthesis_generation'=l.claim_generation::text
+                    AND e.payload->>'synthesis_sha256'=l.content_sha256
+                    AND e.payload->>'approval_turn_id'=g.proposal_approval_turn_id::text
+                    AND s.title=r.payload::jsonb->'synthesis'->'draft'->>'title'
+                    AND s.approach=r.payload::jsonb->'synthesis'->'draft'->>'approach'
+                    AND s.suitability_note=r.payload::jsonb->'synthesis'->'draft'->>'suitability_note'
+                    AND g.limitations=r.payload::jsonb->'synthesis'->'draft'->>'limitations'
+                    AND j.goal_version=g.goal_version
                     AND j.goal_id=x.goal_id AND j.research_id=x.research_id
                     AND j.reference_generation=x.claim_generation AND j.reference_ordinal=x.ordinal
                     AND j.reference_sha256=x.content_sha256 AND l.content_sha256=r.content_sha256
