@@ -26,6 +26,7 @@ from .runtime import (
     _fingerprint,
 )
 from .tool_contracts import PROCEDURE_AGENT_OPERATION, SLOW_TOOL, RESOURCE_KEY
+from .external_research_contracts import RESEARCH_OPERATION
 from .procedure_agent_gate import (
     require_procedure_agent_gate,require_execution_goal_dependencies,
 )
@@ -342,6 +343,17 @@ def enqueue_operation(
                         if is_background_agent_admission else None),
                 },execution_admission=is_background_agent_admission)
 
+            external_stage=None
+            if command.operation_type==RESEARCH_OPERATION:
+                if selected["mode"]!="FOREGROUND":
+                    raise PermissionDenied("external research admission requires selected Foreground")
+                from .external_research_gate import require_external_stage
+                external_stage=require_external_stage(cur,{
+                    "operation_id":command.operation_id,"user_id":actor.user_id,
+                    "instance_id":command.instance_id,"selection_generation":command.expected_generation,
+                    "operation_type":command.operation_type,
+                })
+
             # Check mutable input versions only for a NEW admission, after
             # idempotency replay and while holding the selection authority gate.
             if "persona_instance" in command.input_versions:
@@ -404,6 +416,9 @@ def enqueue_operation(
                 # admission, after resource locks and under the late Memory
                 # fence. Denial rolls back the enqueue receipt as well.
                 require_execution_goal_dependencies(cur,procedure_stage)
+            if external_stage is not None:
+                from .external_research_gate import require_external_evidence
+                require_external_evidence(cur,external_stage)
 
             cur.execute(
                 """
@@ -710,8 +725,8 @@ def claim_operation(
                         cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
                         cur.execute("RELEASE SAVEPOINT claim_candidate")
                         continue
-                    if op["operation_type"]==PROCEDURE_AGENT_OPERATION and (
-                        allowed_types is None or PROCEDURE_AGENT_OPERATION not in allowed_types
+                    if op["operation_type"] in (PROCEDURE_AGENT_OPERATION,RESEARCH_OPERATION) and (
+                        allowed_types is None or op["operation_type"] not in allowed_types
                     ):
                         cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
                         cur.execute("RELEASE SAVEPOINT claim_candidate")
@@ -757,6 +772,15 @@ def claim_operation(
                                 claim_priority=True)
                         except (PermissionDenied,VersionConflict):
                             # Stale/cancelled work cannot be claimed.
+                            cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                            cur.execute("RELEASE SAVEPOINT claim_candidate")
+                            continue
+                    external_stage=None
+                    if op["operation_type"]==RESEARCH_OPERATION:
+                        from .external_research_gate import require_external_stage
+                        try:
+                            external_stage=require_external_stage(cur,op)
+                        except (PermissionDenied,VersionConflict):
                             cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
                             cur.execute("RELEASE SAVEPOINT claim_candidate")
                             continue
@@ -872,6 +896,14 @@ def claim_operation(
                     if procedure_stage is not None:
                         try:
                             require_execution_goal_dependencies(cur,procedure_stage)
+                        except (PermissionDenied,VersionConflict):
+                            cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                            cur.execute("RELEASE SAVEPOINT claim_candidate")
+                            continue
+                    if external_stage is not None:
+                        from .external_research_gate import require_external_evidence
+                        try:
+                            require_external_evidence(cur,external_stage)
                         except (PermissionDenied,VersionConflict):
                             cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
                             cur.execute("RELEASE SAVEPOINT claim_candidate")
