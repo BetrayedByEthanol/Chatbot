@@ -718,3 +718,7 @@ PR #201 merged; [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/r
 PR #202 merged; [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47558140488) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47558140482) passed after the stale-delivery test correction.
 
 [P3-F4.2 candidate](p3-f42-adaptive-procedure-guidance.md): migration 0091, exact delivered branch challenge, source/step/version fences, diagnostic evidence, policy-specific read-only recommendations, cross-session recovery and existing Procedure/Task/Goal/Operation regression CI required. Formal Phase 2/3 and deployment gates unchanged.
+
+PR #203 merged; [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47562611643) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47562611716) passed.
+
+[P3-F5a candidate](p3-f5a-external-research.md): migration 0092, fixed-provider transport, exact query consent, P0 staging/claim/attempt and result provenance, withdrawal/cancellation/expiry, separately approved adoption, and existing local-source/variant/Operation regressions required. Live network smoke and independent source-quality/safety review remain open; formal Phase 2/3 and deployment gates unchanged.

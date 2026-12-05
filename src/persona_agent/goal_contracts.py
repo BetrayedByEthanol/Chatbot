@@ -343,6 +343,36 @@ class ProposeResearchStrategyCommand(ProposeGoalStrategyCommand):
         return self
 
 
+class ResearchExternalStrategiesCommand(ResearchGoalStrategiesCommand):
+    """Explicit approval discloses only this query to the fixed provider."""
+    research_id:UUID
+    provider:Literal["CROSSREF"]="CROSSREF"
+
+
+class ExternalResearchPin(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    research_id:UUID
+    claim_generation:int=Field(ge=1)
+    ordinal:int=Field(ge=1,le=4)
+    content_sha256:str=Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ProposeExternalResearchStrategyCommand(ProposeGoalStrategyCommand):
+    expected_goal_version:int=Field(ge=1)
+    research_id:UUID
+    external_sources:tuple[ExternalResearchPin,...]=Field(min_length=1,max_length=4)
+    limitations:str=Field(min_length=10,max_length=600)
+
+    @model_validator(mode="after")
+    def scope(self):
+        if (any(p.research_id!=self.research_id for p in self.external_sources)
+                or len({p.claim_generation for p in self.external_sources})!=1
+                or len({p.ordinal for p in self.external_sources})!=len(self.external_sources)
+                or not self.limitations.strip()):
+            raise ValueError("invalid external research pins or limitations")
+        return self
+
+
 class SelectGoalStrategyCommand(GoalUserCommand):
     goal_id:UUID
     strategy_id:UUID
@@ -492,7 +522,7 @@ class GoalCommandResult(BaseModel):
     event_id:UUID
     action:Literal[
         "GOAL_CREATED","STATUS_CHANGED","EVIDENCE_RECORDED",
-        "STRATEGY_PROPOSED","STRATEGY_SELECTED","OUTCOME_REVIEWED",
+        "STRATEGY_PROPOSED","STRATEGY_SELECTED","OUTCOME_REVIEWED","EXTERNAL_RESEARCH_STAGED",
         "ONE_TIME_DECLARED","GOAL_ACHIEVED","GOAL_REOPENED",
         "RELATIONSHIP_ADDED","RELATIONSHIP_REMOVED","STRATEGY_EFFECTIVENESS_REVIEWED","GOAL_ARBITRATION_RECORDED",
     ]
@@ -547,7 +577,7 @@ def goal_action_approval_phrase(command:GoalUserCommand)->str:
     """
     if not isinstance(command,(
         CreateGoalCommand,SetGoalStatusCommand,SelectGoalStrategyCommand,
-        ResearchGoalStrategiesCommand,ProposeResearchStrategyCommand,ReviewGoalOutcomeCommand,
+        ResearchGoalStrategiesCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
         SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
     )):

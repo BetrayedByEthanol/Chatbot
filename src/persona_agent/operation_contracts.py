@@ -75,6 +75,17 @@ class EnqueueOperation(BaseModel):
 
     @model_validator(mode="after")
     def validate_operation(self):
+        from .external_research_contracts import RESEARCH_OPERATION,RESEARCH_RESOURCE
+        if self.operation_type==RESEARCH_OPERATION and (
+            self.origin is not Origin.USER or self.execution_policy is not Policy.FOREGROUND_ASYNC
+            or self.priority_class is not Priority.P1 or self.effect_class is not EffectClass.READ_ONLY
+            or self.resources!={RESEARCH_RESOURCE:1} or self.capabilities!=(RESEARCH_OPERATION,)
+            or self.dependencies or self.task_id is not None or self.input_versions
+            or self.eligible_at is not None or self.deadline is not None
+            or self.timeout_seconds!=60 or self.max_attempts!=1
+            or self.concurrency_group!=f"external-research:{self.instance_id}"
+            or self.idempotency_key!=f"external-research:{self.operation_id}"):
+            raise ValueError("external research operation must match the registered research gate")
         agent_step=self.operation_type==PROCEDURE_AGENT_OPERATION
         if self.task_id is not None and not agent_step:
             raise ValueError("task-owned operations require the registered procedure gate")

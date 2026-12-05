@@ -365,3 +365,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F4.1b candidate](p3-f41b-runtime-branch.md) advances US-100/GAP-16 through a bounded observation-dependent optional step, reviewed skip, persistent runtime decision revision and exact evidence reassessment. No automatic execution, story reclassification or formal acceptance.
 
 [P3-F4.2 candidate](p3-f42-adaptive-procedure-guidance.md) advances US-100/GAP-16 and Procedure adaptation guidance through delivered, version-bound observation/choice confirmation and reported-cause assessment with policy-aware next review. No story reclassification or formal acceptance.
+
+[P3-F5a candidate](p3-f5a-external-research.md) advances US-050 C1 through approved external bibliographic reference discovery, exact P0 attempt evidence, and separate research-candidate/selection approval. Metadata alone does not establish semantic support, applicability, safety or effectiveness. No story reclassification or formal acceptance.

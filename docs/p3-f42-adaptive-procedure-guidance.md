@@ -19,3 +19,7 @@ New parametrized parser and PostgreSQL cases cover natural explicit forms and ab
 ## Remaining scope
 
 This is bounded natural-language capture with explicit reviewed choices, not general free-form semantic failure diagnosis. The diagnosis categories are user-reported, not inferred from arbitrary errors/logs or external research. No model-generated adaptation proposal, automatic root-cause analysis, private variant editing dialogue or general branch graph. These are follow-up capabilities; evaluate real usage before expanding the language/diagnostic contracts. Next roadmap gap: P3-F5 external research integration, then F6 outcome learning; retain open generalized dialogue and formal acceptance work.
+
+## Merge checkpoint
+
+PR #203 merged at 8fd265157e53fcfa0e8fb5ac5730337cae1e15a9 after [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47562611643) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47562611716) passed. This is technical verification, not formal Phase 3 acceptance.

@@ -24,7 +24,8 @@ from .goal_delegation_contracts import (
 from .conversation import _require_actor
 from .goal_contracts import (
     CreateGoalCommand,EvidenceView,GoalCommandResult,GoalUserCommand,GoalView,
-    ProposeGoalStrategyCommand,ProposeResearchStrategyCommand,RecordGoalEvidenceCommand,
+    ProposeGoalStrategyCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,
+    ResearchExternalStrategiesCommand,RecordGoalEvidenceCommand,
     SelectGoalStrategyCommand,SetGoalStatusCommand,StrategyView,ReviewGoalOutcomeCommand,
     DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
     SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,goal_action_approval_phrase,
@@ -224,7 +225,8 @@ def _command_in_transaction(
     source=_source(cur,actor,command)
     if isinstance(command,(
         CreateGoalCommand,SetGoalStatusCommand,
-        SelectGoalStrategyCommand,ProposeResearchStrategyCommand,ReviewGoalOutcomeCommand,
+        SelectGoalStrategyCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,
+        ResearchExternalStrategiesCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
         SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
     )):
@@ -668,11 +670,16 @@ def propose_goal_strategy(
 )->GoalCommandResult:
     """Record a user-requested alternative; never change the active strategy."""
     def apply(cur,who,cmd,receipt):
+        external=isinstance(cmd,ProposeExternalResearchStrategyCommand)
         researched=isinstance(cmd,ProposeResearchStrategyCommand)
-        if researched:
+        if researched or external:
             goal=_locked_active_goal_ancestry(cur,who,cmd.instance_id,cmd.goal_id)
-            from .strategy_research import validate_research_candidate
-            validate_research_candidate(cur,who,goal,cmd)
+            if external:
+                from .external_research import validate_external_candidate
+                validate_external_candidate(cur,who,goal,cmd)
+            else:
+                from .strategy_research import validate_research_candidate
+                validate_research_candidate(cur,who,goal,cmd)
         else:
             goal=_goal(cur,who,cmd.instance_id,cmd.goal_id,lock="SHARE")
         if goal["status"]!="ACTIVE":
@@ -699,12 +706,16 @@ def propose_goal_strategy(
         if researched:
             from .strategy_research import save_research_links
             save_research_links(cur,who,cmd,evt)
+        elif external:
+            from .external_research import save_external_links
+            save_external_links(cur,who,cmd,evt)
         return GoalCommandResult(
             goal_id=cmd.goal_id,goal_version=goal["version"],event_id=evt,
             action="STRATEGY_PROPOSED",entity_id=cmd.strategy_id,
         )
     return _command(connection,actor,command,
-        "goal.strategy.propose.research.v1" if isinstance(command,ProposeResearchStrategyCommand)
+        "goal.strategy.propose.external.v1" if isinstance(command,ProposeExternalResearchStrategyCommand)
+        else "goal.strategy.propose.research.v1" if isinstance(command,ProposeResearchStrategyCommand)
         else "goal.strategy.propose.v1",apply)
 
 

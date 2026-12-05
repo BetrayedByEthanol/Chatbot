@@ -13,6 +13,7 @@ from .goal_contracts import ResearchGoalStrategiesCommand,StrategySourcePin
 from .goal_state import _goal,_read_selected,_selected,_source,_require_goal_approval
 from .goal_decomposition import _authorized_lineage
 from .knowledge_contracts import KnowledgePassage
+from .external_research_contracts import ResearchReference
 from .knowledge_memory import select_knowledge
 from .operation_contracts import require_idle
 from .runtime import PermissionDenied,VersionConflict
@@ -205,6 +206,16 @@ def validate_research_selection(cur,actor,command,record):
     # silently authorize the research-backed selection. Prior selections
     # remain historical facts; no automatic deselection or goal edit.
     _current_approval(cur,actor,command)
+    from .external_research import (
+        has_external_pins,external_candidate_references,require_research_goal_evidence,
+    )
+    if has_external_pins(cur,record):
+        lock_scope(cur,actor.user_id,command.instance_id)
+        _current_approval(cur,actor,command)
+        require_research_goal_evidence(cur,actor,command.instance_id,command.goal_id)
+        if not external_candidate_references(cur,record):
+            raise VersionConflict("external research source unavailable; review strategy before selection")
+        return
     if _resolve_pins(cur,actor,command.instance_id,record["query"],
                      _pins(cur,record),lock=True) is None:
         raise VersionConflict("research source unavailable; review strategy before selection")
@@ -242,6 +253,7 @@ class StrategyComparisonItem:
     observations:tuple[StrategyRunObservation,...]
     observations_truncated:bool
     independently_verified_effectiveness:bool=False
+    external_references:tuple[ResearchReference,...]=()
 
 
 @dataclass(frozen=True)
@@ -317,20 +329,24 @@ def compare_goal_strategies(connection,actor,instance_id,goal_id):
             items=[]
             for row in rows[:MAX_STRATEGIES]:
                 record=research_record(cur,actor,instance_id,goal_id,row["strategy_id"])
+                from .external_research import has_external_pins,external_candidate_references
+                external=bool(record and has_external_pins(cur,record))
+                references=external_candidate_references(cur,record) if external else ()
                 sources=(_resolve_pins(cur,actor,instance_id,record["query"],_pins(cur,record))
-                         if record and research_provenance_current(cur,record) else None)
+                         if record and not external and research_provenance_current(cur,record) else None)
                 observations,truncated=_observations(cur,actor,instance_id,goal_id,row["strategy_id"])
-                if record and not sources:
+                if record and not sources and not references:
                     # Preserve the selected identifier, not the unusable
                     # derived method or withdrawn citation's paraphrase.
                     row=dict(row,title="[Research strategy requires reassessment]",
                              approach="",suitability_note="")
                 items.append(StrategyComparisonItem(**row,
                     selected=row["strategy_id"]==selected,
-                    limitations=record["limitations"] if record and sources else None,
-                    source_status=("CURRENT_SUPPLIED_SOURCE" if sources else
+                    limitations=record["limitations"] if record and (sources or references) else None,
+                    source_status=("CURRENT_EXTERNAL_REFERENCE" if references else
+                                   "CURRENT_SUPPLIED_SOURCE" if sources else
                                    "SOURCE_UNAVAILABLE" if record else "UNSOURCED"),
                     sources=sources or (),observations=observations,
-                    observations_truncated=truncated))
+                    observations_truncated=truncated,external_references=references))
             return StrategyComparison(goal_id,goal["version"],goal["desired_outcome"],
                 goal["success_criterion"],tuple(items),len(rows)>MAX_STRATEGIES)
