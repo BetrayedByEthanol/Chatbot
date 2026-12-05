@@ -19,3 +19,7 @@ Baseline main 8886732f5fc3299d8c610eb4bcc25282b0b294f1, merged PR #204. [Phase 0
 ## Remaining scope
 
 Only one licensed Europe PMC article, user-supplied PMCID, bounded body excerpts and one candidate. No automatic DOI resolution, multi-source comparison, arbitrary web/manual retrieval, independent evidence hierarchy/entailment/retraction checking or clinical/safety review; the model may abstain and a human must examine suitability before adoption. No application/UI wiring, autonomous research Task creation, recurring/background research, automatic model context selection or data lifecycle expansion. Proceed to F6 outcome learning after technical review, retaining these open F5 quality/orchestration requirements in the backlog. No formal acceptance, deployment authorization or story reclassification.
+
+## Merge checkpoint
+
+PR #205 merged at 2bb9b972528a105cf18a9aca580b53295ff2a1b6 after [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47572283615) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47572283619) passed. This is technical verification, not formal Phase 3 acceptance. [F6](p3-f6-goal-learning.md) connects existing personal outcome evidence to reviewed recommendations without weakening research provenance.

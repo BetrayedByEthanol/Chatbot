@@ -450,6 +450,16 @@ class ReviewStrategyEffectivenessCommand(GoalUserCommand):
         return self
 
 
+class ReviewGoalLearningCommand(GoalUserCommand):
+    """Review a bounded evidence snapshot, not an adaptation or execution grant."""
+    goal_id:UUID
+    expected_goal_version:int=Field(ge=1)
+    selection_id:UUID
+    snapshot_sha256:str=Field(pattern=r"^[0-9a-f]{64}$")
+    decision:Literal["ACCEPT","REJECT"]
+    expected_previous_learning_id:UUID|None=None
+
+
 class StrategySelectionView(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
     selection_id:UUID
@@ -565,7 +575,7 @@ class GoalCommandResult(BaseModel):
         "GOAL_CREATED","STATUS_CHANGED","EVIDENCE_RECORDED",
         "STRATEGY_PROPOSED","STRATEGY_SELECTED","OUTCOME_REVIEWED","EXTERNAL_RESEARCH_STAGED","RESEARCH_SYNTHESIS_STAGED",
         "ONE_TIME_DECLARED","GOAL_ACHIEVED","GOAL_REOPENED",
-        "RELATIONSHIP_ADDED","RELATIONSHIP_REMOVED","STRATEGY_EFFECTIVENESS_REVIEWED","GOAL_ARBITRATION_RECORDED",
+        "RELATIONSHIP_ADDED","RELATIONSHIP_REMOVED","STRATEGY_EFFECTIVENESS_REVIEWED","GOAL_ARBITRATION_RECORDED","GOAL_LEARNING_REVIEWED",
     ]
     entity_id:UUID
     replayed:bool=False
@@ -621,6 +631,7 @@ def goal_action_approval_phrase(command:GoalUserCommand)->str:
         ResearchGoalStrategiesCommand,ResearchSynthesisCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
         SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
+        ReviewGoalLearningCommand,
     )):
         raise ValueError("action does not require approval")
     payload=command.model_dump(
