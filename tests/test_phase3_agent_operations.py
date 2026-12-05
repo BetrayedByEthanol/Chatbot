@@ -1455,7 +1455,7 @@ def test_goal_prerequisite_revoked_between_claim_and_dispatch(dsn,monkeypatch,re
             "SELECT count(*) FROM procedure_agent_operation_results WHERE operation_id=%s",
             (cmd.operation_id,)).fetchone()==(0,)
         reason=("PREREQUISITE_UNFINISHED" if revocation=="reopen"
-                else "PREREQUISITE_REQUIRES_REASSESSMENT")
+                else "PREREQUISITE_REASSESSMENT")
         with pytest.raises(VersionConflict,match=reason):
             with conn.transaction():
                 with conn.cursor(row_factory=dict_row) as cur:

@@ -569,7 +569,7 @@ def test_background_goal_prerequisite_expiry_blocks_operation_authority(dsn,monk
                      (approved.operation_id,))==[("QUEUED",0)]
     else:
         with psycopg.connect(dsn,autocommit=True) as conn:
-            with pytest.raises(GoalDependencyBlocked,match="PREREQUISITE_REQUIRES_REASSESSMENT"):
+            with pytest.raises(GoalDependencyBlocked,match="PREREQUISITE_REASSESSMENT"):
                 with conn.transaction():
                     with conn.cursor(row_factory=dict_row) as cur:
                         _read_authorized_execution(cur,lease)
