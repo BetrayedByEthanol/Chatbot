@@ -206,9 +206,13 @@ def prepare_procedure_dialogue_context(
     steps=list(cur.fetchall())
     # USER_REPORTED_DONE, ATTEMPTED, INSTRUCTED and BLOCKED do not
     # independently prove the step is finished; use the owner's projection.
-    finished={"USER_CONFIRMED","VERIFIED"}
+    finished={"USER_CONFIRMED","VERIFIED","SKIPPED"}
     outstanding=next((step for step in steps if step["status"] not in finished),None)
-    if outstanding is not None:
+    if outstanding is not None and outstanding["status"]=="AWAITING_DECISION":
+        add(_line("Runtime optional step awaits an explicit reviewed decision: ",{
+            "step_id":outstanding["step_id"],"status":"AWAITING_DECISION",
+        }))
+    elif outstanding is not None:
         add(_line("Next unresolved recorded step (not an execution grant): ",{
             "step_id":outstanding["step_id"],
             "position":outstanding["position"],

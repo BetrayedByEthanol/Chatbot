@@ -75,7 +75,7 @@ def evaluate_procedure_run(connection: Connection, actor: TrustedActor,
         if not steps:
             raise VersionConflict("cannot evaluate an empty procedure run")
         if command.outcome=="USER_REPORTED_SUCCESS" and any(
-            (s["status"]!="USER_CONFIRMED" if s["executor"]=="USER"
+            (s["status"] not in ("USER_CONFIRMED","SKIPPED") if s["executor"]=="USER"
              else s["status"]!="VERIFIED") for s in steps
         ):
             raise VersionConflict("reported success conflicts with latest step evidence")

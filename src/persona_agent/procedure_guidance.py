@@ -16,7 +16,7 @@ from .runtime import PermissionDenied,VersionConflict
 from .workflow_evidence import current as evidence_current
 from .task_state import _graph_read_lock,_graph_lock,_confirmation_state
 
-_FINISHED={"USER_CONFIRMED","VERIFIED"}
+_FINISHED={"USER_CONFIRMED","VERIFIED","SKIPPED"}
 _TERMINAL={"USER_CONFIRMED","CANCELLED"}
 _UNBOUND="I can't identify a current guided procedure. Use 'Continue procedure: <title or run ID>'."
 _STALE="The tracked progress changed. Continue the named procedure to see its current step."
@@ -127,7 +127,14 @@ def _title(cur,run):
 def _steps(cur,run):
     cur.execute("SELECT * FROM procedure_run_steps WHERE run_id=%s ORDER BY position",
                 (run["run_id"],))
-    return list(cur.fetchall())
+    rows=list(cur.fetchall())
+    if run["runtime_optional_step_id"] is not None:
+        from .procedure_runtime_branch import branch_state
+        state=branch_state(cur,run)
+        if state=="REASSESSMENT_REQUIRED":
+            rows=[{**row,"status":"AWAITING_DECISION"}
+                  if row["step_id"]==run["runtime_optional_step_id"] else row for row in rows]
+    return rows
 
 
 def _outstanding(steps):
@@ -293,7 +300,7 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
     if action.kind not in ("PAUSE","CANCEL","CONFIRM_PAUSE","CONFIRM_CANCEL","CONFIRM_RESUME"):
         dependency_contexts=_lock_run_dependencies(cur,actor,context.instance_id,run)
     if action.kind not in ("PAUSE","CANCEL","CONFIRM_PAUSE","CONFIRM_CANCEL"):
-        if not evidence_current(cur,actor.user_id,context.instance_id,"run",run_id):
+        if not evidence_current(cur,actor.user_id,context.instance_id,"run_base",run_id):
             return "The recorded procedure evidence requires reassessment. No step was changed."
         # Confirmed resumption must acquire the relationship fence and the
         # complete Goal lock union before any Goal lock. _status_apply
@@ -378,8 +385,12 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
         return f"Procedure '{title}' is paused. Say 'Resume this procedure.' to request resumption."
     if outstanding is None:
         _bind(cur,actor,context,response_id,run,"STATUS")
+        if any(s["status"]=="SKIPPED" for s in steps):
+            return "All selected steps are user-confirmed or verified. The optional step was skipped, not completed. The run is not finalized automatically."
         return "All recorded steps are user-confirmed or verified. The run is not finalized automatically."
     if kind in STEP_REPORTS:
+        if outstanding["status"]=="AWAITING_DECISION":
+            return "The optional step requires an explicitly approved runtime decision. No step was changed."
         if (prior is None or prior["run_version"]!=run["version"] or current is None
                 or prior["step_version"]!=current["version"]
                 or current["step_id"]!=outstanding["step_id"] or current["executor"]!="USER"):
@@ -458,12 +469,22 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
             _bind(cur,actor,context,response_id,run,"GUIDE",outstanding)
             return prefix+_guide_text(outstanding)
 
+    if outstanding["status"]=="AWAITING_DECISION":
+        from .procedure_runtime_branch import read_branch
+        branch=read_branch(cur,run)
+        _bind(cur,actor,context,response_id,run,"STATUS")
+        return ("The next optional step requires a reviewed runtime decision. "
+                +branch.question+" Record an explicit include or skip decision before continuing. "
+                "No step was marked complete.")
     if kind=="BACK" or (kind in ("REPEAT","CLARIFY") and prior
                          and prior["run_id"]==run_id and prior["kind"]=="REVIEW"):
         anchor=current or outstanding
         target=anchor
         if kind=="BACK":
-            target=next((s for s in reversed(steps) if s["position"]<anchor["position"]),anchor)
+            target=next((s for s in reversed(steps) if s["position"]<anchor["position"]
+                         and s["status"] not in ("SKIPPED","AWAITING_DECISION")),anchor)
+        if target["status"] in ("SKIPPED","AWAITING_DECISION"):
+            return "This optional step is not on the current executable path. No instruction was issued."
         blocked=blocked_instruction()
         if blocked is not None:
             return blocked
@@ -533,7 +554,7 @@ def bind_delivered_guidance(cur,actor,row,dependency_contexts):
     if run["version"]!=binding["run_version"]:
         return
     if (binding["kind"] not in ("PAUSE","CANCEL","STATUS")
-            and not evidence_current(cur,actor.user_id,row["instance_id"],"run",run["run_id"])):
+            and not evidence_current(cur,actor.user_id,row["instance_id"],"run_base",run["run_id"])):
         return
     if binding["kind"] in ("GUIDE","REVIEW"):
         from .goal_dependency_readiness import dependency_blocker
@@ -550,6 +571,12 @@ def bind_delivered_guidance(cur,actor,row,dependency_contexts):
         step=_step(cur,run["run_id"],binding["step_id"])
         if step["version"]!=binding["step_version"]:
             return
+        from .procedure_runtime_branch import branch_state
+        if step["step_id"]==run["runtime_optional_step_id"]:
+            from .workflow_evidence import lock_scope
+            lock_scope(cur,actor.user_id,row["instance_id"])
+            if branch_state(cur,run)!="INCLUDE":
+                return
     if (binding["kind"]=="GUIDE" and step is not None
             and step["status"]=="NOT_STARTED" and step["executor"]=="USER"
             and run["status"] in ("ACTIVE","NEEDS_REVIEW")):
