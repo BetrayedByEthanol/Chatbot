@@ -703,4 +703,6 @@ Current sequence (2 December): maintain BASE regression; P2-F1–F3 and R1.1–R
 
 [P3-F3.1 candidate](p3-f31-strategy-effectiveness.md): PR #198 merged; Phase 0 and Phase 1 CI passed with migration 0088. Formal Phase 2/3 and deployment gates unchanged.
 
-[P3-F3.2a candidate](p3-f32a-goal-arbitration.md): PR #198 technical CI passed. Migration 0089 and fresh Goal conflict/priority approval, revision, source withdrawal, deadline, graph cycle, critical handover, P2 producer and prior P0 regressions required. Formal Phase 2/3 and deployment gates unchanged.
+[P3-F3.2a candidate](p3-f32a-goal-arbitration.md): PR #199 merged; Phase 0 and Phase 1 CI passed with migration 0089. Formal Phase 2/3 and deployment gates unchanged.
+
+[P3-F3.2b candidate](p3-f32b-contested-operation-priority.md): fresh PostgreSQL R09 in-flight edit, actual contested P1/P2 claim, stale preference, rollback/reservation accounting, concurrent SKIP LOCKED, priority class and previous scheduler/authority regression CI required. Formal Phase 2/3 and deployment gates unchanged.

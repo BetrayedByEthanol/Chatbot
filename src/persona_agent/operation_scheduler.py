@@ -669,6 +669,8 @@ def claim_operation(
                     candidate,displaced,allow_promotion=pending.popleft()
                     op_id = candidate["operation_id"]
                     if op_id in deferred:
+                        if displaced is not None:
+                            deferred.add(displaced["operation_id"])
                         continue
                     # Release skipped candidates' row, graph and Memory
                     # fences before considering a different user's work.

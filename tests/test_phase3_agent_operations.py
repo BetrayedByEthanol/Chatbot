@@ -1745,3 +1745,36 @@ def test_parallel_claims_do_not_overbook_contested_last_slot(dsn):
         _cancel_dependency_claim(dsn,user,remaining)
     finally:
         _priority_pool(dsn,8)
+
+
+def test_goal_preference_does_not_raise_operation_above_p0_or_other_persona_fifo(dsn):
+    from test_phase0_operations import cmd,seed as seed_operation
+    from persona_agent.operation_contracts import Priority
+    other_user,other_instance,other_conv,_,_,other_run=staged(dsn)
+    unrelated=authorization(dsn,other_user,other_instance,other_conv,other_run)
+    call(dsn,schedule_agent_step,actor(other_user),unrelated)
+    user,instance,conv,a,b,first,second,_,_,_=_priority_pair(dsn)
+    high_user,high_instance=seed_operation(dsn)
+    high=cmd(high_instance,RESOURCE_KEY,priority=Priority.P0)
+    call(dsn,enqueue_operation,actor(high_user),high)
+    _priority_pool(dsn)
+    try:
+        # Worker can claim both operation types. P0 wins without any
+        # Goal preference rewriting an execution priority class.
+        lease=call(dsn,claim_operation,worker_id="p0-first",
+            capabilities=(SLOW_TOOL,),operation_types=("test.operation",PROCEDURE_AGENT_OPERATION),
+            scan_limit=1)
+        assert lease.operation_id==high.operation_id
+        call(dsn,complete_operation,lease,result_ref="interactive-complete")
+        lease=_claim_priority(dsn,"other-persona-fifo")
+        assert lease.operation_id==unrelated.operation_id
+        assert "priority_arbitration" not in _claim_event(dsn,unrelated.operation_id)
+        _cancel_dependency_claim(dsn,other_user,lease)
+        lease=_claim_priority(dsn,"same-persona-preference")
+        assert lease.operation_id==second.operation_id
+        _cancel_dependency_claim(dsn,user,lease)
+        lease=_claim_priority(dsn,"nonexclusive-fallback")
+        assert lease.operation_id==first.operation_id
+        _cancel_dependency_claim(dsn,user,lease)
+    finally:
+        _priority_pool(dsn,8)

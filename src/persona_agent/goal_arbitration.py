@@ -2,7 +2,7 @@
 
 Conflict reports are not inferred from text, dates, or strategy scores.
 Only a source-current, explicitly approved resource preference can influence
-the bounded Background producer. Nothing here changes Task/Goal status or
+the bounded Background producer and contested P0 claim ordering. Nothing here changes Task/Goal status or
 provides permission, exclusivity, suspension, or a scheduler claim.
 """
 from datetime import datetime

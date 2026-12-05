@@ -357,3 +357,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F3.1 candidate](p3-f31-strategy-effectiveness.md) advances US-049/056/057/058 through immutable evidence-qualified Strategy review history and diagnosis/alternative-review guidance. Existing per-run experience comparison remains available. No canonical story classification or formal gate change.
 
 [P3-F3.2a candidate](p3-f32a-goal-arbitration.md) advances US-046/047/051/058 through reviewed Goal-pair conflicts and nonexclusive resource preference ordering at the existing Background producer. No story classification or formal gate change; broader GAP-11 remains open.
+
+[P3-F3.2b candidate](p3-f32b-contested-operation-priority.md) advances US-051/058 and R09 through current, nonexclusive Goal/Task preference enforcement at the actual contested registered AGENT resource claim. No formal acceptance or story reclassification.
