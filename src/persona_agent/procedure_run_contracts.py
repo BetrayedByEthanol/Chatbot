@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .procedure_contracts import ProcedureUserCommand, ProcedureStep, ParameterValue
+from .procedure_composition import ProcedurePathView
 
 RunStatus = Literal["ACTIVE", "PAUSED", "NEEDS_REVIEW", "USER_CONFIRMED", "CANCELLED"]
 StepStatus = Literal[
@@ -144,6 +145,7 @@ class ProcedureRunView(BaseModel):
     steps: tuple[ProcedureRunStepView, ...]
     thread_links: tuple[ProcedureRunThreadLink, ...]
     next_step_id: str | None
+    path: ProcedurePathView | None = None
     evidence_current: bool = True
     # A user-confirmed run never mutates task completion on its own.
     task_completion_changed: Literal[False] = False

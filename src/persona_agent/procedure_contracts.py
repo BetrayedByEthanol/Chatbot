@@ -12,7 +12,7 @@ from string import Formatter
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_serializer, model_validator
 
 from .goal_contracts import GoalUserCommand
 
@@ -80,6 +80,34 @@ class ProcedureStep(BaseModel):
         return self
 
 
+class ProcedureCondition(BaseModel):
+    """Equality on an explicitly approved, required Boolean/choice input."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    parameter: str = Field(min_length=1,max_length=40)
+    equals: StrictBool | StrictStr
+
+    def matches(self,parameters:dict[str,ParameterValue])->bool:
+        value=parameters[self.parameter]
+        return type(value) is type(self.equals) and value==self.equals
+
+
+class ProcedureComponent(BaseModel):
+    """One bounded, version-pinned shared leaf inserted after a local step."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    alias: str = Field(min_length=1,max_length=16)
+    after_step_id: str = Field(min_length=1,max_length=40)
+    template_id: UUID
+    template_version: int = Field(ge=1)
+    parameters: dict[str,ParameterValue] = Field(default_factory=dict)
+    condition: ProcedureCondition | None = None
+
+    @model_validator(mode="after")
+    def valid(self):
+        if not _IDENT.fullmatch(self.alias):
+            raise ValueError("component alias must be a simple lowercase identifier")
+        return self
+
+
 class ProcedureDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     title: str = Field(min_length=1, max_length=160)
@@ -91,6 +119,19 @@ class ProcedureDefinition(BaseModel):
     parameters: tuple[ParameterSpec, ...] = Field(default=(), max_length=12)
     steps: tuple[ProcedureStep, ...] = Field(min_length=1, max_length=20)
     success_tests: tuple[str, ...] = Field(min_length=1, max_length=12)
+    step_conditions: dict[str,ProcedureCondition] = Field(default_factory=dict)
+    components: tuple[ProcedureComponent,...] = Field(default=(),max_length=4)
+
+    @model_serializer(mode="wrap")
+    def serialize_definition(self,handler):
+        # Omit ONLY the new empty fields. Old definition hashes, command
+        # fingerprints and action-bound approvals must remain byte-identical.
+        result=handler(self)
+        if not self.step_conditions:
+            result.pop("step_conditions",None)
+        if not self.components:
+            result.pop("components",None)
+        return result
 
     @model_validator(mode="after")
     def valid(self):
@@ -109,6 +150,25 @@ class ProcedureDefinition(BaseModel):
             raise ValueError("stable procedure cannot vary parameters")
         if self.policy == "PARAMETERIZED" and not self.parameters:
             raise ValueError("parameterized procedure needs declared parameters")
+        specs={p.name:p for p in self.parameters}
+        if set(self.step_conditions)-set(ids):
+            raise ValueError("condition refers to an unknown local step")
+        if len(self.step_conditions)==len(self.steps):
+            raise ValueError("at least one unconditional local step is required")
+        aliases=[c.alias for c in self.components]
+        if len(set(aliases))!=len(aliases):
+            raise ValueError("duplicate procedure component alias")
+        for component in self.components:
+            if component.after_step_id not in ids or component.after_step_id in self.step_conditions:
+                raise ValueError("component anchor must be an unconditional local step")
+        for condition in (*self.step_conditions.values(),
+                          *(c.condition for c in self.components if c.condition is not None)):
+            spec=specs.get(condition.parameter)
+            if (spec is None or not spec.required
+                or not ((spec.kind=="BOOLEAN" and type(condition.equals) is bool)
+                    or (spec.kind=="CHOICE" and type(condition.equals) is str
+                        and condition.equals in spec.choices))):
+                raise ValueError("condition requires a declared required Boolean or choice value")
         for step in self.steps:
             for text in (step.instruction, step.success_test):
                 for name in _placeholders(text):
@@ -245,8 +305,12 @@ def validate_variant(
     parameters: dict[str, ParameterValue],
     step_text_overrides: dict[str, str],
     adaptation_reason: str | None,
+    *,
+    _resolved_components: bool=False,
 ) -> tuple[ProcedureStep, ...]:
-    """Deterministically validate/resolve instance parameters; no execution."""
+    """Render selected local steps; composed definitions need the owner resolver."""
+    if definition.components and not _resolved_components:
+        raise ValueError("composed procedure requires pinned component resolution")
     specs = {p.name: p for p in definition.parameters}
     if len(parameters) > 12 or set(parameters) - set(specs):
         raise ValueError("unknown/too many procedure parameters")
@@ -287,6 +351,9 @@ def validate_variant(
                     raise ValueError("override uses undeclared parameter")
     result = []
     for step in definition.steps:
+        condition=definition.step_conditions.get(step.step_id)
+        if condition is not None and not condition.matches(parameters):
+            continue
         source = step_text_overrides.get(step.step_id, step.instruction)
         # The string format only interpolates simple vetted keys; no property/index traversal.
         if any(name not in parameters for name in _placeholders(source)):
