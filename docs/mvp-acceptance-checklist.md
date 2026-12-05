@@ -722,3 +722,7 @@ PR #202 merged; [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/r
 PR #203 merged; [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47562611643) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47562611716) passed.
 
 [P3-F5a candidate](p3-f5a-external-research.md): migration 0092, fixed-provider transport, exact query consent, P0 staging/claim/attempt and result provenance, withdrawal/cancellation/expiry, separately approved adoption, and existing local-source/variant/Operation regressions required. Live network smoke and independent source-quality/safety review remain open; formal Phase 2/3 and deployment gates unchanged.
+
+PR #204 merged; [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47567286277) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47567286269) passed.
+
+[P3-F5b candidate](p3-f5b-research-synthesis.md): migration 0093, exact approved licensed source and model context, quote validation, shared inference reservation, stage/claim/pre-fetch/pre-model/completion fences, explicit review and adoption, stale synthesis/parent evidence regression CI required. Live Europe PMC, real-model citation and safety evaluation, broader source eligibility, Task orchestration and formal Phase 2/3/deployment gates remain open.

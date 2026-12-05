@@ -549,4 +549,8 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 
 ### P3-F5a candidate (authorized external reference discovery)
 
-[External reference research](p3-f5a-external-research.md): migration 0092; fixed Crossref metadata adapter, exact query approval, durable P1 operation, bounded references and attempt/content provenance, separate candidate and selection approvals. No inferred findings or automatic adoption. Fresh CI/review pending. F5b remains licensed source-content retrieval, claim-level evidence and synthesis/suitability review, broader provider and Goal-derived Task orchestration.
+[External reference research](p3-f5a-external-research.md): migration 0092; fixed Crossref metadata adapter, exact query approval, durable P1 operation, bounded references and attempt/content provenance, separate candidate and selection approvals. No inferred findings or automatic adoption. Merged PR #204: both CI workflows passed. F5b remains licensed source-content retrieval, claim-level evidence and synthesis/suitability review, broader provider and Goal-derived Task orchestration.
+
+### P3-F5b candidate (licensed source retrieval and reviewed synthesis)
+
+[Source synthesis](p3-f5b-research-synthesis.md): migration 0093, explicit exact reference/PMCID/model-context approval, fixed Europe PMC licensed JATS excerpts, one structured model pass using shared inference capacity, exact quotation and result-attempt lineage, review-bound candidate creation and independent selection. No factual or safety verification by quote matching. Fresh CI/review pending. Broader sources, multi-source synthesis, automatic research Task orchestration and production-quality review remain open; P3-F6 remains outcome learning.

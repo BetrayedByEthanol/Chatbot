@@ -75,14 +75,19 @@ class EnqueueOperation(BaseModel):
 
     @model_validator(mode="after")
     def validate_operation(self):
-        from .external_research_contracts import RESEARCH_OPERATION,RESEARCH_RESOURCE
-        if self.operation_type==RESEARCH_OPERATION and (
+        from .external_research_contracts import (
+            RESEARCH_OPERATION,RESEARCH_OPERATIONS,RESEARCH_RESOURCE,SYNTHESIS_RESOURCE,
+        )
+        expected_resources=({RESEARCH_RESOURCE:1} if self.operation_type==RESEARCH_OPERATION
+                            else {RESEARCH_RESOURCE:1,SYNTHESIS_RESOURCE:1})
+        expected_timeout=60 if self.operation_type==RESEARCH_OPERATION else 180
+        if self.operation_type in RESEARCH_OPERATIONS and (
             self.origin is not Origin.USER or self.execution_policy is not Policy.FOREGROUND_ASYNC
             or self.priority_class is not Priority.P1 or self.effect_class is not EffectClass.READ_ONLY
-            or self.resources!={RESEARCH_RESOURCE:1} or self.capabilities!=(RESEARCH_OPERATION,)
+            or self.resources!=expected_resources or self.capabilities!=(self.operation_type,)
             or self.dependencies or self.task_id is not None or self.input_versions
             or self.eligible_at is not None or self.deadline is not None
-            or self.timeout_seconds!=60 or self.max_attempts!=1
+            or self.timeout_seconds!=expected_timeout or self.max_attempts!=1
             or self.concurrency_group!=f"external-research:{self.instance_id}"
             or self.idempotency_key!=f"external-research:{self.operation_id}"):
             raise ValueError("external research operation must match the registered research gate")

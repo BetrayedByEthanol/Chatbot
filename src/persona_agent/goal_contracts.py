@@ -373,6 +373,47 @@ class ProposeExternalResearchStrategyCommand(ProposeGoalStrategyCommand):
         return self
 
 
+class ResearchSynthesisCommand(GoalUserCommand):
+    """Approve a specific source retrieval and bounded model input."""
+    synthesis_id:UUID
+    goal_id:UUID
+    expected_goal_version:int=Field(ge=1)
+    reference:ExternalResearchPin
+    pmcid:str=Field(pattern=r"^PMC[0-9]{1,12}$")
+    objective:str=Field(min_length=1,max_length=600)
+    success_criterion:str=Field(min_length=1,max_length=600)
+    context:str=Field(max_length=600)
+    model_id:str=Field(min_length=1,max_length=128)
+    provider:Literal["EUROPE_PMC"]="EUROPE_PMC"
+
+    @field_validator("objective","success_criterion","context","model_id")
+    @classmethod
+    def bounded_input(cls,value):
+        if any(ord(c)<32 or ord(c)==127 for c in value):
+            raise ValueError("invalid synthesis input")
+        return value
+
+    @model_validator(mode="after")
+    def nonblank_context(self):
+        if not all(s.strip() for s in (self.objective,self.success_criterion,self.model_id)):
+            raise ValueError("synthesis objective, criterion and model must be nonblank")
+        return self
+
+
+class ProposeSynthesizedStrategyCommand(ProposeExternalResearchStrategyCommand):
+    """Exact reviewed draft, not authority to generate or execute a method."""
+    synthesis_id:UUID
+    synthesis_generation:int=Field(ge=1)
+    synthesis_sha256:str=Field(pattern=r"^[0-9a-f]{64}$")
+    review_note:str=Field(min_length=10,max_length=400)
+
+    @model_validator(mode="after")
+    def reviewed_source(self):
+        if len(self.external_sources)!=1 or not self.review_note.strip():
+            raise ValueError("synthesis review requires one exact source and substantive review")
+        return self
+
+
 class SelectGoalStrategyCommand(GoalUserCommand):
     goal_id:UUID
     strategy_id:UUID
@@ -522,7 +563,7 @@ class GoalCommandResult(BaseModel):
     event_id:UUID
     action:Literal[
         "GOAL_CREATED","STATUS_CHANGED","EVIDENCE_RECORDED",
-        "STRATEGY_PROPOSED","STRATEGY_SELECTED","OUTCOME_REVIEWED","EXTERNAL_RESEARCH_STAGED",
+        "STRATEGY_PROPOSED","STRATEGY_SELECTED","OUTCOME_REVIEWED","EXTERNAL_RESEARCH_STAGED","RESEARCH_SYNTHESIS_STAGED",
         "ONE_TIME_DECLARED","GOAL_ACHIEVED","GOAL_REOPENED",
         "RELATIONSHIP_ADDED","RELATIONSHIP_REMOVED","STRATEGY_EFFECTIVENESS_REVIEWED","GOAL_ARBITRATION_RECORDED",
     ]
@@ -577,7 +618,7 @@ def goal_action_approval_phrase(command:GoalUserCommand)->str:
     """
     if not isinstance(command,(
         CreateGoalCommand,SetGoalStatusCommand,SelectGoalStrategyCommand,
-        ResearchGoalStrategiesCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,ReviewGoalOutcomeCommand,
+        ResearchGoalStrategiesCommand,ResearchSynthesisCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
         SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
     )):

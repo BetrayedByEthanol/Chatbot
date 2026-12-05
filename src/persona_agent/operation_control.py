@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .contracts import TrustedActor
 from .lifecycle import TrustedPlatformActor
 from .tool_contracts import PROCEDURE_AGENT_OPERATION
-from .external_research_contracts import RESEARCH_OPERATION
+from .external_research_contracts import RESEARCH_OPERATIONS
 from .procedure_agent_gate import require_procedure_agent_gate,require_agent_evidence_current
 from .operation_contracts import (
     EffectClass, InvalidOperation, OperationLease, Policy, StaleOperation,
@@ -237,7 +237,7 @@ def complete_operation(
                 # ProcedureRun or Step authority has been revoked.
                 procedure_stage=require_procedure_agent_gate(cursor,row)
             external_stage=None
-            if row["operation_type"]==RESEARCH_OPERATION:
+            if row["operation_type"] in RESEARCH_OPERATIONS:
                 from .external_research_gate import require_external_stage,require_attempt_result
                 external_stage=require_external_stage(cursor,row)
                 require_attempt_result(cursor,row,result_ref)

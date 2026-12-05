@@ -25,7 +25,7 @@ from .conversation import _require_actor
 from .goal_contracts import (
     CreateGoalCommand,EvidenceView,GoalCommandResult,GoalUserCommand,GoalView,
     ProposeGoalStrategyCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,
-    ResearchExternalStrategiesCommand,RecordGoalEvidenceCommand,
+    ResearchExternalStrategiesCommand,ResearchSynthesisCommand,ProposeSynthesizedStrategyCommand,RecordGoalEvidenceCommand,
     SelectGoalStrategyCommand,SetGoalStatusCommand,StrategyView,ReviewGoalOutcomeCommand,
     DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
     SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,goal_action_approval_phrase,
@@ -226,7 +226,7 @@ def _command_in_transaction(
     if isinstance(command,(
         CreateGoalCommand,SetGoalStatusCommand,
         SelectGoalStrategyCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,
-        ResearchExternalStrategiesCommand,ReviewGoalOutcomeCommand,
+        ResearchExternalStrategiesCommand,ResearchSynthesisCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
         SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
     )):
@@ -691,6 +691,11 @@ def propose_goal_strategy(
         evt=_publish(cur,who,cmd.instance_id,"goal.strategy.proposed.v1",{
             "goal_id":str(cmd.goal_id),"strategy_id":str(cmd.strategy_id),
             "status":"CANDIDATE","source_turn_id":str(cmd.evidence_turn_id),
+            **({"synthesis_id":str(cmd.synthesis_id),
+                "synthesis_generation":cmd.synthesis_generation,
+                "synthesis_sha256":cmd.synthesis_sha256,
+                "approval_turn_id":str(cmd.approval_turn_id)}
+               if isinstance(cmd,ProposeSynthesizedStrategyCommand) else {}),
         },receipt)
         cur.execute(
             """INSERT INTO goal_strategies(
@@ -714,7 +719,8 @@ def propose_goal_strategy(
             action="STRATEGY_PROPOSED",entity_id=cmd.strategy_id,
         )
     return _command(connection,actor,command,
-        "goal.strategy.propose.external.v1" if isinstance(command,ProposeExternalResearchStrategyCommand)
+        "goal.strategy.propose.synthesis.v1" if isinstance(command,ProposeSynthesizedStrategyCommand)
+        else "goal.strategy.propose.external.v1" if isinstance(command,ProposeExternalResearchStrategyCommand)
         else "goal.strategy.propose.research.v1" if isinstance(command,ProposeResearchStrategyCommand)
         else "goal.strategy.propose.v1",apply)
 

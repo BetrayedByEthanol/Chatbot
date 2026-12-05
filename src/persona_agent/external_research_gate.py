@@ -7,12 +7,15 @@ in any of these functions.
 import json
 
 from .contracts import TrustedActor
-from .external_research_contracts import RESEARCH_OPERATION,digest,result_ref,encode_references
+from .external_research_contracts import RESEARCH_OPERATION,SYNTHESIS_OPERATION,digest,result_ref,encode_references
 from .runtime import PermissionDenied,VersionConflict
 from .workflow_evidence import lock_scope,require_source_current
 
 
 def require_external_stage(cur,op):
+    if op["operation_type"]==SYNTHESIS_OPERATION:
+        from .research_synthesis import require_synthesis_stage
+        return require_synthesis_stage(cur,op)
     from .goal_outcome import _locked_lineage
     cur.execute(
         """SELECT j.*,e.event_type,e.trust_level,e.payload
@@ -44,6 +47,9 @@ def require_external_stage(cur,op):
 
 
 def require_external_evidence(cur,stage):
+    if "synthesis_id" in stage[0]:
+        from .research_synthesis import require_synthesis_evidence
+        return require_synthesis_evidence(cur,stage)
     from .goal_outcome import _goal_source_current
     job,lineage=stage
     lock_scope(cur,job["user_id"],job["instance_id"])
@@ -54,6 +60,9 @@ def require_external_evidence(cur,stage):
 
 
 def require_attempt_result(cur,op,reference):
+    if op["operation_type"]==SYNTHESIS_OPERATION:
+        from .research_synthesis import require_synthesis_attempt
+        return require_synthesis_attempt(cur,op,reference)
     if reference!=result_ref(op["operation_id"],op["claim_generation"]):
         raise VersionConflict("external research completion must reference the exact attempt")
     cur.execute(

@@ -19,3 +19,7 @@ Baseline main 8fd265157e53fcfa0e8fb5ac5730337cae1e15a9, merged PR #203. [Phase 0
 ## Remaining scope
 
 F5a only discovers bibliographic references. It does not retrieve licensed primary source contents, assess claim-level support, freshness/retraction of the underlying work, evidence hierarchy, health/safety or contextual suitability, or synthesize new approaches. F5b should add a bounded authorized source-content retrieval/claim-evidence and synthesis review path, then consider goal-derived research Tasks and additional providers using the same P0 gates. General natural approval and autonomous strategy discovery, background P2 research, retention/erasure policy reconciliation and outcome learning remain open. No formal acceptance or story reclassification.
+
+## Merge checkpoint
+
+PR #204 merged at 8886732f5fc3299d8c610eb4bcc25282b0b294f1 after [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47567286277) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47567286269) passed. This is technical verification, not formal Phase 3 acceptance. [F5b](p3-f5b-research-synthesis.md) adds opt-in licensed excerpts and a reviewed draft without changing the existing bibliographic discovery contract.

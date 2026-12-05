@@ -11,7 +11,7 @@ from psycopg.rows import dict_row
 from .conversation import _require_actor
 from .goal_contracts import (
     ResearchExternalStrategiesCommand,ProposeExternalResearchStrategyCommand,
-    ExternalResearchPin,GoalCommandResult,
+    ExternalResearchPin,GoalCommandResult,ProposeSynthesizedStrategyCommand,
 )
 from .goal_state import _command,_publish,_read_selected
 from .goal_outcome import _locked_lineage,_goal_source_current
@@ -238,6 +238,9 @@ def validate_external_candidate(cur,actor,goal,command:ProposeExternalResearchSt
         raise VersionConflict("external research goal version changed")
     _current_approval(cur,actor,command)
     _candidate_pins(cur,actor,command)
+    if isinstance(command,ProposeSynthesizedStrategyCommand):
+        from .research_synthesis import validate_synthesized_candidate
+        validate_synthesized_candidate(cur,actor,command)
 
 
 def save_external_links(cur,actor,command,event):
@@ -258,10 +261,16 @@ def save_external_links(cur,actor,command,event):
            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
         [(command.strategy_id,command.goal_id,actor.user_id,command.instance_id,
           p.research_id,p.claim_generation,p.ordinal,p.content_sha256) for p in command.external_sources])
+    if isinstance(command,ProposeSynthesizedStrategyCommand):
+        from .research_synthesis import save_synthesis_link
+        save_synthesis_link(cur,actor,command)
     lock_scope(cur,actor.user_id,command.instance_id)
     _current_approval(cur,actor,command)
     require_research_goal_evidence(cur,actor,command.instance_id,command.goal_id)
     _candidate_pins(cur,actor,command)
+    if isinstance(command,ProposeSynthesizedStrategyCommand):
+        from .research_synthesis import validate_synthesized_candidate
+        validate_synthesized_candidate(cur,actor,command)
     cur.execute("SELECT strategy_research_usable(%s,%s,%s) AS eligible",
                 (actor.user_id,command.instance_id,command.strategy_id))
     if not cur.fetchone()["eligible"]:
