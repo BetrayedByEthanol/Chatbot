@@ -9,9 +9,9 @@ from pydantic import ValidationError
 
 from persona_agent.goal_contracts import (
     GoalAgentCompletionPin,GoalOutcomeWindow,ReviewStrategyEffectivenessCommand,
-    SelectGoalStrategyCommand,SetGoalStatusCommand,goal_action_approval_phrase,
+    ProposeGoalStrategyCommand,SelectGoalStrategyCommand,SetGoalStatusCommand,
 )
-from persona_agent.goal_state import list_goals,select_goal_strategy,set_goal_status
+from persona_agent.goal_state import list_goals,propose_goal_strategy,set_goal_status
 from persona_agent.goal_outcome import review_goal_outcome
 from persona_agent.strategy_effectiveness import (
     next_strategy_review,read_strategy_effectiveness,review_strategy_effectiveness,
@@ -350,7 +350,53 @@ def test_alternative_candidates_are_source_current_and_not_auto_selected(dsn):
     assert view.selected_strategy_id==first and view.next_review=="REVIEW_ALTERNATIVES"
 
 
-def test_verified_agent_goal_result_is_not_verified_strategy_effectiveness(dsn):
+def test_review_does_not_span_goal_pause_or_recommend_work_for_inactive_goal(dsn):
+    user,instance,conv,goal,first,_,selection,start,_=_setup(dsn)
+    window,assessment=_outcome(dsn,user,instance,conv,goal,start)
+    result=_accept(dsn,user,instance,_review(dsn,user,instance,conv,goal,first,selection,
+        window,assessment.entity_id))
+
+    def status(new_status):
+        quote="Pause the goal." if new_status=="PAUSED" else "Resume the goal."
+        source=turn(dsn,user,instance,conv,quote)
+        cmd=SetGoalStatusCommand(instance_id=instance,expected_generation=1,
+            idempotency_key=uuid4().hex,conversation_id=conv,evidence_turn_id=source.turn_id,
+            evidence_quote=quote,goal_id=goal,expected_goal_version=version(dsn,user,instance,goal),
+            new_status=new_status)
+        return call(dsn,set_goal_status,actor(user),authorize(dsn,user,instance,cmd))
+
+    status("PAUSED")
+    view=_read(dsn,user,instance,goal)
+    assert view.next_review=="NO_ACTIVE_GOAL"
+    assert view.reviews[0].review_id==result.entity_id and view.reviews[0].state=="CURRENT"
+    status("ACTIVE")
+    crossing=_window(dsn,window.end_at)
+    _,new_assessment=_outcome(dsn,user,instance,conv,goal,window.end_at,
+                             window=crossing,disposition="UNKNOWN")
+    cmd=_review(dsn,user,instance,conv,goal,first,selection,crossing,new_assessment.entity_id,
+                feedback="NOT_REPORTED",barrier="UNKNOWN")
+    with pytest.raises(VersionConflict,match="inactive Goal interval"):
+        _accept(dsn,user,instance,cmd)
+    assert _counts(dsn,goal)==(1,1,0)
+
+
+@pytest.fixture
+def isolated_agent_queue(dsn):
+    # This file runs after other modules in the session-scoped database.
+    # Do not let their older queued P1/P2 jobs steal this specific claim.
+    from persona_agent.operation_control import cancel_operation,CancelOperationCommand
+    from persona_agent.tool_contracts import PROCEDURE_AGENT_OPERATION
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        rows=conn.execute(
+            """SELECT operation_id,user_id,version FROM operations
+               WHERE operation_type=%s AND status IN ('QUEUED','RETRY_WAIT')""",
+            (PROCEDURE_AGENT_OPERATION,)).fetchall()
+    for operation_id,user_id,revision in rows:
+        call(dsn,cancel_operation,actor(user_id),CancelOperationCommand(
+            operation_id=operation_id,expected_version=revision,idempotency_key=uuid4().hex))
+
+
+def test_verified_agent_goal_result_is_not_verified_strategy_effectiveness(dsn,isolated_agent_queue):
     from test_phase3_agent_operations import (
         qualified_staged,authorization,accept_command,accept_task,platform,
     )
@@ -358,7 +404,15 @@ def test_verified_agent_goal_result_is_not_verified_strategy_effectiveness(dsn):
     from persona_agent.procedure_run_state import read_procedure_run,correct_procedure_step
     from test_phase3_runs import correction
     user,instance,conv,goal,task,run,criterion=qualified_staged(dsn,exact_goal=True)
-    strategy_id,_=_candidate(dsn,user,instance,conv,goal,"Use the registered read-only analysis")
+    source=turn(dsn,user,instance,conv,"Use the registered read-only analysis for this goal.")
+    strategy_id=uuid4()
+    call(dsn,propose_goal_strategy,actor(user),ProposeGoalStrategyCommand(
+        instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+        conversation_id=conv,evidence_turn_id=source.turn_id,
+        evidence_quote="Use the registered read-only analysis for this goal.",
+        goal_id=goal,strategy_id=strategy_id,title="Use registered analysis",
+        approach="Return the exact local statistics using the approved read-only method",
+        suitability_note="Local input only; no external effects"))
     selection,start=_selection(dsn,user,instance,conv,goal,strategy_id)
     cmd=authorization(dsn,user,instance,conv,run)
     call(dsn,schedule_agent_step,actor(user),cmd)

@@ -12,7 +12,7 @@ Baseline: main fe8ca8e4ba34423719e56889eca644958e59a3fc, merged PR #197. [Phase 
 
 ## Verification
 
-New pure guidance/shape tests and PostgreSQL owner tests cover positive/negative/unknown/discomfort, no mutation or execution, exact approval, idempotency and scoped reads, revision history and reselection, superseded outcome, feedback/outcome/selection withdrawal, overlapping and crossed windows, same-window concurrency, late withdrawal rollback, alternative provenance and exact independently verified Task result with subsequent correction. Local PostgreSQL/psycopg unavailable; tests not executed locally. CI and review required, migration 0088 before upgraded runtime. No story reclassification or formal acceptance.
+New pure guidance/shape tests and PostgreSQL owner tests cover positive/negative/unknown/discomfort, no mutation or execution, exact approval, idempotency and scoped reads, revision history and reselection, superseded outcome, feedback/outcome/selection withdrawal, overlapping and crossed windows, Goal pause and inactive recommendation, same-window concurrency, late withdrawal rollback, alternative provenance and exact independently verified Task result with subsequent correction. Local PostgreSQL/psycopg unavailable; tests not executed locally. CI and review required, migration 0088 before upgraded runtime. No story reclassification or formal acceptance.
 
 ## Remaining scope
 

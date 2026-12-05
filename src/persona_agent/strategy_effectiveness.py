@@ -53,10 +53,10 @@ def _scope(goal):
 def _selection(cur,goal,selection_id):
     cur.execute(
         """SELECT s.*,
-                  (SELECT next.recorded_at FROM goal_strategy_selections next
-                   WHERE next.goal_id=s.goal_id AND next.user_id=s.user_id
-                     AND next.instance_id=s.instance_id AND next.goal_version>s.goal_version
-                   ORDER BY next.goal_version LIMIT 1) AS superseded_at
+                  (SELECT later.recorded_at FROM goal_strategy_selections later
+                   WHERE later.goal_id=s.goal_id AND later.user_id=s.user_id
+                     AND later.instance_id=s.instance_id AND later.goal_version>s.goal_version
+                   ORDER BY later.goal_version LIMIT 1) AS superseded_at
            FROM goal_strategy_selections s
            WHERE s.goal_id=%s AND s.user_id=%s AND s.instance_id=%s AND s.selection_id=%s""",
         (*_scope(goal),selection_id),
