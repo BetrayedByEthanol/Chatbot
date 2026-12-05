@@ -93,6 +93,7 @@ def dispatch_one_background_step(connection: Connection,
                    SELECT stage.operation_id,stage.task_id,stage.run_version,
                           stage.step_version,stage.task_version,
                           checked.priority_rank,task.deadline,task.preferred_over_task_id,
+                          stage.user_id,stage.instance_id,stage.run_id,checked.goal_versions,
                           (SELECT goal.goal_id
                            FROM jsonb_object_keys(checked.goal_versions) AS pin(id)
                            JOIN goal_records goal ON goal.goal_id=pin.id::uuid
@@ -161,6 +162,16 @@ def dispatch_one_background_step(connection: Connection,
                                    AND peer.task_preference_rank=0
                                    AND peer.preferred_over_task_id IS NULL
                                    AND peer.deadline IS NULL
+                                   AND workflow_task_plan_current(peer.user_id,peer.instance_id,peer.task_id)
+                                   AND workflow_run_current(peer.user_id,peer.instance_id,peer.run_id)
+                                   AND workflow_agent_grant_current(peer.user_id,peer.instance_id,peer.operation_id)
+                                   AND NOT EXISTS (
+                                     SELECT 1 FROM jsonb_each_text(peer.goal_versions) AS pin(id,ver)
+                                     LEFT JOIN goal_records g ON g.goal_id=pin.id::uuid
+                                       AND g.user_id=peer.user_id AND g.instance_id=peer.instance_id
+                                     WHERE g.goal_id IS NULL OR g.status<>'ACTIVE'
+                                       OR g.version<>pin.ver::bigint
+                                   )
                                )),
                             candidate.task_id,candidate.operation_id
                    LIMIT 1 OFFSET %s""",

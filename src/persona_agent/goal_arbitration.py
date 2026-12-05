@@ -5,6 +5,7 @@ Only a source-current, explicitly approved resource preference can influence
 the bounded Background producer. Nothing here changes Task/Goal status or
 provides permission, exclusivity, suspension, or a scheduler claim.
 """
+from datetime import datetime
 from uuid import UUID,NAMESPACE_URL,uuid5
 
 from psycopg import Connection
@@ -21,6 +22,7 @@ from .goal_outcome import _goal_source_current
 from .goal_state import _command,_goal,_publish,_read_selected,_version
 from .operation_contracts import require_idle
 from .runtime import PermissionDenied,VersionConflict
+from .task_state import _graph_read_lock
 from .workflow_evidence import lock_scope,require_command_source,source_current
 
 MAX_OPEN=128
@@ -145,7 +147,6 @@ def _proof_current(cur,row):
         exclusive=False,dispatch_authorized=False)
     if not all(p.get(k)==v for k,v in expected.items()):
         return False
-    from datetime import datetime
     try:
         expiry=datetime.fromisoformat(p["expires_at"]) if p.get("expires_at") else None
     except (ValueError,TypeError):
@@ -166,6 +167,34 @@ def _completed_since(cur,row):
     return cur.fetchone() is not None
 
 
+def _timed_roots(cur,actor,instance_id,rows):
+    """Identify explicit Task deadlines under the relevant roots, not infer slack.
+
+    Caller owns the Task graph read fence. Depth decreases along immutable
+    ancestry; historical terminal/suspended Tasks are not time commitments.
+    """
+    ids=sorted({gid for row in rows if row["decision"]=="PREFER"
+                for gid in (row["goal_id"],row["other_goal_id"])})
+    if not ids:
+        return set()
+    cur.execute(
+        """WITH RECURSIVE ancestry AS (
+               SELECT DISTINCT g.goal_id,g.parent_goal_id,g.depth
+               FROM goal_tasks t JOIN goal_records g
+                 ON g.goal_id=t.goal_id AND g.user_id=t.user_id AND g.instance_id=t.instance_id
+               WHERE t.user_id=%s AND t.instance_id=%s
+                 AND t.status='PLANNED' AND NOT t.suspended AND t.deadline IS NOT NULL
+                 AND g.status='ACTIVE'
+               UNION
+               SELECT g.goal_id,g.parent_goal_id,g.depth FROM goal_records g
+               JOIN ancestry a ON a.parent_goal_id=g.goal_id AND g.depth=a.depth-1
+               WHERE g.user_id=%s AND g.instance_id=%s AND g.status='ACTIVE'
+           )
+           SELECT goal_id FROM ancestry WHERE parent_goal_id IS NULL AND goal_id=ANY(%s)""",
+        (actor.user_id,instance_id,actor.user_id,instance_id,ids))
+    return {row["goal_id"] for row in cur.fetchall()}
+
+
 def _project_rows(cur,actor,instance_id,rows):
     if not rows:
         return ()
@@ -175,6 +204,7 @@ def _project_rows(cur,actor,instance_id,rows):
     cur.execute("SELECT clock_timestamp() AS now")
     now=cur.fetchone()["now"]
     origins={gid:_root(g) and _goal_source_current(cur,g) for gid,g in goals.items()}
+    timed=_timed_roots(cur,actor,instance_id,rows)
     projected=[]
     for row in rows:
         left,right=row["goal_id"],row["other_goal_id"]
@@ -189,7 +219,8 @@ def _project_rows(cur,actor,instance_id,rows):
             state="EXPIRED"
         elif row["decision"]=="REVIEW_REQUIRED":
             state="REVIEW_REQUIRED"
-        elif any(g["target_at"] is not None or g["evaluation_end_at"] is not None for g in endpoints):
+        elif (left in timed or right in timed
+              or any(g["target_at"] is not None or g["evaluation_end_at"] is not None for g in endpoints)):
             # A date alone is not proof of actual contention or slack.
             # Do not silently let the preference override a time commitment.
             state="DEADLINE_REVIEW"
@@ -206,7 +237,8 @@ def _project_rows(cur,actor,instance_id,rows):
     # An explicit unresolved outcome/deadline/authority issue on the same
     # pair takes precedence over a resource-only ranking recommendation.
     unresolved={(v.goal_id,v.other_goal_id) for v in projected
-        if v.conflict_kind!="RESOURCE" and v.clarification_required}
+        if v.conflict_kind!="RESOURCE" and v.recorded_decision!="RESOLVED"
+        and v.clarification_required}
     return tuple(v.model_copy(update={"state":"CONFLICT_REVIEW","preferred_goal_id":None,
                  "clarification_required":True})
         if v.state=="PREFERENCE_CURRENT" and (v.goal_id,v.other_goal_id) in unresolved else v
@@ -221,6 +253,7 @@ def read_goal_arbitrations(connection:Connection,actor:TrustedActor,instance_id:
         raise ValueError("invalid resolved history bound")
     with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
         _read_selected(cur,actor,instance_id)
+        _graph_read_lock(cur,actor,instance_id)
         _graph_lock(cur,actor,instance_id,read=True)
         rows=_open_rows(cur,actor.user_id,instance_id)
         cur.execute(
@@ -239,6 +272,14 @@ def background_resource_preferences(cur,user_id,instance_id):
     edits, then sorted root rows and Memory. Never take Operation locks.
     """
     actor=TrustedActor(user_id=user_id,source_id="background.goal-arbitration")
+    # Most personas have no open arbitration; preserve the existing cheap
+    # producer path. A new Goal decision requires Foreground authority.
+    cur.execute(
+        """SELECT 1 FROM goal_arbitrations WHERE user_id=%s AND instance_id=%s
+           AND decision<>'RESOLVED' LIMIT 1""",(user_id,instance_id))
+    if cur.fetchone() is None:
+        return [],[]
+    _graph_read_lock(cur,actor,instance_id)
     _graph_lock(cur,actor,instance_id,read=True)
     rows=_open_rows(cur,user_id,instance_id)
     views=_project_rows(cur,actor,instance_id,rows)

@@ -27,8 +27,9 @@ _REVIEW_BATCH=24
 # A model output or quoted conversation is never an authenticated instruction.
 # Only original, scoped user input is passed through these conservative guards.
 _GOAL=re.compile(
-    r"^\s*(?:please\s+)?(?:pause|resume|abandon|cancel|change|replace|stop)"
-    r"\s+(?:my|our|the)\s+(?:goal|plan)\b",re.I,
+    r"^\s*(?:please\s+)?(?:(?:pause|resume|abandon|cancel|change|replace|stop)"
+    r"\s+(?:my|our|the)\s+(?:goal|plan)\b|"
+    r"prioriti[sz]e\s+(?:my|our|the|this)\s+goals?\b)",re.I,
 )
 _TASK=re.compile(
     r"^\s*(?:please\s+)?(?:prioriti[sz]e|suspend|resume|cancel|reorder|"
@@ -111,6 +112,23 @@ def _owner_reference(cur, row: dict) -> UUID | None:
                  AND proof.source_conversation_id=%s AND proof.source_turn_id=%s
                  AND e.trust_level='AUTHENTICATED_USER'
                ORDER BY proof.event_id LIMIT 1""",params,
+        )
+        found=cur.fetchone()
+        if found:
+            return found["event_id"]
+        # The current pair head may have been revised after this source.
+        # The authenticated Goal owner's historical arbitration event is
+        # still the commit proof; only the live head can rank later work.
+        cur.execute(
+            """SELECT e.event_id FROM events e JOIN goal_arbitrations a
+                 ON a.arbitration_id::text=e.payload->>'arbitration_id'
+                AND a.user_id=e.user_id AND a.instance_id=e.instance_id
+               WHERE e.user_id=%s AND e.instance_id=%s
+                 AND e.event_type='goal.arbitration.recorded.v1'
+                 AND e.trust_level='AUTHENTICATED_USER'
+                 AND e.payload->>'source_conversation_id'=%s::text
+                 AND e.payload->>'source_turn_id'=%s::text
+               ORDER BY e.stream_sequence DESC LIMIT 1""",params,
         )
         found=cur.fetchone()
         return found["event_id"] if found else None
