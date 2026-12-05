@@ -3,7 +3,7 @@
 **Baseline:** 2 December 2026, `8452b83d455308d3934612d5cc3e43dc4e04a953` (merged PR #177). Prior scoped reconciliation: 28 November, #150. Historical initial checklist: PR #104, 24 November.  
 **Authority:** Architecture v2.5.1, §§14, 14.1, 14.2, 18, 24.1; reconciled master user-story backlog, 22 November 2026.  
 **Companions:** [Implementation matrix](user-story-implementation-matrix.md), initial runtime baseline `9c2ce5c47d7e6ba95192a45e146b1571fc591215`, scoped MVP-05 reassessment at PR #124; [Development roadmap](development-roadmap.md).  
-**Disposition:** [current roadmap/MVP/story audit](roadmap-mvp-story-audit-2026-12-02.md); A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED. §2M is the current reconciliation and continuation checkpoint; §§2–2L preserve historical results. No release certification or architecture amendment.
+**Disposition:** [P3-F7 reconciliation](p3-f7-phase3-reconciliation.md) is the current scoped Phase 3 checkpoint; [§2M](#2m-current-reconciliation-and-continuation-checkpoint-2-december-2026) remains the 2 December prior-phase reconciliation. A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED and Phase 3 formal exit OPEN with unmet prerequisite. No release certification or architecture amendment.
 
 ## 1. Scope and acceptance decisions
 
@@ -225,7 +225,7 @@ Latest #150: 2,495 passed, 3 skipped, 1 warning in 659.00 s; five standalone con
 | D01/D04/D05/D06 — applicable deployment scope and lifecycle | 07B1 inventory and 07B2 bounded logical invalidation; ordinary migrations/recovery in CI | Policy/consent, least privilege/operational review, target environment, backup/restore and actual deletion/external copies OPEN; real-user/remote release not accepted |
 | 07B2 — F01–F12 and B2.1–5 | [Consolidated technical baseline](mvp-07b2-consolidated-acceptance.md), #144 final workflow, all ten slices merged; predictive owners subsequently gated by F1 | Bounded PASS; closure NOT ACCEPTED; residual owner state, broad lineage, matched performance and 07B3 remain OPEN |
 | Phase 2 — original compression/restart and independent-update gate | [P2-08](phase2-08.md), [actual Phase 2 integration](../tests/test_phase2_acceptance.py) 50-turn compression, simultaneous summary/cognition, scoped recovery and foreground selectivity; all five verified in #163 JUnit; F1.6 actual cross-session regression | Bounded technical PASS; [F3.5 consolidated evaluation](p2-f35-consolidated-evaluation.md) records remaining confirmed cognition/affect/continuity, model reliability, independent quality/performance and policy evidence. Formal Phase 2 exit BLOCKED. |
-| Phase 3 continuation — goals/procedures | 06A–D merged, [06D research](../tests/test_mvp06d_strategy_research.py) local authorized candidate/selection and source checks | Technical PASS for implemented slices; review remaining decomposition, arbitration, research, outcome/diagnosis and dialogue; Phase 2 exit prerequisite retained |
+| Phase 3 continuation — goals/procedures | F1–F6 merged at #206; [P3-F7 reconciliation](p3-f7-phase3-reconciliation.md) | Latest technical CI PASS; five confirmed partial stories and targeted follow-ups remain; Phase 2 exit prerequisite retained |
 
 ### P2-F1 adopted admission criteria — bounded executed evidence
 
@@ -317,7 +317,7 @@ not independently establish integrated target-model useful commits.
 | Phase 2 | BLOCKED formal exit; original bounded §14 technical gate PASS | Broad cognition/affect, source continuity, semantic relevance, independent quality/performance; R1.4d.5 and R1.5 |
 | R1.4d.5a | DEFERRED by operator | Calibration AI adjudication not human-frozen; 24 fresh synthetic cases prepared; provenance, two source-only human reviews and separate human adjudication/freeze outstanding |
 | R1.4d.5b / R1.5 | BLOCKED on outstanding prerequisites for acceptance | Exact frozen matched confirmation and integrated target-model owner/runtime evidence; no waived criteria |
-| Phase 3 | OPEN; bounded 06A–D technical evidence | Proposed P3-F0 local gap review of 16 confirmed stories; no formal exit before Phase 2 and own criteria |
+| Phase 3 | OPEN, prior-phase prerequisite BLOCKED; bounded F1–F6 technical evidence | [P3-F7 reconciliation](p3-f7-phase3-reconciliation.md); no formal exit before Phase 2 and own criteria |
 
 H is still the actual default in `structured_request`. I remains the
 ordinary challenger, K/qwen3.5:9b the provisional confirmation candidate.
@@ -657,7 +657,7 @@ For every criterion record ID, source criterion, candidate revision, actual test
 
 **Continuation refinement (26 November 2026):** [PRED-ROADMAP-01](predictive-user-modeling-refinement.md) adopts scoped expectation/prediction and approach-learning criteria within existing P2-F1/F2/F3 and later integration/evaluation reviews. It does not add a Phase 0–1 acceptance item, change the existing execution sequence or deployment gates, or promote any acceptance result. P2-F1.1–6 subdivide work without reordering work packages; specific predictive admission checks and verified 07B2 evidence are in §2K. P2-F3 adds held-out relevance-gate measurement; no mandatory predictive prefetch or per-turn verification.
 
-Current sequence (2 December): maintain BASE regression; P2-F1–F3 and R1.1–R1.4d.4e bounded implementation/diagnostic work recorded through #177. See §2M and the [audit](roadmap-mvp-story-audit-2026-12-02.md). R1.4d.5a explicitly deferred; dependent 5b/R1.5 acceptance remains open. H runtime default, K/qwen3.5:9b provisional confirmation candidate, I challenger. Proposed next local review P3-F0 within existing MVP-06: reassess all 16 confirmed Phase 3 stories before proposing new code. A/B and Q01–Q08 remain separate initial MVP obligations; no formal Phase 2 exit and no Phase 3 exit until prerequisites and own criteria satisfied. Applicable D/07B3/DEC-03 governance remains required before real-user or untrusted deployment. Historical MVP-04A–07B2 implementation sequence remains evidence, not outstanding next work.
+Current sequence (6 December): maintain BASE regression; [P3-F7 reconciliation](p3-f7-phase3-reconciliation.md) is current for Phase 3. F1–F6 merged. Reproduce identified gaps and complete scoped F7 follow-ups, then evaluate the original Phase 3 gate. R1.4d.5a remains explicitly deferred; dependent 5b/R1.5 remain open. H runtime default, K/qwen3.5:9b provisional confirmation candidate, I ordinary challenger. A/B, Q01–Q08, applicable D/07B3/DEC-03 and earlier phase acceptance remain independent; no formal Phase 2 or Phase 3 exit waiver.
 
 **Coverage:** 43 unique Phase 0–1 stories: 28 confirmed/mixed (15 Phase 0; 13 Phase 1; I/P/M 13 / 15 / 0), 15 proposed-only (10 Phase 0; 5 Phase 1; I/P/M 1 / 10 / 4). All 43 canonical IDs appear exactly once as primary checklist/decision entries in §§3/6. This document does not execute tests, benchmarks, human review or deployment acceptance.
 
@@ -730,3 +730,21 @@ PR #204 merged; [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/r
 PR #205 merged; [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47572283615) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47572283619) passed.
 
 [P3-F6 candidate](p3-f6-goal-learning.md): migration 0094, exact outcome/effectiveness/evaluation heads, discomfort/uncertainty priority, revision isolation, digest-bound learning approval and CAS, late source withdrawal, existing separately approved adaptation, preservation of all other owner state and regression CI required. Natural feedback capture/learning retrieval, broader historical sampling and formal Phase 2/3/deployment gates remain open.
+
+## P3-F7 reconciliation checkpoint
+
+Reviewed merged #206 at `5da1923cae07af2b8495b6fc9713c5932d68c723`. Corrected tested PR head `357c8708a27b575c9800531cd0b80d3c72da52f1`: [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47580047327) SUCCESS ([job 145862190631](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47580047327/job/145862190631)), full PostgreSQL suite **3,486 passed / 10 skipped / 1 warning**, isolated Phase 2 checks passed, no-driver contracts **5 passed**, no-driver full collection/run **1,438 passed / 501 skipped / 1 warning**. [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47580047304) SUCCESS ([job 145862190344](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47580047304/job/145862190344)), existing live Ollama, transport/restart and Phase 4 drills. These are actual reported workflow results on the PR head, not a new local run or independent merge-SHA test. F7 inspected the logs, workflow steps, selected source/test definitions and backlog; no per-case JUnit reconciliation or new model/provider evaluation.
+
+| Acceptance item | Current disposition |
+|---|---|
+| Existing Phase 3 integration (`test_phase3_integrated_acceptance.py`) and F1–F6 owner regressions | Bounded technical PASS in full suite; four historical integration scenarios retained; no new end-to-end F1–F6 scenario executed by F7 |
+| §14 Phase 3: decompose approved goals into verifiable tasks and adapt methods from outcomes without changing objective | OPEN: broaden actual cross-domain plan/evidence/recovery and natural use; execute consolidated cases from F7 worklist |
+| US-098 | Static I (implemented core); behavioral and independent quality acceptance OPEN |
+| US-047/050/057/058/100 | P; specific remaining requirements in [P3-F7 reconciliation](p3-f7-phase3-reconciliation.md) |
+| F7.1 arbitration stale-resolution case / F7.2 long-lived learning review | NOT RUN as new regressions; static findings, reproduce before implementation |
+| Live research endpoints and real-model citation/diagnosis/suitability | NOT RUN for F5/F6; test doubles only, separate approval/evaluation required |
+| Independent conversational behavior (including C07/C09/C10/C11, R09/R15/R16, B15) | OPEN; bounded contract evidence exists, independent natural-language and long-run behavior unaccepted |
+| A/B, Q and Phase 2 exit | Existing §2M dispositions unchanged; Phase 2 formal exit BLOCKED |
+| Phase 3 formal exit / deployment | OPEN with unmet prerequisite; D blocked for applicable real-user or untrusted deployment |
+
+No new runtime authorization, phase pass, story acceptance checkbox, deployment approval or proposal adoption. F7 follow-up work remains proposed; preserve BASE regressions and explicit operator deferral. See [P3-F7 reconciliation](p3-f7-phase3-reconciliation.md) for exact criteria, source findings and exit worklist.

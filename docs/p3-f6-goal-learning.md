@@ -21,3 +21,7 @@ Baseline main 2bb9b972528a105cf18a9aca580b53295ff2a1b6, merged PR #205. [Phase 0
 ## Remaining scope
 
 Typed opt-in review only: no automatic Conversation retrieval of learning advice, natural-language review/approval, asynchronous Cognitive producer or Goal-derived adaptation Task, cross-selection longitudinal evaluation, arbitrary procedure/descendant attribution, general learning across contexts, automatic repeated-review scheduling, independent effectiveness verification or shared-template improvement. Bounded history beyond the current sample remains accessible through existing domain histories; no silent old-window pruning. This increment demonstrates the reviewed personal learning cycle, not full behavioral acceptance of adaptive intelligence. Reconcile confirmed and proposed backlog coverage, unresolved F1–F6 implementation gaps and formal prior-phase acceptance before any Phase 3 exit declaration.
+
+## Merge checkpoint
+
+PR #206 merged at `5da1923cae07af2b8495b6fc9713c5932d68c723`; corrected head `357c8708a27b575c9800531cd0b80d3c72da52f1` passed [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47580047327) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47580047304). The earlier Phase 0 failure was no-driver collection of `test_goal_learning.py`, corrected with the established optional-dependency test guard; the PostgreSQL tests already passed. See [P3-F7 reconciliation](p3-f7-phase3-reconciliation.md) for the long-lived bounded-history limitation and current acceptance disposition.
