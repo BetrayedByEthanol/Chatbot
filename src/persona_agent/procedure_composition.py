@@ -46,6 +46,10 @@ def resolve_components(definition:ProcedureDefinition,
         child=load(component.template_id,component.template_version)
         if child.components:
             raise ValueError("nested procedure composition is not supported")
+        if child.runtime_optional_step is not None:
+            raise ValueError("runtime branch cannot be embedded as a shared leaf")
+        if definition.runtime_optional_step is not None and any(s.executor!="USER" for s in child.steps):
+            raise ValueError("runtime branching currently supports USER-only procedures")
         total+=len(child.steps)
         if total>MAX_EXPANDED_STEPS:
             raise ValueError("expanded procedure step budget exceeded")
