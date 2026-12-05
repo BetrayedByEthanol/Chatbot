@@ -365,6 +365,10 @@ def test_pending_guidance_and_late_delivery_never_instruct_stale_optional_step(d
     from test_phase3_procedures import call,actor
     from test_mvp06b_guided_procedures import answer,DONE,CONFIRM
     from persona_agent.conversation import acknowledge_text_delivery
+    from persona_agent.conversation_contracts import InvalidatedResponse
+    from persona_agent.procedure_run_contracts import AcknowledgeProcedureInstructionCommand
+    from persona_agent.procedure_run_state import acknowledge_procedure_instruction
+    from persona_agent.runtime import VersionConflict
     from workflow_evidence_helpers import link_memory,invalidate
     user,instance,conv,run,_,_=setup(dsn)
     _,first=answer(dsn,user,instance,conv,"Guide me through procedure: Reviewed verification.")
@@ -379,18 +383,39 @@ def test_pending_guidance_and_late_delivery_never_instruct_stale_optional_step(d
     cmd=command(dsn,user,instance,conv,run,"INCLUDE")
     decide(dsn,user,instance,cmd)
     fresh=uuid4()
-    _,guide=answer(dsn,user,instance,fresh,"Continue procedure: Reviewed verification.",deliver=False)
+    message="Continue procedure: Reviewed verification."
+    request,guide=answer(dsn,user,instance,fresh,message,deliver=False)
     assert INSTRUCTION in guide.text
     invalidate(dsn,user,instance,link_memory(dsn,user,instance,conv,cmd.evidence_turn_id),"EXPIRE")
-    call(dsn,acknowledge_text_delivery,actor(user),guide.response_id)
+    # Withdrawal invalidates the outer Conversation response fence before
+    # the Procedure binding callback runs. Do not weaken that protection.
+    with pytest.raises(InvalidatedResponse,match="response evidence no longer current"):
+        call(dsn,acknowledge_text_delivery,actor(user),guide.response_id)
     view=read(dsn,user,instance,run)
     assert view.runtime_branch.state=="REASSESSMENT_REQUIRED"
     assert view.steps[-1].status=="NOT_STARTED" and view.steps[-1].last_step_event_id is None
-    _,again=answer(dsn,user,instance,fresh,"Continue procedure: Reviewed verification.")
+    # Also exercise the typed Procedure admission boundary independently:
+    # the stale branch must be rejected before checking delivery status.
+    typed=AcknowledgeProcedureInstructionCommand(
+        instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+        conversation_id=fresh,evidence_turn_id=request.turn_id,evidence_quote=message,
+        run_id=run,expected_run_version=view.version,step_id="extra",
+        expected_step_version=view.steps[-1].version,response_id=guide.response_id)
+    with pytest.raises(VersionConflict,match="current INCLUDE"):
+        call(dsn,acknowledge_procedure_instruction,actor(user),typed)
+    assert read(dsn,user,instance,run)==view
+    _,again=answer(dsn,user,instance,uuid4(),message)
     assert QUESTION in again.text and INSTRUCTION not in again.text
     with postgres.connect(dsn,autocommit=True) as conn:
         assert conn.execute(
             "SELECT bound_at FROM procedure_guidance_responses WHERE response_id=%s",(guide.response_id,)).fetchone()==(None,)
+        assert conn.execute(
+            "SELECT delivery_status FROM conversation_responses WHERE response_id=%s",(guide.response_id,)).fetchone()==("GENERATED",)
+        assert conn.execute(
+            "SELECT count(*) FROM procedure_run_step_events WHERE run_id=%s AND step_id='extra'",(run,)).fetchone()==(0,)
+        assert conn.execute(
+            "SELECT count(*) FROM command_receipts WHERE user_id=%s AND instance_id=%s AND idempotency_key=%s",
+            (user,instance,typed.idempotency_key)).fetchone()==(0,)
 
 
 def test_runtime_choice_rechecks_goal_dependency_at_admission(dsn,postgres):
