@@ -43,6 +43,8 @@ class LicensedSource(BoundedTextModel):
     pmcid:str=Field(pattern=r"^PMC[0-9]{1,12}$")
     title:str=Field(min_length=1,max_length=300)
     authors:str=Field(min_length=1,max_length=1000)
+    copyright_notice:str|None=Field(default=None,max_length=1000)
+    excerpt_policy:Literal["NORMALIZED_EXCERPTS"]="NORMALIZED_EXCERPTS"
     license_url:str
     article_type:Literal["research-article","review-article"]
     passages:tuple[SourcePassage,...]=Field(min_length=1,max_length=MAX_PASSAGES)

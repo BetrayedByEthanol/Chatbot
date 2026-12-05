@@ -20,7 +20,8 @@ _PMC=re.compile(r"PMC[0-9]{1,12}")
 # external DTDs. Drop that declaration; reject all internal subsets/entities.
 _EXTERNAL_DTD=re.compile(r'<!DOCTYPE\s+article\s+(?:PUBLIC\s+"[^"<>\[\]]*"\s+"[^"<>\[\]]*"|SYSTEM\s+"[^"<>\[\]]*")\s*>')
 _XLINK="{http://www.w3.org/1999/xlink}href"
-_SKIP={"fig","table-wrap","boxed-text","disp-quote","attrib","supplementary-material","media","graphic","license"}
+_SKIP={"fig","table-wrap","boxed-text","disp-quote","attrib","supplementary-material",
+       "media","graphic","inline-graphic","license","permissions","copyright-statement"}
 
 
 def _text(node):
@@ -34,6 +35,8 @@ def _paragraphs(parent,section="Body",depth=0):
         raise ValueError("article section nesting exceeds budget")
     for node in parent:
         if node.tag=="sec":
+            if node.find("permissions") is not None:
+                continue  # article-level license need not cover third-party sections
             heading=_text(node.find("title")) or section
             yield from _paragraphs(node,heading[:120].strip(),depth+1)
         elif node.tag=="p" and not any(x.tag in _SKIP for x in node.iter()):
@@ -105,8 +108,13 @@ def decode_article(body:bytes,*,doi:str,pmcid:str):
             continue
         passages.append(SourcePassage(ordinal=len(passages)+1,section=section,text=excerpt))
         used+=len(excerpt)
+    copyright_notice=_text(meta.find("./permissions/copyright-statement"))
+    if not copyright_notice:
+        copyright_notice=" ".join(filter(None,(_text(meta.find("./permissions/copyright-year")),
+                                               _text(meta.find("./permissions/copyright-holder")))))
     return LicensedSource(doi=doi,pmcid=pmcid,title=_text(meta.find("title-group/article-title")),
-        authors="; ".join(authors),license_url=link,article_type=article.get("article-type"),
+        authors="; ".join(authors),copyright_notice=copyright_notice or None,
+        license_url=link,article_type=article.get("article-type"),
         passages=tuple(passages),truncated=truncated,xml_sha256=hashlib.sha256(body).hexdigest())
 
 
