@@ -533,4 +533,8 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 
 ### P3-F3.2b candidate (contested resource claims)
 
-[Contested Operation priority](p3-f32b-contested-operation-priority.md): R09 vertical slice for the registered read-only one-unit AGENT resource, P1/P2 same-class and same-persona peers. Current Goal/Task preference proof at the next scarce-slot P0 claim; no preemption, no new authority or schema. Fresh CI/review pending. General semantic conflict recognition, natural resolution dialogue and multi-resource arbitration remain open.
+[Contested Operation priority](p3-f32b-contested-operation-priority.md): R09 vertical slice for the registered read-only one-unit AGENT resource, P1/P2 same-class and same-persona peers. Current Goal/Task preference proof at the next scarce-slot P0 claim; no preemption, no new authority or schema. Merged PR #200: both CI workflows passed after test pool isolation correction. General semantic conflict recognition, natural resolution dialogue and multi-resource arbitration remain open.
+
+### P3-F4.1a candidate (bounded composition and start-time branches)
+
+[Procedure composition](p3-f41a-procedure-composition.md): same-persona version-pinned shared leaves, required Boolean/choice guards, immutable materialized path and omitted-step provenance. All three adaptation policies retain their existing restrictions; no workflow VM, implicit dispatch, mutation of active runs or new schema. Fresh CI/review pending. F4.1b remains runtime observation-driven branching and explicit path revision; F4.2 remains guidance/diagnosis.

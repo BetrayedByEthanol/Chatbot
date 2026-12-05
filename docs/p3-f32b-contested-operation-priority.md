@@ -19,3 +19,7 @@ New PostgreSQL cases: physical/quota last slot versus available spare capacity, 
 ## Remaining scope
 
 Natural conflict detection/clarification and Strategy-to-goal conflict attribution, general Task preference graph validation, autonomous priority evaluation and scheduling fairness/performance beyond the bounded registered resource remain separate. F3.2a/b are explicit typed owner and scheduler slices; do not claim universal goal arbitration or formal Phase 3 exit. Next P3-F4.1 Procedure composition/branching can proceed after successful CI and review, preserving the existing STABLE procedure contract.
+
+## Merge checkpoint
+
+PR #200 merged at b512cfbda4afb4977984ad192f76c1a0df4f86c1 after [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47544750043) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47544750040) passed. The corrected test fixture settles abandoned read-only attempts through P0 cancellation/recovery before shrinking the shared pool; no scheduler production changes in the correction. This is technical verification, not formal Phase 3 acceptance.
