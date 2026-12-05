@@ -664,9 +664,9 @@ def claim_operation(
                 # may yield its next slot to an explicitly preferred peer
                 # of the same scope/class/resource. Every attempt starts
                 # with a fresh savepoint; no two Operation rows are locked.
-                pending=deque((candidate,None,True) for candidate in page)
+                pending=deque((candidate,None,frozenset()) for candidate in page)
                 while pending:
-                    candidate,displaced,allow_promotion=pending.popleft()
+                    candidate,displaced,attempted_peers=pending.popleft()
                     op_id = candidate["operation_id"]
                     if op_id in deferred:
                         if displaced is not None:
@@ -882,7 +882,7 @@ def claim_operation(
                     arbitration=None
                     if procedure_stage is not None:
                         from .operation_priority import (
-                            contested_slot,preferred_peers,revalidate_promotion,
+                            MAX_PROMOTION_PEERS,contested_slot,preferred_peers,revalidate_promotion,
                         )
                         contested=contested_slot(op,pools)
                         if displaced is not None:
@@ -899,9 +899,12 @@ def claim_operation(
                                 cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
                                 cur.execute("RELEASE SAVEPOINT claim_candidate")
                                 continue
-                        elif allow_promotion and contested:
+                        elif contested:
                             try:
-                                peers=preferred_peers(cur,op,procedure_stage)
+                                # Recompute after a failed promotion: another
+                                # preference may have committed between probes.
+                                peers=tuple(peer for peer in preferred_peers(cur,op,procedure_stage)
+                                            if peer not in attempted_peers)
                             except (PermissionDenied,VersionConflict):
                                 # A current candidate whose own source became
                                 # stale under the priority fence is not a
@@ -909,16 +912,24 @@ def claim_operation(
                                 cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
                                 cur.execute("RELEASE SAVEPOINT claim_candidate")
                                 continue
+                            if peers and len(attempted_peers)>=MAX_PROMOTION_PEERS:
+                                # A rapidly changing queue/preference cannot
+                                # expand one arbitration without bound.
+                                cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                                cur.execute("RELEASE SAVEPOINT claim_candidate")
+                                deferred.add(op_id)
+                                continue
+                            peers=peers[:MAX_PROMOTION_PEERS-len(attempted_peers)]
                             if peers:
                                 # Undo tentative resource/group reservations
                                 # and ALL candidate locks before trying peers.
                                 # A stale/locked peer consumes no attempt.
-                                fallback=(candidate,None,False)
+                                fallback=(candidate,None,attempted_peers.union(peers))
                                 original={"operation_id":op_id,"version":op["version"]}
                                 cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
                                 cur.execute("RELEASE SAVEPOINT claim_candidate")
                                 pending.extendleft(reversed(
-                                    [({"operation_id":peer},original,False) for peer in peers]
+                                    [({"operation_id":peer},original,frozenset()) for peer in peers]
                                     +[fallback]))
                                 continue
                     cur.execute(
