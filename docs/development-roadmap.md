@@ -514,3 +514,7 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 ### P3-F2.3b.2b.2 candidate (Goal-aware continuing guidance)
 
 [Continuing guidance](p3-f23b2b2-goal-dependency-guidance.md): merged PR #194 CI passed. Canonical continuing instructions and delivery binding revalidate root prerequisites, preserving historical reports. Operation and ALIGN gates remain open. CI pending.
+
+### P3-F2.3b.2c candidate (Goal-aware Operation claim and dispatch)
+
+[Dependency-aware Operation execution admission](p3-f23b2c-goal-dependency-dispatch.md): PR #195 merged with both CI workflows passing. Revalidate current inherited root prerequisites at registered AGENT claim and immediately before dispatch; preserve actual outcome evidence and existing recovery. ALIGN certificate integration remains separate. Fresh CI and review pending.

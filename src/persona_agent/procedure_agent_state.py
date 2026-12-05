@@ -29,6 +29,7 @@ from .procedure_agent_contracts import (
 )
 from .procedure_agent_gate import (
     require_procedure_agent_gate,require_agent_evidence_current,prerequisite_snapshot,
+    require_execution_goal_dependencies,
 )
 from .procedure_run_state import _run, _step
 from .procedure_state import _command, _publish
@@ -279,7 +280,7 @@ def schedule_agent_step(connection: Connection, actor: TrustedActor,
 def _read_authorized_execution(cur, lease):
     row=require_claim(cur,lease)
     require_current_authority(cur,row)
-    stage=require_procedure_agent_gate(cur,row)
+    stage=require_procedure_agent_gate(cur,row,execution_admission=True)
     cur.execute(
         """SELECT instruction FROM procedure_run_steps
            WHERE run_id=%s AND step_id=%s""",
@@ -293,6 +294,7 @@ def _read_authorized_execution(cur, lease):
     # live clock after those waits, immediately before dispatch admission.
     # operations.deadline is intentionally NULL for this registered tool.
     require_agent_evidence_current(cur,stage,serialize=True)
+    require_execution_goal_dependencies(cur,stage)
     require_claim(cur,lease)
     cur.execute(
         """SELECT (deadline IS NULL OR deadline>clock_timestamp()) AS eligible
