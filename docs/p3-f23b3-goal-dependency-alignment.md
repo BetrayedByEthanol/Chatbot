@@ -18,3 +18,7 @@ PostgreSQL regressions: transitive waiting vs reassessment vs satisfaction with 
 ## Remaining scope
 
 P3-F3 strategy selection/competing goals is next after this candidate passes CI and review. General model-generated strategies, conflict arbitration and broader tool capability are separate. The existing final certificate seal reads all eligible distinct Goals; no new model calls but lock footprint scales with that set. Measure on larger personas before widening supported graph bounds.
+
+## Merge checkpoint
+
+PR #197 merged at fe8ca8e4ba34423719e56889eca644958e59a3fc after [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47467370674) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47467370673) passed. This closes the registered execution dependency boundary, not formal Phase 3 acceptance.

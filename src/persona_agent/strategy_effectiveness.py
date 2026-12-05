@@ -77,6 +77,7 @@ def _strategy_current(cur,goal,strategy_id):
     row=cur.fetchone()
     return bool(row and row["usable"] and row["event_type"]=="goal.strategy.proposed.v1"
         and row["trust_level"]=="AUTHENTICATED_USER"
+        and isinstance(row["payload"],dict)
         and row["payload"].get("strategy_id")==str(strategy_id)
         and row["payload"].get("goal_id")==str(goal["goal_id"])
         and row["payload"].get("source_turn_id")==str(row["source_turn_id"])
@@ -95,7 +96,7 @@ def _selection_current(cur,goal,selection):
         or event["trust_level"]!="AUTHENTICATED_USER"):
         return False
     data=event["payload"]
-    if (data.get("goal_id")!=str(goal["goal_id"])
+    if (not isinstance(data,dict) or data.get("goal_id")!=str(goal["goal_id"])
         or data.get("strategy_id")!=str(selection["strategy_id"])
         or data.get("goal_version")!=selection["goal_version"]
         or data.get("source_turn_id")!=str(selection["source_turn_id"])):
@@ -209,6 +210,8 @@ def review_strategy_effectiveness(connection:Connection,actor:TrustedActor,
         )
         if cur.fetchone() is not None:
             raise VersionConflict("overlapping strategy observation window")
+        if _current_assessment(cur,who,lineage,selection,cmd.window,cmd.outcome_assessment_id) is None:
+            raise VersionConflict("strategy selection or Goal outcome requires reassessment")
         # Locking the Goal serializes reviews and new selection/outcome
         # revisions. Memory owner is fenced late, before the final reads.
         # No source text is duplicated into event payload or review.
@@ -226,10 +229,6 @@ def review_strategy_effectiveness(connection:Connection,actor:TrustedActor,
             "independently_verified_effectiveness":False,"strategy_changed":False,
             "dispatch_authorized":False,
         },receipt)
-        lock_scope(cur,who.user_id,cmd.instance_id)
-        require_command_source(cur,who,cmd)
-        if _current_assessment(cur,who,lineage,selection,cmd.window,cmd.outcome_assessment_id) is None:
-            raise VersionConflict("strategy selection or Goal outcome requires reassessment")
         cur.execute(
             """INSERT INTO goal_strategy_effectiveness_reviews(
                  review_id,goal_id,user_id,instance_id,selection_id,strategy_id,reviewed_goal_version,
@@ -241,6 +240,12 @@ def review_strategy_effectiveness(connection:Connection,actor:TrustedActor,
              cmd.feedback,cmd.barrier,cmd.expected_previous_review_id,
              cmd.conversation_id,cmd.evidence_turn_id,cmd.approval_turn_id,event),
         )
+        # Insert/FK/event locks precede the Memory fence. If withdrawal
+        # commits before this fence, all owner rows, receipt and event roll back.
+        lock_scope(cur,who.user_id,cmd.instance_id)
+        require_command_source(cur,who,cmd)
+        if _current_assessment(cur,who,lineage,selection,cmd.window,cmd.outcome_assessment_id) is None:
+            raise VersionConflict("strategy selection or Goal outcome requires reassessment")
         # Observation-only: separate review CAS, no Goal version bump and
         # no invalidation of unrelated execution solely due to evaluation.
         return GoalCommandResult(goal_id=cmd.goal_id,goal_version=goal["version"],
