@@ -4,6 +4,7 @@ from datetime import datetime
 import hashlib
 import json
 import re
+import unicodedata
 from uuid import UUID
 
 from pydantic import BaseModel,ConfigDict,Field,field_validator
@@ -32,7 +33,7 @@ class ResearchReference(BaseModel):
     @field_validator("title","work_type")
     @classmethod
     def text_shape(cls,value):
-        if not value.strip() or any(ord(c)<32 or ord(c)==127 for c in value):
+        if not value.strip() or any(unicodedata.category(c) in ("Cc","Cf","Cs") for c in value):
             raise ValueError("invalid reference metadata")
         return value
 

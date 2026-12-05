@@ -206,10 +206,13 @@ def validate_research_selection(cur,actor,command,record):
     # silently authorize the research-backed selection. Prior selections
     # remain historical facts; no automatic deselection or goal edit.
     _current_approval(cur,actor,command)
-    from .external_research import has_external_pins,external_candidate_references
+    from .external_research import (
+        has_external_pins,external_candidate_references,require_research_goal_evidence,
+    )
     if has_external_pins(cur,record):
         lock_scope(cur,actor.user_id,command.instance_id)
         _current_approval(cur,actor,command)
+        require_research_goal_evidence(cur,actor,command.instance_id,command.goal_id)
         if not external_candidate_references(cur,record):
             raise VersionConflict("external research source unavailable; review strategy before selection")
         return

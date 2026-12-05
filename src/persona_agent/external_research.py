@@ -36,6 +36,7 @@ def stage_external_research(connection,actor,command:ResearchExternalStrategiesC
     """Stage exact approved query; no provider call or scheduler mutation."""
     if type(command) is not ResearchExternalStrategiesCommand:
         raise TypeError("validated external research command required")
+    _require_actor(actor)
     if actor.application_session_id is not None:
         raise PermissionDenied("application session has no durable research admission grant")
 
@@ -206,6 +207,21 @@ def read_external_research(connection,actor,instance_id,research_id):
                 references,pins,result["retrieved_at"],result["expires_at"])
 
 
+def require_research_goal_evidence(cur,actor,instance_id,goal_id):
+    """Called after the owner has locked the full Goal ancestry, under Memory."""
+    # Do not acquire another domain lock after the Memory fence. The
+    # already locked ancestry is stable for the entire owner transaction.
+    from .goal_outcome import _read_lineage
+    chain=_read_lineage(cur,actor,instance_id,goal_id)
+    for entry in chain:
+        cur.execute(
+            """SELECT * FROM goal_records WHERE goal_id=%s AND user_id=%s AND instance_id=%s""",
+            (entry["goal_id"],actor.user_id,instance_id))
+        goal=cur.fetchone()
+        if goal is None or goal["status"]!="ACTIVE" or not _goal_source_current(cur,goal):
+            raise VersionConflict("external research goal evidence requires reassessment")
+
+
 def _candidate_pins(cur,actor,cmd):
     job=_job(cur,actor.user_id,cmd.instance_id,cmd.research_id)
     if job["goal_id"]!=cmd.goal_id or job["goal_version"]!=cmd.expected_goal_version:
@@ -244,6 +260,7 @@ def save_external_links(cur,actor,command,event):
           p.research_id,p.claim_generation,p.ordinal,p.content_sha256) for p in command.external_sources])
     lock_scope(cur,actor.user_id,command.instance_id)
     _current_approval(cur,actor,command)
+    require_research_goal_evidence(cur,actor,command.instance_id,command.goal_id)
     _candidate_pins(cur,actor,command)
     cur.execute("SELECT strategy_research_usable(%s,%s,%s) AS eligible",
                 (actor.user_id,command.instance_id,command.strategy_id))

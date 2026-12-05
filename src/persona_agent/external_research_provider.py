@@ -20,7 +20,10 @@ def decode_crossref(payload:bytes):
     data=json.loads(payload)
     if not isinstance(data,dict) or data.get("status")!="ok" or data.get("message-type")!="work-list":
         raise ValueError("invalid Crossref envelope")
-    items=data.get("message",{}).get("items")
+    message=data.get("message")
+    if not isinstance(message,dict):
+        raise ValueError("invalid Crossref message")
+    items=message.get("items")
     if not isinstance(items,list) or len(items)>MAX_RESULTS:
         raise ValueError("invalid Crossref item budget")
     result=[]
@@ -34,7 +37,7 @@ def decode_crossref(payload:bytes):
             continue
         published=item.get("published") or {}
         parts=published.get("date-parts",[]) if isinstance(published,dict) else []
-        year=parts[0][0] if parts and isinstance(parts[0],list) and parts[0] else None
+        year=parts[0][0] if isinstance(parts,list) and parts and isinstance(parts[0],list) and parts[0] else None
         try:
             row=ResearchReference(doi=item.get("DOI"),title=" ".join(titles[0].split()),
                 publication_year=year,work_type=item.get("type"))
