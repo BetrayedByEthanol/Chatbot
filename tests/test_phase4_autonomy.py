@@ -587,3 +587,255 @@ def test_background_goal_prerequisite_expiry_blocks_operation_authority(dsn,monk
         call(dsn,acknowledge_cancel,lease)
     else:
         assert cancelled==Status.CANCELLED
+
+
+# P3-F2.3b.3 — actual owner commands and the durable ALIGN ledger.
+def _dependency_alignment_job(dsn,monkeypatch,*,state="SATISFIED",grant=True):
+    import test_goal_dependency_readiness as dependencies
+    import test_goal_relationships as relationships
+    import test_phase3_goals as goals
+    from workflow_evidence_helpers import link_memory,invalidate
+    _close_fixture_turns(dsn,monkeypatch)
+    monkeypatch.setattr(dependencies,"turn",goals.turn)
+    monkeypatch.setattr(relationships,"turn",goals.turn)
+    user,instance,conv,goal,task,run=staged(dsn)
+    first=dependencies.create_root(dsn,user,instance,conv,"prepare analysis input")
+    leaf=dependencies.create_root(dsn,user,instance,conv,"prepare source input")
+    relationships.change(dsn,user,instance,goal,first)
+    relationships.change(dsn,user,instance,first,leaf)
+    saved=closure=assessment=None
+    if state!="WAITING":
+        report,assessment,closure=dependencies.achieved(dsn,user,instance,conv,leaf)
+        saved=link_memory(dsn,user,instance,conv,report.evidence_turn_id)
+        dependencies.achieved(dsn,user,instance,conv,first)
+        if state=="REASSESSMENT_REQUIRED":
+            invalidate(dsn,user,instance,saved,"EXPIRE")
+    approved=None
+    if grant:
+        approved=prepare_approval(dsn,user,instance,conv,run)
+        call(dsn,authorize_background_agent_step,user_actor(user),approved)
+    return user,instance,conv,goal,task,run,first,leaf,saved,closure,assessment,approved
+
+
+def _begin_dependency_alignment(dsn,user,instance):
+    call(dsn,enter_background,user_actor(user),EnterBackgroundCommand(
+        instance_id=instance,expected_generation=1,expected_presence_revision=0,
+        reason=BackgroundReason.EXPLICIT_DEPARTURE,idempotency_key=uuid4().hex,
+    ))
+    drive_to_critical(dsn,user,instance,limit=96)
+    assert drive_critical(dsn,user,instance,limit=48).stage=="ALIGNMENT_PENDING"
+
+
+@pytest.mark.parametrize("state,decision,reason",[
+    ("WAITING","BLOCKED","GOAL_PREREQUISITE_UNFINISHED"),
+    ("REASSESSMENT_REQUIRED","REVIEW","GOAL_DEPENDENCY_REASSESSMENT"),
+    ("SATISFIED","ELIGIBLE","VALIDATED"),
+])
+def test_align01_transitive_goal_dependencies_keep_independent_work_eligible(
+    dsn,monkeypatch,state,decision,reason,
+):
+    from test_goal_dependency_readiness import create_root,version
+    from test_phase3_tasks import make_task
+    from test_phase3_runs import start_command
+    from persona_agent.procedure_run_state import start_procedure_run
+    user,instance,conv,goal,task,run,first,leaf,saved,closure,assessment,_=(
+        _dependency_alignment_job(dsn,monkeypatch,state=state,grant=False))
+    unrelated=create_root(dsn,user,instance,conv,"independent local analysis")
+    other_task,_,_=make_task(dsn,user,instance,conv,unrelated,
+        version(dsn,user,instance,unrelated),executor="AGENT",capability=SLOW_TOOL)
+    template=check(dsn,"SELECT template_id FROM procedure_runs WHERE run_id=%s",(run,))[0][0]
+    start=start_command(dsn,user,instance,conv,template,task=other_task)
+    call(dsn,start_procedure_run,user_actor(user),start)
+    other=prepare_approval(dsn,user,instance,conv,start.run_id)
+    call(dsn,authorize_background_agent_step,user_actor(user),other)
+    unrelated_version=version(dsn,user,instance,unrelated)
+    ready(dsn,user,instance)
+    rows=check(dsn,
+        """SELECT task_id,decision,reason,goal_versions,goal_dependency_pins
+           FROM background_alignment_task_checks
+           WHERE user_id=%s AND instance_id=%s AND background_epoch=1""",
+        (user,instance))
+    findings={row[0]:row[1:] for row in rows}
+    assert findings[task][:2]==(decision,reason)
+    ancestry,pins=findings[task][2:]
+    assert set(ancestry)=={str(goal)}  # ACHIEVED roots are not ACTIVE ancestry.
+    assert set(pins)=={str(goal)}
+    snapshot=pins[str(goal)]
+    assert snapshot["state"]==state
+    assert len(snapshot["relationships"])==2
+    assert set(snapshot["prerequisites"])=={str(first),str(leaf)}
+    if state=="SATISFIED":
+        assert snapshot["prerequisites"][str(leaf)]["closure_id"]==str(closure.entity_id)
+        assert snapshot["prerequisites"][str(leaf)]["assessment_id"]==str(assessment.entity_id)
+    assert findings[other_task]==("ELIGIBLE","VALIDATED",{str(unrelated):unrelated_version}, {})
+    # A local dependency finding is not an epoch-wide failure or a grant.
+    admitted=call(dsn,dispatch_one_background_step,producer(user),instance,1)
+    assert admitted.operation_id==other.operation_id
+    lease=call(dsn,run_one_agent_step,worker_id="independent-aligned")
+    assert lease.operation_id==other.operation_id
+    result=call(dsn,reconcile_agent_step,
+        TrustedPlatformActor(user_id=user,source_id="p4-test-result"),other.operation_id)
+    assert result.resolution=="VERIFIED"
+    assert check(dsn,"SELECT count(*) FROM operations WHERE task_id=%s",(task,))==[(0,)]
+
+
+def _bump_prerequisite_version(dsn,leaf):
+    # Simulate a committed owner revision, as the existing ALIGN stale
+    # owner-version integration test does; the achievement remains valid.
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conn.execute("UPDATE goal_records SET version=version+1 WHERE goal_id=%s",(leaf,))
+
+
+@pytest.mark.parametrize("change_kind",["evidence","version"])
+def test_align01_prerequisite_changed_between_batch_and_certificate(dsn,monkeypatch,change_kind):
+    from test_phase4_preparation import tick
+    from workflow_evidence_helpers import invalidate
+    user,instance,_,goal,task,_,_,leaf,saved,_,_,_=(
+        _dependency_alignment_job(dsn,monkeypatch,grant=False))
+    _begin_dependency_alignment(dsn,user,instance)
+    assert tick(dsn,user,instance).state=="SCANNING_ALIGNMENT"
+    assert check(dsn,
+        """SELECT decision FROM background_alignment_task_checks
+           WHERE user_id=%s AND instance_id=%s AND task_id=%s""",
+        (user,instance,task))==[("ELIGIBLE",)]
+    if change_kind=="evidence":
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+    else:
+        _bump_prerequisite_version(dsn,leaf)
+    result=tick(dsn,user,instance)
+    assert (result.stage,result.state)==("BLOCKED","REQUIRES_OPERATOR")
+    assert check(dsn,"SELECT count(*) FROM background_ready_epochs WHERE user_id=%s",(user,))==[(0,)]
+    assert check(dsn,"SELECT count(*) FROM background_alignment_certificates WHERE user_id=%s",(user,))==[(0,)]
+
+
+def _legacy_alignment_check(dsn,user,instance,task):
+    # Emulate a pre-0087 row: no proof of dependency evaluation.
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conn.execute(
+            """UPDATE background_alignment_task_checks SET goal_dependency_pins=NULL
+               WHERE user_id=%s AND instance_id=%s AND background_epoch=1 AND task_id=%s""",
+            (user,instance,task))
+
+
+def _assert_no_dependency_admission(dsn,user,instance,operation):
+    assert check(dsn,"SELECT count(*) FROM operations WHERE operation_id=%s",(operation,))==[(0,)]
+    assert check(dsn,
+        """SELECT count(*) FROM command_receipts
+           WHERE user_id=%s AND instance_id=%s AND command_type='operation.enqueue.v1'
+             AND idempotency_key=%s""",
+        (user,instance,f"procedure-agent:{operation}"))==[(0,)]
+    assert check(dsn,
+        "SELECT state FROM procedure_agent_operation_authorizations WHERE operation_id=%s",
+        (operation,))==[("AUTHORIZED",)]
+
+
+@pytest.mark.parametrize("change_kind",["evidence","version","legacy"])
+def test_p2_enqueue_rejects_stale_goal_dependency_certificate(dsn,monkeypatch,change_kind):
+    from persona_agent.runtime import VersionConflict
+    from workflow_evidence_helpers import invalidate
+    user,instance,_,goal,task,_,_,leaf,saved,_,_,approved=(
+        _dependency_alignment_job(dsn,monkeypatch))
+    ready(dsn,user,instance)
+    if change_kind=="evidence":
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+        reason="PREREQUISITE_REASSESSMENT"
+    elif change_kind=="version":
+        _bump_prerequisite_version(dsn,leaf)
+        reason="Background Goal dependency alignment pins changed"
+    else:
+        _legacy_alignment_check(dsn,user,instance,task)
+        reason="Background Goal dependency alignment pins changed"
+    with pytest.raises(VersionConflict,match=reason):
+        call(dsn,dispatch_one_background_step,producer(user),instance,1)
+    _assert_no_dependency_admission(dsn,user,instance,approved.operation_id)
+
+
+def test_p2_dependency_evidence_withdrawn_inside_admission_transaction(dsn,monkeypatch):
+    from persona_agent.goal_dependency_readiness import GoalDependencyBlocked
+    import persona_agent.operation_scheduler as scheduler
+    from workflow_evidence_helpers import invalidate
+    user,instance,_,goal,task,_,_,leaf,saved,_,_,approved=(
+        _dependency_alignment_job(dsn,monkeypatch))
+    ready(dsn,user,instance)
+    original=scheduler.require_procedure_agent_gate
+    observed=[]
+    def after_initial_gate(cur,operation,**kwargs):
+        stage=original(cur,operation,**kwargs)
+        if operation["operation_id"]==approved.operation_id:
+            # Commit the Memory change on an independent PostgreSQL
+            # connection after the early checks, before the late fence.
+            # No Goal/Task/Run version is altered.
+            invalidate(dsn,user,instance,saved,"EXPIRE")
+            observed.append(operation["operation_id"])
+        return stage
+    monkeypatch.setattr(scheduler,"require_procedure_agent_gate",after_initial_gate)
+    with pytest.raises(GoalDependencyBlocked,match="PREREQUISITE_REASSESSMENT"):
+        call(dsn,dispatch_one_background_step,producer(user),instance,1)
+    assert observed==[approved.operation_id]
+    _assert_no_dependency_admission(dsn,user,instance,approved.operation_id)
+
+
+@pytest.mark.parametrize("change_at",["queued","claimed"])
+def test_p2_satisfied_but_changed_dependency_pin_revokes_worker_admission(dsn,monkeypatch,change_at):
+    from psycopg.rows import dict_row
+    from persona_agent.operation_scheduler import claim_operation
+    from persona_agent.operation_control import acknowledge_cancel
+    from persona_agent.procedure_agent_state import _read_authorized_execution
+    from persona_agent.runtime import VersionConflict
+    user,instance,_,goal,task,_,_,leaf,_,_,_,approved=(
+        _dependency_alignment_job(dsn,monkeypatch))
+    ready(dsn,user,instance)
+    assert call(dsn,dispatch_one_background_step,producer(user),instance,1).operation_id==approved.operation_id
+    def claim():
+        return call(dsn,claim_operation,worker_id="p2-dependency-pin",
+                    capabilities=(SLOW_TOOL,),operation_types=(PROCEDURE_AGENT_OPERATION,),
+                    scan_limit=1)
+    lease=claim() if change_at=="claimed" else None
+    if change_at=="claimed":
+        assert lease.operation_id==approved.operation_id
+    _bump_prerequisite_version(dsn,leaf)
+    if change_at=="queued":
+        assert claim() is None
+        assert check(dsn,"SELECT status,attempt_count FROM operations WHERE operation_id=%s",
+                     (approved.operation_id,))==[("QUEUED",0)]
+    else:
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            with pytest.raises(VersionConflict,match="Background Goal dependency alignment pins changed"):
+                with conn.transaction():
+                    with conn.cursor(row_factory=dict_row) as cur:
+                        _read_authorized_execution(cur,lease)
+    assert check(dsn,"SELECT count(*) FROM procedure_agent_operation_results WHERE operation_id=%s",
+                 (approved.operation_id,))==[(0,)]
+    version=check(dsn,"SELECT version FROM operations WHERE operation_id=%s",
+                  (approved.operation_id,))[0][0]
+    cancelled=call(dsn,cancel_operation,user_actor(user),CancelOperationCommand(
+        operation_id=approved.operation_id,expected_version=version,idempotency_key=uuid4().hex))
+    if lease is not None:
+        assert cancelled==Status.CANCEL_REQUESTED
+        call(dsn,acknowledge_cancel,lease)
+    else:
+        assert cancelled==Status.CANCELLED
+
+
+@pytest.mark.parametrize("legacy", [False,True])
+def test_p2_current_dependency_pins_and_legacy_edge_free_success(dsn,monkeypatch,legacy):
+    if legacy:
+        _close_fixture_turns(dsn,monkeypatch)
+        user,instance,conv,goal,task,run=staged(dsn)
+        approved=prepare_approval(dsn,user,instance,conv,run)
+        call(dsn,authorize_background_agent_step,user_actor(user),approved)
+    else:
+        user,instance,_,goal,task,run,_,_,_,_,_,approved=(
+            _dependency_alignment_job(dsn,monkeypatch))
+    ready(dsn,user,instance)
+    if legacy:
+        _legacy_alignment_check(dsn,user,instance,task)
+    admitted=call(dsn,dispatch_one_background_step,producer(user),instance,1)
+    assert admitted.operation_id==approved.operation_id
+    lease=call(dsn,run_one_agent_step,worker_id="current-dependency-certificate")
+    assert lease.operation_id==approved.operation_id
+    assert check(dsn,"SELECT status FROM operations WHERE operation_id=%s",
+                 (approved.operation_id,))==[("COMPLETED",)]
+    result=call(dsn,reconcile_agent_step,
+        TrustedPlatformActor(user_id=user,source_id="p4-test-result"),approved.operation_id)
+    assert result.resolution=="VERIFIED"

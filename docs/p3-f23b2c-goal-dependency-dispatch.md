@@ -15,3 +15,7 @@ No new dependency gate for historical completion, reconciliation, stage-only con
 ## Verification
 
 Focused real PostgreSQL regressions cover root/child and dual variant bindings, late prerequisite closure and recovery, transitive reopening, a blocked older candidate with scan_limit=1, no attempt/reservation/concurrency-lock leak, reopening and source withdrawal between claim and dispatch, and historical result reconciliation when reopening occurs during invocation. P2-specific cases expire a prerequisite source after READY/ALIGN and enqueue, both before claim and after claim, without changing persona presence. Test claims are explicitly cancelled/acknowledged to release shared fixture resources. Existing P1/P2 authority/retry/lease/cancellation/claim tests remain required. Local Git DNS and PostgreSQL/psycopg unavailable; these tests have not run locally. Fresh CI and review required. Dependency-aware ALIGN-01 and Background certificate admission remain a separate increment.
+
+## Merge checkpoint
+
+PR #196 merged at f843f4cc2afa93396a1cf15e8ac608cd04d04261 after corrected [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47463149482) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47463149473) passed. Two initial test failures used the wrong reassessment reason string; fixed in de7dd9b. The next increment adds [ALIGN and P2 enqueue](p3-f23b3-goal-dependency-alignment.md) without changing the historical completion contract.
