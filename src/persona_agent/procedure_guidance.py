@@ -10,7 +10,12 @@ from uuid import UUID
 from .procedure_guidance_contracts import parse_guidance,CONFIRMATION,STEP_REPORTS
 from .procedure_run_contracts import (
     RecordProcedureStepCommand,AcknowledgeProcedureInstructionCommand,
-    SetProcedureRunStatusCommand,ProcedureRunResult,
+    SetProcedureRunStatusCommand,ProcedureRunResult,DecideRuntimeBranchCommand,
+)
+from .adaptive_procedure_guidance import (
+    BRANCH_ACTIONS,BRANCH_BINDINGS,DIAGNOSTIC_ACTIONS,
+    branch_prompt,apply_branch_dialogue,validate_branch_approval,
+    diagnostic_prompt,apply_diagnostic_dialogue,
 )
 from .runtime import PermissionDenied,VersionConflict
 from .workflow_evidence import current as evidence_current
@@ -79,6 +84,8 @@ def should_route_guidance(cur,*,user_id,instance_id,conversation_id,turn_id,gene
         return False
     if action.title is not None or action.kind.startswith("CONFIRM_"):
         return True
+    if action.kind in BRANCH_ACTIONS or action.kind in DIAGNOSTIC_ACTIONS:
+        return True  # explicit procedure-specific requests; unbound requests abstain
     if action.kind in STEP_REPORTS or action.kind in ("PAUSE","RESUME","CANCEL"):
         # Bare pause/resume/cancel may refer to other conversational work;
         # require a delivered binding. Explicit procedure-specific claims
@@ -213,7 +220,9 @@ def _validate_guidance_approval(cur,actor,cmd,source):
     run=_run(cur,actor,cmd.instance_id,cmd.run_id)
     if run["version"]!=cmd.expected_run_version:
         raise PermissionDenied("guided approval is stale")
-    if isinstance(cmd,SetProcedureRunStatusCommand):
+    if isinstance(cmd,DecideRuntimeBranchCommand):
+        validate_branch_approval(cur,run,cmd,prior,action)
+    elif isinstance(cmd,SetProcedureRunStatusCommand):
         if (cmd.action not in CONFIRMATION or action.kind!="CONFIRM_"+cmd.action
                 or prior["kind"]!=cmd.action or cmd.evidence_turn_id!=prior["turn_id"]
                 or cmd.evidence_quote!=prior["prior_input"]
@@ -343,6 +352,11 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
                 return ("The recorded finish is historical; the runtime branch decision requires "
                         "reassessment. No step was changed.")
         return f"The tracked procedure '{title}' is {run['status']}. No step was changed."
+    if kind in BRANCH_ACTIONS:
+        if run["status"]=="PAUSED":
+            return "Resume the paused procedure before reviewing its optional step."
+        return apply_branch_dialogue(cur,actor,context,scoped,response_id,run,prior,action,
+                                     dependency_contexts)
     if kind.startswith("CONFIRM_"):
         requested=kind.removeprefix("CONFIRM_")
         eligible={"PAUSE":("ACTIVE","NEEDS_REVIEW"),"RESUME":("PAUSED",),
@@ -388,6 +402,9 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
     if run["status"]=="PAUSED":
         _bind(cur,actor,context,response_id,run,"STATUS")
         return f"Procedure '{title}' is paused. Say 'Resume this procedure.' to request resumption."
+    if kind in DIAGNOSTIC_ACTIONS:
+        return apply_diagnostic_dialogue(cur,actor,context,scoped,response_id,
+                                         run,prior,current,outstanding,action)
     if outstanding is None:
         _bind(cur,actor,context,response_id,run,"STATUS")
         if any(s["status"]=="SKIPPED" for s in steps):
@@ -449,7 +466,7 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
                     current=_outstanding(_steps(cur,run))
                 _bind(cur,actor,context,response_id,run,"REPORT",current)
                 return _report_text(current)
-            if prior["kind"]!="GUIDE" or current["status"]=="NOT_STARTED":
+            if prior["kind"] not in ("GUIDE","DIAGNOSIS") or current["status"]=="NOT_STARTED":
                 return "First request the current unresolved step; a review is not a completion report."
             if current["status"]=="USER_REPORTED_DONE":
                 return "The prior completion report requires an explicit evidence correction before a different outcome."
@@ -471,16 +488,14 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
             blocked=blocked_instruction(prefix=prefix)
             if blocked is not None:
                 return blocked
+            if kind in ("FAILED","BLOCKED"):
+                _bind(cur,actor,context,response_id,run,"DIAGNOSIS",outstanding)
+                return prefix+diagnostic_prompt()
             _bind(cur,actor,context,response_id,run,"GUIDE",outstanding)
             return prefix+_guide_text(outstanding)
 
     if outstanding["status"]=="AWAITING_DECISION":
-        from .procedure_runtime_branch import read_branch
-        branch=read_branch(cur,run)
-        _bind(cur,actor,context,response_id,run,"STATUS")
-        return ("The next optional step requires a reviewed runtime decision. "
-                +branch.question+" Record an explicit include or skip decision before continuing. "
-                "No step was marked complete.")
+        return branch_prompt(cur,actor,context,response_id,run)
     if kind=="BACK" or (kind in ("REPEAT","CLARIFY") and prior
                          and prior["run_id"]==run_id and prior["kind"]=="REVIEW"):
         anchor=current or outstanding
@@ -504,6 +519,9 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
     if outstanding["executor"]=="AGENT":
         _bind(cur,actor,context,response_id,run,"STATUS",outstanding)
         return "The next unresolved step requires authorized agent execution. No operation was started."
+    if outstanding["status"] in ("FAILED","BLOCKED") and kind in ("NEXT","CLARIFY"):
+        _bind(cur,actor,context,response_id,run,"DIAGNOSIS",outstanding)
+        return diagnostic_prompt()
     _bind(cur,actor,context,response_id,run,"GUIDE",outstanding)
     prefix="Required steps cannot be marked complete by skipping.\n" if kind=="SKIP" else ""
     if kind=="CLARIFY":
@@ -577,7 +595,19 @@ def bind_delivered_guidance(cur,actor,row,dependency_contexts):
         if step["version"]!=binding["step_version"]:
             return
         from .procedure_runtime_branch import branch_state
-        if step["step_id"]==run["runtime_optional_step_id"]:
+        if binding["kind"] in BRANCH_BINDINGS:
+            # Decision questions/challenges are NOT instructions for the
+            # optional step. Bind pending choices only while their prefix
+            # and exact run/step versions are current.
+            from .procedure_runtime_branch import read_branch
+            from .workflow_evidence import lock_scope
+            lock_scope(cur,actor.user_id,row["instance_id"])
+            branch=read_branch(cur,run)
+            if (branch is None or branch.step_id!=step["step_id"]
+                    or not branch.prefix_ready
+                    or run["status"] not in ("ACTIVE","NEEDS_REVIEW")):
+                return
+        elif step["step_id"]==run["runtime_optional_step_id"]:
             from .workflow_evidence import lock_scope
             lock_scope(cur,actor.user_id,row["instance_id"])
             if branch_state(cur,run)!="INCLUDE":

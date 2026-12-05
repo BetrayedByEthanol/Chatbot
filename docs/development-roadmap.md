@@ -541,4 +541,8 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 
 ### P3-F4.1b candidate (runtime branch and safe path revision)
 
-[Runtime optional steps](p3-f41b-runtime-branch.md): migration 0090, one reviewed terminal USER optional step, explicit observation-based INCLUDE/SKIP, exact prefix evidence pins, append-only decision revisions, current-source revalidation, immutable recorded steps and safe membership changes only before exposure. Existing guidance and evaluation consume the effective branch. Fresh CI/review pending. Multiple/nonterminal and AGENT runtime branches, natural decision dialogue and richer diagnosis remain open.
+[Runtime optional steps](p3-f41b-runtime-branch.md): migration 0090, one reviewed terminal USER optional step, explicit observation-based INCLUDE/SKIP, exact prefix evidence pins, append-only decision revisions, current-source revalidation, immutable recorded steps and safe membership changes only before exposure. Existing guidance and evaluation consume the effective branch. Merged PR #202: both CI workflows passed after correcting the stale-delivery test expectation. Multiple/nonterminal and AGENT runtime branches, natural decision dialogue and richer diagnosis remain open.
+
+### P3-F4.2 candidate (adaptive guided dialogue and failure diagnosis)
+
+[Adaptive guidance](p3-f42-adaptive-procedure-guidance.md): migration 0091 extends delivered guidance bindings, routes explicit observation-based optional decisions through existing branch owner approval, and records user-attributed diagnostic causes through existing evaluation owner. Policy-aware review recommendations do not change active paths or private methods. Bounded deterministic language, no new model/tool inference. Fresh CI/review pending. General semantic diagnosis, natural adaptation proposal/review and broader runtime branching remain open.

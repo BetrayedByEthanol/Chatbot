@@ -40,117 +40,120 @@ def _latest_evaluation(cur, actor: TrustedActor, instance_id: UUID,
     return cur.fetchone()
 
 
+def _evaluate_apply(cur,actor,command,receipt):
+    """Procedure-owned evaluation body shared by typed and guided reports."""
+    # Run row serialization prevents racing evaluations from inventing
+    # independent revisions of the same evidence.
+    run=_run(cur,actor,command.instance_id,command.run_id)
+    if run["version"]!=command.expected_run_version:
+        raise VersionConflict("procedure run changed before outcome assessment")
+    prior=_latest_evaluation(cur,actor,command.instance_id,command.run_id)
+    prior_id=prior["evaluation_id"] if prior else None
+    if prior_id!=command.expected_previous_evaluation_id:
+        raise VersionConflict("newer evaluation exists; explicitly supersede it")
+    if (command.outcome=="USER_REPORTED_SUCCESS"
+        and run["status"]!="USER_CONFIRMED"):
+        raise VersionConflict("user-reported success needs a finished procedure run")
+    definition=_definition(cur,run["template_id"],run["template_version"],run["persona_id"])
+    reported={r.position:r.state for r in command.criteria}
+    if any(pos<1 or pos>len(definition.success_tests) for pos in reported):
+        raise ValueError("criterion position not in pinned procedure version")
+    if command.outcome=="USER_REPORTED_SUCCESS" and (
+        len(reported)!=len(definition.success_tests)
+        or any(state!="USER_REPORTED_MET" for state in reported.values())
+    ):
+        raise VersionConflict("reported success requires user-reported evidence for every criterion")
+    cur.execute(
+        """SELECT step_id,status,executor,last_step_event_id
+           FROM procedure_run_steps WHERE run_id=%s""",
+        (command.run_id,),
+    )
+    steps=cur.fetchall()
+    if not steps:
+        raise VersionConflict("cannot evaluate an empty procedure run")
+    if command.outcome=="USER_REPORTED_SUCCESS" and any(
+        (s["status"] not in ("USER_CONFIRMED","SKIPPED") if s["executor"]=="USER"
+         else s["status"]!="VERIFIED") for s in steps
+    ):
+        raise VersionConflict("reported success conflicts with latest step evidence")
+
+    evidence: list[tuple[UUID,str]]=[]
+    for event_id in command.supporting_step_event_ids:
+        cur.execute(
+            """SELECT step_id FROM procedure_run_step_events
+               WHERE step_event_id=%s AND run_id=%s
+                 AND user_id=%s AND instance_id=%s""",
+            (event_id,command.run_id,actor.user_id,command.instance_id),
+        )
+        row=cur.fetchone()
+        if row is None:
+            raise PermissionDenied("evidence not from this run and persona")
+        if command.outcome=="USER_REPORTED_SUCCESS" and not any(
+            step["step_id"]==row["step_id"]
+            and step["last_step_event_id"]==event_id for step in steps
+        ):
+            raise VersionConflict("superseded step evidence cannot justify success")
+        evidence.append((event_id,row["step_id"]))
+
+    revision=prior["evaluation_revision"]+1 if prior else 1
+    event=_publish(cur,actor,command.instance_id,"procedure.run.evaluated.v1",{
+        "run_id":str(command.run_id),
+        "evaluation_id":str(command.evaluation_id),
+        "evaluation_revision":revision,"run_version":run["version"],
+        "supersedes":str(prior_id) if prior_id else None,
+        "outcome":command.outcome,"failure_cause":command.failure_cause,
+        "confidence":command.confidence,
+        "supporting_step_events":[str(ref) for ref,_ in evidence],
+        "reported_criteria":[{"position":p,"state":v} for p,v in sorted(reported.items())],
+        "independently_verified":False,
+        "task_or_goal_completed":False,
+    },receipt)
+    cur.execute(
+        """INSERT INTO procedure_run_evaluations(
+             evaluation_id,run_id,user_id,instance_id,evaluation_revision,
+             run_version,supersedes_evaluation_id,outcome,failure_cause,
+             confidence,rationale,source_conversation_id,source_turn_id,
+             source_quote,event_id
+           ) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (command.evaluation_id,command.run_id,actor.user_id,
+         command.instance_id,revision,run["version"],prior_id,
+         command.outcome,command.failure_cause,command.confidence,
+         command.rationale.strip(),command.conversation_id,
+         command.evidence_turn_id,command.evidence_quote,event),
+    )
+    for event_id,step_id in evidence:
+        cur.execute(
+            """INSERT INTO procedure_evaluation_step_evidence(
+                 evaluation_id,run_id,step_id,step_event_id,user_id,instance_id
+               ) VALUES(%s,%s,%s,%s,%s,%s)""",
+            (command.evaluation_id,command.run_id,step_id,event_id,
+             actor.user_id,command.instance_id),
+        )
+    for position,state in sorted(reported.items()):
+        cur.execute(
+            """INSERT INTO procedure_evaluation_criteria(
+                 evaluation_id,run_id,user_id,instance_id,criterion_position,
+                 criterion_text,reported_state
+               ) VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+            (command.evaluation_id,command.run_id,actor.user_id,
+             command.instance_id,position,
+             definition.success_tests[position-1],state),
+        )
+    lock_scope(cur,actor.user_id,command.instance_id)
+    require_current(cur,actor.user_id,command.instance_id,"run",run["run_id"])
+    require_current(cur,actor.user_id,command.instance_id,"evaluation",command.evaluation_id)
+    return ProcedureLearningResult(
+        entity_id=command.evaluation_id,event_id=event,
+        action="RUN_EVALUATED",revision=revision,
+    )
+
 def evaluate_procedure_run(connection: Connection, actor: TrustedActor,
                            command: EvaluateProcedureRunCommand
                            ) -> ProcedureLearningResult:
     """Append a tentative, attributable assessment; never assert verified success."""
-    def apply(cur,receipt):
-        # Run row serialization prevents racing evaluations from inventing
-        # independent revisions of the same evidence.
-        run=_run(cur,actor,command.instance_id,command.run_id)
-        if run["version"]!=command.expected_run_version:
-            raise VersionConflict("procedure run changed before outcome assessment")
-        prior=_latest_evaluation(cur,actor,command.instance_id,command.run_id)
-        prior_id=prior["evaluation_id"] if prior else None
-        if prior_id!=command.expected_previous_evaluation_id:
-            raise VersionConflict("newer evaluation exists; explicitly supersede it")
-        if (command.outcome=="USER_REPORTED_SUCCESS"
-            and run["status"]!="USER_CONFIRMED"):
-            raise VersionConflict("user-reported success needs a finished procedure run")
-        definition=_definition(cur,run["template_id"],run["template_version"],run["persona_id"])
-        reported={r.position:r.state for r in command.criteria}
-        if any(pos<1 or pos>len(definition.success_tests) for pos in reported):
-            raise ValueError("criterion position not in pinned procedure version")
-        if command.outcome=="USER_REPORTED_SUCCESS" and (
-            len(reported)!=len(definition.success_tests)
-            or any(state!="USER_REPORTED_MET" for state in reported.values())
-        ):
-            raise VersionConflict("reported success requires user-reported evidence for every criterion")
-        cur.execute(
-            """SELECT step_id,status,executor,last_step_event_id
-               FROM procedure_run_steps WHERE run_id=%s""",
-            (command.run_id,),
-        )
-        steps=cur.fetchall()
-        if not steps:
-            raise VersionConflict("cannot evaluate an empty procedure run")
-        if command.outcome=="USER_REPORTED_SUCCESS" and any(
-            (s["status"] not in ("USER_CONFIRMED","SKIPPED") if s["executor"]=="USER"
-             else s["status"]!="VERIFIED") for s in steps
-        ):
-            raise VersionConflict("reported success conflicts with latest step evidence")
-
-        evidence: list[tuple[UUID,str]]=[]
-        for event_id in command.supporting_step_event_ids:
-            cur.execute(
-                """SELECT step_id FROM procedure_run_step_events
-                   WHERE step_event_id=%s AND run_id=%s
-                     AND user_id=%s AND instance_id=%s""",
-                (event_id,command.run_id,actor.user_id,command.instance_id),
-            )
-            row=cur.fetchone()
-            if row is None:
-                raise PermissionDenied("evidence not from this run and persona")
-            if command.outcome=="USER_REPORTED_SUCCESS" and not any(
-                step["step_id"]==row["step_id"]
-                and step["last_step_event_id"]==event_id for step in steps
-            ):
-                raise VersionConflict("superseded step evidence cannot justify success")
-            evidence.append((event_id,row["step_id"]))
-
-        revision=prior["evaluation_revision"]+1 if prior else 1
-        event=_publish(cur,actor,command.instance_id,"procedure.run.evaluated.v1",{
-            "run_id":str(command.run_id),
-            "evaluation_id":str(command.evaluation_id),
-            "evaluation_revision":revision,"run_version":run["version"],
-            "supersedes":str(prior_id) if prior_id else None,
-            "outcome":command.outcome,"failure_cause":command.failure_cause,
-            "confidence":command.confidence,
-            "supporting_step_events":[str(ref) for ref,_ in evidence],
-            "reported_criteria":[{"position":p,"state":v} for p,v in sorted(reported.items())],
-            "independently_verified":False,
-            "task_or_goal_completed":False,
-        },receipt)
-        cur.execute(
-            """INSERT INTO procedure_run_evaluations(
-                 evaluation_id,run_id,user_id,instance_id,evaluation_revision,
-                 run_version,supersedes_evaluation_id,outcome,failure_cause,
-                 confidence,rationale,source_conversation_id,source_turn_id,
-                 source_quote,event_id
-               ) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-            (command.evaluation_id,command.run_id,actor.user_id,
-             command.instance_id,revision,run["version"],prior_id,
-             command.outcome,command.failure_cause,command.confidence,
-             command.rationale.strip(),command.conversation_id,
-             command.evidence_turn_id,command.evidence_quote,event),
-        )
-        for event_id,step_id in evidence:
-            cur.execute(
-                """INSERT INTO procedure_evaluation_step_evidence(
-                     evaluation_id,run_id,step_id,step_event_id,user_id,instance_id
-                   ) VALUES(%s,%s,%s,%s,%s,%s)""",
-                (command.evaluation_id,command.run_id,step_id,event_id,
-                 actor.user_id,command.instance_id),
-            )
-        for position,state in sorted(reported.items()):
-            cur.execute(
-                """INSERT INTO procedure_evaluation_criteria(
-                     evaluation_id,run_id,user_id,instance_id,criterion_position,
-                     criterion_text,reported_state
-                   ) VALUES(%s,%s,%s,%s,%s,%s,%s)""",
-                (command.evaluation_id,command.run_id,actor.user_id,
-                 command.instance_id,position,
-                 definition.success_tests[position-1],state),
-            )
-        lock_scope(cur,actor.user_id,command.instance_id)
-        require_current(cur,actor.user_id,command.instance_id,"run",run["run_id"])
-        require_current(cur,actor.user_id,command.instance_id,"evaluation",command.evaluation_id)
-        return ProcedureLearningResult(
-            entity_id=command.evaluation_id,event_id=event,
-            action="RUN_EVALUATED",revision=revision,
-        )
     return _command(
-        connection,actor,command,"procedure.run.evaluate.v1",apply,
+        connection,actor,command,"procedure.run.evaluate.v1",
+        lambda cur,receipt:_evaluate_apply(cur,actor,command,receipt),
         result_type=ProcedureLearningResult,requires_approval=False,
     )
 
@@ -592,33 +595,39 @@ def read_adaptation_guidance(connection: Connection, actor: TrustedActor,
                   or (row["variant_id"] is not None
                       and row["current_revision"]!=row["variant_revision"])):
                 action="REASSESS_STALE_EVIDENCE"
-            elif row["outcome"]=="USER_REPORTED_SUCCESS":
-                action="NO_CHANGE"
-            elif row["outcome"]=="UNKNOWN":
-                action="CLARIFY_CAUSE"
-            elif row["outcome"]=="INCOMPLETE" or cause=="INCOMPLETE_USER_ACTION":
-                action="COMPLETE_REQUIRED_ACTION"
-            elif cause=="INCORRECT_INPUT":
-                action="CHECK_INPUTS"
-            elif cause=="ENVIRONMENT":
-                action="CHECK_ENVIRONMENT"
-            elif cause=="INVALID_SUCCESS_CRITERIA":
-                action="REVIEW_SUCCESS_CRITERIA"
-            elif cause!="METHOD_MISMATCH":
-                action="CLARIFY_CAUSE"
-            elif definition.policy=="STABLE":
-                action="DIAGNOSE_STABLE_METHOD"
-            elif row["variant_id"] is None:
-                action="CONSIDER_ALTERNATIVE_METHOD"
-            elif names:
-                action="CONSIDER_PARAMETER_CHANGE"
-            elif definition.policy=="ADAPTIVE":
-                action="CONSIDER_PRIVATE_VARIANT"
             else:
-                action="CONSIDER_ALTERNATIVE_METHOD"
+                action=adaptation_review_action(row["outcome"],cause,definition.policy,
+                                                row["variant_id"],names)
             return ProcedureAdaptationGuidance(
                 run_id=run_id,run_version=row["run_version"],evaluation_id=row["evaluation_id"],
                 variant_id=row["variant_id"],variant_revision=row["variant_revision"],
                 policy=definition.policy,outcome=None if source_stale or run_stale else row["outcome"],failure_cause=cause,
                 next_action=action,parameter_names=names,
             )
+
+
+def adaptation_review_action(outcome,cause,policy,variant_id,names):
+    """Recommendation only, after caller checks evaluation/run provenance."""
+    if outcome=="USER_REPORTED_SUCCESS":
+        return "NO_CHANGE"
+    if outcome=="UNKNOWN":
+        return "CLARIFY_CAUSE"
+    if outcome=="INCOMPLETE" or cause=="INCOMPLETE_USER_ACTION":
+        return "COMPLETE_REQUIRED_ACTION"
+    if cause=="INCORRECT_INPUT":
+        return "CHECK_INPUTS"
+    if cause=="ENVIRONMENT":
+        return "CHECK_ENVIRONMENT"
+    if cause=="INVALID_SUCCESS_CRITERIA":
+        return "REVIEW_SUCCESS_CRITERIA"
+    if cause!="METHOD_MISMATCH":
+        return "CLARIFY_CAUSE"
+    if policy=="STABLE":
+        return "DIAGNOSE_STABLE_METHOD"
+    if variant_id is None:
+        return "CONSIDER_ALTERNATIVE_METHOD"
+    if names:
+        return "CONSIDER_PARAMETER_CHANGE"
+    if policy=="ADAPTIVE":
+        return "CONSIDER_PRIVATE_VARIANT"
+    return "CONSIDER_ALTERNATIVE_METHOD"

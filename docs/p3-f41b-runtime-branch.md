@@ -20,3 +20,7 @@ Pure cases cover malformed branch declaration, legacy serialization/hash, incomp
 ## Remaining scope
 
 This slice deliberately supports one terminal USER optional step, not arbitrary alternate multi-step paths or mid-run nested/AGENT transitions. General nonterminal branching, multiple decision points, branch-specific tool authority, richer rollback/compensation, automatic condition assessment and natural-language decision capture are not implemented. P3-F4.2 should integrate short natural observation/decision and failure-diagnosis dialogue with the existing owner command, while preserving explicit approval and immutable accepted progress. Broader runtime graph support should be driven by actual procedure examples rather than speculative abstraction.
+
+## Merge checkpoint
+
+PR #202 merged at edd79723b7b10c389b996bc26d99247f885dc466 after [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47558140488) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47558140482) passed. The test correction retains the outer Conversation stale-response denial and independently checks the typed Procedure gate. [P3-F4.2](p3-f42-adaptive-procedure-guidance.md) extends the delivered dialogue route without adding another branch owner.

@@ -7,6 +7,7 @@ class GuidanceAction:
     kind: str
     title: str | None=None
     detail: str | None=None
+    cause: str | None=None
 
 _NAMED=re.compile(r"(?P<action>guide me through|continue|resume|pause|cancel) procedure:\s*(?P<title>[^.!?;\r\n\t]{1,120})[.!]?",re.I)
 _ACTIONS={
@@ -20,8 +21,19 @@ _ACTIONS={
     "confirm procedure cancellation":"CONFIRM_CANCEL",
     "i tried this step":"ATTEMPTED","i completed this step":"USER_REPORTED_DONE",
     "i confirm this step passed its check":"USER_CONFIRMED",
+    "review the optional step":"BRANCH_REVIEW",
+    "confirm including the optional step":"CONFIRM_BRANCH_INCLUDE",
+    "confirm skipping the optional step":"CONFIRM_BRANCH_SKIP",
+    "help diagnose this step":"DIAGNOSE",
 }
 _OBSTACLE=re.compile(r"this step (?P<kind>failed|is blocked): (?P<detail>[^;\r\n\t]{10,250})",re.I)
+
+_BRANCH=re.compile(r"(?P<choice>include|skip) the optional step because (?P<detail>[^;?\r\n\t]{10,250})",re.I)
+_NATURAL_OBSTACLE=re.compile(r"(?P<kind>i couldn't complete this step because|i could not complete this step because|i am blocked on this step because|i'm blocked on this step because) (?P<detail>[^;?\r\n\t]{10,250})",re.I)
+_CAUSE=re.compile(r"the failure was caused by (?P<cause>incorrect input|the environment|an incomplete action|a method mismatch|an incorrect success check|an unknown cause): (?P<detail>[^;?\r\n\t]{10,250})",re.I)
+_CAUSES={"incorrect input":"INCORRECT_INPUT","the environment":"ENVIRONMENT",
+         "an incomplete action":"INCOMPLETE_USER_ACTION","a method mismatch":"METHOD_MISMATCH",
+         "an incorrect success check":"INVALID_SUCCESS_CRITERIA","an unknown cause":"UNDETERMINED"}
 
 def parse_guidance(text: str) -> GuidanceAction | None:
     if not isinstance(text,str) or not 1<=len(text)<=300:
@@ -37,6 +49,19 @@ def parse_guidance(text: str) -> GuidanceAction | None:
         kind={"guide me through":"NEXT","continue":"NEXT","resume":"RESUME",
               "pause":"PAUSE","cancel":"CANCEL"}[named["action"].casefold()]
         return GuidanceAction(kind,title=title)
+    for regex in (_BRANCH,_CAUSE,_NATURAL_OBSTACLE):
+        match=regex.fullmatch(text)
+        if match:
+            detail=match["detail"].strip()
+            if len(detail)<10:
+                return None
+            if regex is _BRANCH:
+                return GuidanceAction("BRANCH_"+match["choice"].upper(),detail=detail)
+            if regex is _CAUSE:
+                return GuidanceAction("DIAGNOSIS_REPORT",detail=detail,
+                                      cause=_CAUSES[match["cause"].casefold()])
+            kind="BLOCKED" if "blocked" in match["kind"].casefold() else "FAILED"
+            return GuidanceAction(kind,detail=detail)
     obstacle=_OBSTACLE.fullmatch(text)
     if obstacle:
         detail=obstacle["detail"].strip()
