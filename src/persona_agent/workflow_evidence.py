@@ -14,6 +14,7 @@ _FUNCTIONS={
     "proposal":"workflow_proposal_current",
     "variant":"workflow_variant_current",
     "run":"workflow_run_current",
+    "run_base":"workflow_run_base_current",
     "agent_grant":"workflow_agent_grant_current",
 }
 
