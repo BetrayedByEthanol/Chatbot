@@ -363,3 +363,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F4.1a candidate](p3-f41a-procedure-composition.md) advances US-100/GAP-16 through bounded pinned composition, deterministic optional/conditional branches at run admission, and persisted path recovery; existing STABLE linear navigation and authority remain unchanged. No story reclassification or formal acceptance.
 
 [P3-F4.1b candidate](p3-f41b-runtime-branch.md) advances US-100/GAP-16 through a bounded observation-dependent optional step, reviewed skip, persistent runtime decision revision and exact evidence reassessment. No automatic execution, story reclassification or formal acceptance.
+
+[P3-F4.2 candidate](p3-f42-adaptive-procedure-guidance.md) advances US-100/GAP-16 and Procedure adaptation guidance through delivered, version-bound observation/choice confirmation and reported-cause assessment with policy-aware next review. No story reclassification or formal acceptance.

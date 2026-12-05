@@ -232,3 +232,55 @@ def test_diagnosis_recovers_across_sessions_and_later_evidence_supersedes(dsn,po
     assert latest.failure_cause=="INCORRECT_INPUT" and latest.evidence_current
     assert not previous.evidence_current
     assert view(dsn,user,instance,run).steps[0].status=="FAILED"
+
+
+@pytest.mark.parametrize("policy,variant_mode,expected,label",[
+    ("PARAMETERIZED","current","CONSIDER_PARAMETER_CHANGE","approved personal parameters"),
+    ("ADAPTIVE","current","CONSIDER_PRIVATE_VARIANT","private adaptation for a future run"),
+    ("ADAPTIVE","none","CONSIDER_ALTERNATIVE_METHOD","alternative method"),
+    ("PARAMETERIZED","newer","REASSESS_STALE_EVIDENCE","newer revision"),
+])
+def test_method_mismatch_recommendation_respects_private_policy_and_revision(dsn,postgres,policy,variant_mode,expected,label):
+    from test_phase3_procedures import call,actor,definition,variant_command,revise_command
+    from test_phase3_runs import published,start_command
+    from test_mvp06b_guided_procedures import answer,view
+    from persona_agent.procedure_contracts import ProcedureDefinition
+    from persona_agent.procedure_state import create_personalized_approach,revise_personalized_approach,read_personalized_approach
+    from persona_agent.procedure_run_state import start_procedure_run
+    from persona_agent.procedure_learning_state import read_adaptation_guidance
+    if policy=="ADAPTIVE":
+        data=definition().model_dump(mode="python")
+        data["policy"]="ADAPTIVE"
+        defined=ProcedureDefinition.model_validate(data)
+        params={}
+    else:
+        defined=definition(policy)
+        params={"hostname":"localhost","days":30}
+    user,_,instance,conv,template=published(dsn,defined=defined)
+    variant=None
+    if variant_mode!="none":
+        private=variant_command(dsn,user,instance,conv,template,1,params=params)
+        call(dsn,create_personalized_approach,actor(user),private)
+        variant=private.variant_id
+    start=start_command(dsn,user,instance,conv,template,variant=variant,
+        revision=1 if variant else None,parameters={} if variant else params)
+    call(dsn,start_procedure_run,actor(user),start)
+    if variant_mode=="newer":
+        revision=revise_command(dsn,user,instance,conv,variant,1,1,
+            params={"hostname":"localhost","days":45})
+        call(dsn,revise_personalized_approach,actor(user),revision)
+    before_variant=call(dsn,read_personalized_approach,actor(user),instance,variant) if variant else None
+    answer(dsn,user,instance,conv,"Guide me through procedure: Self-signed TLS.")
+    answer(dsn,user,instance,conv,"This step failed: The method did not fit this environment.")
+    before=view(dsn,user,instance,start.run_id)
+    _,reply=answer(dsn,user,instance,conv,
+        "The failure was caused by a method mismatch: the assumptions do not fit my setup.")
+    assert label in reply.text
+    assert call(dsn,read_adaptation_guidance,actor(user),instance,start.run_id).next_action==expected
+    assert view(dsn,user,instance,start.run_id)==before
+    if variant:
+        assert call(dsn,read_personalized_approach,actor(user),instance,variant)==before_variant
+    with postgres.connect(dsn,autocommit=True) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM procedure_adaptation_proposals WHERE user_id=%s AND instance_id=%s",
+            (user,instance)).fetchone()==(0,)
