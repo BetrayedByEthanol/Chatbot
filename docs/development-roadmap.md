@@ -517,4 +517,8 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 
 ### P3-F2.3b.2c candidate (Goal-aware Operation claim and dispatch)
 
-[Dependency-aware Operation execution admission](p3-f23b2c-goal-dependency-dispatch.md): PR #195 merged with both CI workflows passing. Revalidate current inherited root prerequisites at registered AGENT claim and immediately before dispatch; preserve actual outcome evidence and existing recovery. ALIGN certificate integration remains separate. Fresh CI and review pending.
+[Dependency-aware Operation execution admission](p3-f23b2c-goal-dependency-dispatch.md): PR #195 merged with both CI workflows passing. Revalidate current inherited root prerequisites at registered AGENT claim and immediately before dispatch; preserve actual outcome evidence and existing recovery. ALIGN certificate integration remains separate. Merged PR #196: final Phase 0 and Phase 1 CI passed.
+
+### P3-F2.3b.3 candidate (Goal-aware ALIGN-01 and Background admission)
+
+[Dependency-aware ALIGN-01](p3-f23b3-goal-dependency-alignment.md) builds on merged PR #196 and green CI. Separate dependency pins, blocked/review decisions, certificate revalidation, and late P0 enqueue/claim/dispatch checks close the registered AGENT dependency authority boundary. Migration 0087. Fresh CI and review pending; strategy selection/conflicts remain open.

@@ -302,6 +302,7 @@ def enqueue_operation(
                     selected["background_epoch"],
                 )>=2:
                     raise ResourceUnavailable("Background P2 admission budget is full")
+            procedure_stage=None
             if command.operation_type==PROCEDURE_AGENT_OPERATION:
                 if is_background_agent_admission:
                     if selected["mode"]!="BACKGROUND":
@@ -323,7 +324,7 @@ def enqueue_operation(
                         raise ResourceUnavailable("Background P2 admission budget is full")
                 elif selected["mode"]!="FOREGROUND":
                     raise PermissionDenied("new P1 AGENT work needs selected Foreground")
-                require_procedure_agent_gate(cur,{
+                procedure_stage=require_procedure_agent_gate(cur,{
                     "operation_id":command.operation_id,
                     "user_id":actor.user_id,
                     "instance_id":command.instance_id,
@@ -338,7 +339,7 @@ def enqueue_operation(
                     "background_epoch":(
                         selected["background_epoch"]
                         if is_background_agent_admission else None),
-                })
+                },execution_admission=is_background_agent_admission)
 
             # Check mutable input versions only for a NEW admission, after
             # idempotency replay and while holding the selection authority gate.
@@ -396,6 +397,12 @@ def enqueue_operation(
                         else pool["capacity_units"]-pool["p0_reserved_units"])
                 if units > usable:
                     raise ResourceUnavailable(f"request exceeds available {key} tier capacity")
+
+            if is_background_agent_admission:
+                # The producer's selection is advisory. P0 owns new P2
+                # admission, after resource locks and under the late Memory
+                # fence. Denial rolls back the enqueue receipt as well.
+                require_execution_goal_dependencies(cur,procedure_stage)
 
             cur.execute(
                 """

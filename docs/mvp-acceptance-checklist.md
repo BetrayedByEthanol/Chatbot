@@ -697,4 +697,6 @@ Current sequence (2 December): maintain BASE regression; P2-F1–F3 and R1.1–R
 
 [P3-F2.3b.2b.2 candidate](p3-f23b2b2-goal-dependency-guidance.md): PR #194 CI passed. Continuing guidance and delivery races require fresh CI. Formal Phase 2/3 and deployment gates unchanged.
 
-[P3-F2.3b.2c candidate](p3-f23b2c-goal-dependency-dispatch.md): PR #195 CI passed. Fresh PostgreSQL claim, dispatch, recovery, evidence and existing regression CI required. Formal Phase 2/3 and deployment gates unchanged.
+[P3-F2.3b.2c candidate](p3-f23b2c-goal-dependency-dispatch.md): PR #196 merged with corrected Phase 0 and Phase 1 CI passing. Formal Phase 2/3 and deployment gates unchanged.
+
+[P3-F2.3b.3 candidate](p3-f23b3-goal-dependency-alignment.md): PR #196 corrected CI passed. Migration 0087 and fresh PostgreSQL ALIGN, stale certificate, late enqueue, claim/dispatch and existing recovery regressions required. Formal Phase 2/3 and deployment gates unchanged.
