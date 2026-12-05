@@ -26,7 +26,7 @@ from .runtime import (
     _fingerprint,
 )
 from .tool_contracts import PROCEDURE_AGENT_OPERATION, SLOW_TOOL, RESOURCE_KEY
-from .external_research_contracts import RESEARCH_OPERATION
+from .external_research_contracts import RESEARCH_OPERATIONS
 from .procedure_agent_gate import (
     require_procedure_agent_gate,require_execution_goal_dependencies,
 )
@@ -344,7 +344,7 @@ def enqueue_operation(
                 },execution_admission=is_background_agent_admission)
 
             external_stage=None
-            if command.operation_type==RESEARCH_OPERATION:
+            if command.operation_type in RESEARCH_OPERATIONS:
                 if selected["mode"]!="FOREGROUND":
                     raise PermissionDenied("external research admission requires selected Foreground")
                 from .external_research_gate import require_external_stage
@@ -725,7 +725,7 @@ def claim_operation(
                         cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
                         cur.execute("RELEASE SAVEPOINT claim_candidate")
                         continue
-                    if op["operation_type"] in (PROCEDURE_AGENT_OPERATION,RESEARCH_OPERATION) and (
+                    if op["operation_type"] in (PROCEDURE_AGENT_OPERATION,*RESEARCH_OPERATIONS) and (
                         allowed_types is None or op["operation_type"] not in allowed_types
                     ):
                         cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
@@ -776,7 +776,7 @@ def claim_operation(
                             cur.execute("RELEASE SAVEPOINT claim_candidate")
                             continue
                     external_stage=None
-                    if op["operation_type"]==RESEARCH_OPERATION:
+                    if op["operation_type"] in RESEARCH_OPERATIONS:
                         from .external_research_gate import require_external_stage
                         try:
                             external_stage=require_external_stage(cur,op)

@@ -25,7 +25,7 @@ from .conversation import _require_actor
 from .goal_contracts import (
     CreateGoalCommand,EvidenceView,GoalCommandResult,GoalUserCommand,GoalView,
     ProposeGoalStrategyCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,
-    ResearchExternalStrategiesCommand,RecordGoalEvidenceCommand,
+    ResearchExternalStrategiesCommand,ResearchSynthesisCommand,RecordGoalEvidenceCommand,
     SelectGoalStrategyCommand,SetGoalStatusCommand,StrategyView,ReviewGoalOutcomeCommand,
     DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
     SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,goal_action_approval_phrase,
@@ -226,7 +226,7 @@ def _command_in_transaction(
     if isinstance(command,(
         CreateGoalCommand,SetGoalStatusCommand,
         SelectGoalStrategyCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,
-        ResearchExternalStrategiesCommand,ReviewGoalOutcomeCommand,
+        ResearchExternalStrategiesCommand,ResearchSynthesisCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
         SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
     )):

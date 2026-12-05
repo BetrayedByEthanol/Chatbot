@@ -10,6 +10,9 @@ from uuid import UUID
 from pydantic import BaseModel,ConfigDict,Field,field_validator
 
 RESEARCH_OPERATION="research.crossref.v1"
+SYNTHESIS_OPERATION="research.europe-pmc.synthesis.v1"
+RESEARCH_OPERATIONS=(RESEARCH_OPERATION,SYNTHESIS_OPERATION)
+SYNTHESIS_RESOURCE="model.research.synthesis"
 RESEARCH_RESOURCE="research.external"
 MAX_RESULTS=4
 RESULT_TTL_DAYS=7
