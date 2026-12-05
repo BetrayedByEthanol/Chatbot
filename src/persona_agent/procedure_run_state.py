@@ -652,7 +652,8 @@ def read_procedure_run(connection: Connection, actor: TrustedActor,
                     if x.step_id==branch.step_id and branch.state=="REASSESSMENT_REQUIRED" else x
                     for x in steps)
             eligible=evidence_current(cur,actor.user_id,instance_id,"run",run_id)
-            base_current=evidence_current(cur,actor.user_id,instance_id,"run_base",run_id)
+            base_current=(eligible if branch is None else
+                evidence_current(cur,actor.user_id,instance_id,"run_base",run_id))
             cur.execute(
                 """SELECT payload FROM events WHERE event_id=%s AND user_id=%s AND instance_id=%s""",
                 (run["created_event_id"],actor.user_id,instance_id))

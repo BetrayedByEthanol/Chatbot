@@ -311,6 +311,7 @@ class PersonalizedApproachView(BaseModel):
     rendered_steps: tuple[ProcedureStep, ...]
     adaptation_reason: str | None
     definition_policy: ProcedurePolicy
+    runtime_optional_step: RuntimeOptionalStep | None = None
     evidence_current: bool = True
 
 

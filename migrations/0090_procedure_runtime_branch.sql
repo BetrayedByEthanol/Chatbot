@@ -129,3 +129,40 @@ RETURNS boolean LANGUAGE sql AS $$
     SELECT workflow_run_base_current(uid,iid,rid)
        AND workflow_runtime_branch_state(uid,iid,rid)<>'REASSESSMENT_REQUIRED'
 $$;
+
+-- Preserve existing evaluation provenance, adding exact runtime decision lineage.
+CREATE OR REPLACE FUNCTION workflow_evaluation_current(uid uuid,iid uuid,eid uuid)
+RETURNS boolean LANGUAGE sql AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM procedure_run_evaluations e
+        JOIN procedure_runs r ON r.run_id=e.run_id AND r.user_id=e.user_id AND r.instance_id=e.instance_id
+        WHERE e.evaluation_id=eid AND e.user_id=uid AND e.instance_id=iid
+          AND workflow_source_current(uid,iid,e.source_conversation_id,e.source_turn_id,NULL)
+          AND workflow_source_current(uid,iid,r.source_conversation_id,r.source_turn_id,r.approval_turn_id)
+          -- A runtime decision is separate from step success evidence.
+          -- A later revision cannot silently replace the path evaluated.
+          AND (r.runtime_optional_step_id IS NULL OR (
+              workflow_runtime_branch_state(uid,iid,r.run_id)<>'REASSESSMENT_REQUIRED'
+              AND NOT EXISTS (
+                  SELECT 1 FROM procedure_runtime_branch_decisions d
+                  WHERE d.run_id=r.run_id AND d.user_id=uid AND d.instance_id=iid
+                    AND d.run_version>e.run_version)))
+          AND NOT EXISTS (
+              SELECT 1 FROM procedure_run_evaluations later
+              WHERE later.run_id=e.run_id AND later.user_id=uid AND later.instance_id=iid
+                AND later.evaluation_revision>e.evaluation_revision)
+          AND NOT EXISTS (
+              SELECT 1 FROM procedure_evaluation_step_evidence s
+              WHERE s.evaluation_id=e.evaluation_id AND s.user_id=uid AND s.instance_id=iid
+                AND NOT workflow_step_event_current(uid,iid,s.step_event_id))
+          AND NOT EXISTS (
+              SELECT 1 FROM (
+                  SELECT DISTINCT ON (s.step_id) s.step_event_id,s.new_status
+                  FROM procedure_run_step_events s
+                  WHERE s.run_id=e.run_id AND s.user_id=uid AND s.instance_id=iid
+                    AND s.run_version<=e.run_version
+                  ORDER BY s.step_id,s.step_version DESC
+              ) heads WHERE heads.new_status NOT IN ('NOT_STARTED','NEEDS_REVIEW')
+                AND NOT workflow_step_event_current(uid,iid,heads.step_event_id))
+    )
+$$;
