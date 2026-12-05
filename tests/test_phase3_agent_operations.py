@@ -1354,6 +1354,17 @@ def _claim_dependency_job(dsn,worker="dependency-claim",scan_limit=1):
                 operation_types=(PROCEDURE_AGENT_OPERATION,),scan_limit=scan_limit)
 
 
+def _cancel_dependency_claim(dsn,user,lease):
+    # The fixture database is session scoped. Release real claims rather
+    # than carrying resource reservations into subsequent test modules.
+    version=operation_row(dsn,lease.operation_id)[5]
+    assert call(dsn,cancel_operation,actor(user),CancelOperationCommand(
+        operation_id=lease.operation_id,expected_version=version,
+        idempotency_key=uuid4().hex,
+    )).value=="CANCEL_REQUESTED"
+    call(dsn,acknowledge_cancel,lease)
+
+
 @pytest.mark.parametrize("binding_kind",["root","child","variant"])
 def test_goal_dependency_blocks_claim_without_attempt_and_recovers(dsn,binding_kind):
     from test_goal_dependency_readiness import create_root,achieved
@@ -1399,12 +1410,14 @@ def test_transitive_goal_dependency_does_not_hide_unrelated_work(dsn):
     call(dsn,schedule_agent_step,actor(other),other_cmd)
     lease=_claim_dependency_job(dsn)
     assert lease.operation_id==other_cmd.operation_id
+    _cancel_dependency_claim(dsn,other,lease)
     assert operation_row(dsn,cmd.operation_id)==before
     assert _claim_dependency_job(dsn,worker="blocked-only") is None
     # Retire the blocking link via the normal authenticated command.
     change(dsn,user,instance,middle,leaf,action="REMOVE",revision=1)
     lease=_claim_dependency_job(dsn,worker="transitive-restored")
     assert lease.operation_id==cmd.operation_id and lease.attempt_count==1
+    _cancel_dependency_claim(dsn,user,lease)
 
 
 @pytest.mark.parametrize("revocation",["reopen","withdraw"])
@@ -1455,6 +1468,7 @@ def test_goal_prerequisite_revoked_between_claim_and_dispatch(dsn,monkeypatch,re
             with conn.cursor(row_factory=dict_row) as cur:
                 instruction,max_words=_read_authorized_execution(cur,lease)
                 assert instruction and max_words==5
+    _cancel_dependency_claim(dsn,user,lease)
 
 
 def test_goal_dependency_reopened_during_tool_preserves_historical_result(dsn):
