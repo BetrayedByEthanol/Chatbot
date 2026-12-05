@@ -349,6 +349,79 @@ class SelectGoalStrategyCommand(GoalUserCommand):
     expected_goal_version:int=Field(ge=1)
 
 
+StrategyFeedback=Literal["NOT_REPORTED","HELPFUL","MIXED","UNHELPFUL","DISCOMFORT"]
+StrategyBarrier=Literal["UNKNOWN","NONE","IMPLEMENTATION_BARRIER","CONTEXT_CONSTRAINT",
+                        "PREFERENCE_MISMATCH","METHOD_LIMITATION","ADVERSE_EXPERIENCE"]
+StrategyReviewAction=Literal["COLLECT_EVIDENCE","CONTINUE_OBSERVATION","DIAGNOSE_BARRIERS",
+    "REVIEW_ALTERNATIVES","REASSESS_EVIDENCE","REVIEW_CANDIDATES","NO_ACTIVE_GOAL"]
+
+
+class ReviewStrategyEffectivenessCommand(GoalUserCommand):
+    """User-reviewed association, never independent causal effectiveness."""
+    goal_id:UUID
+    expected_goal_version:int=Field(ge=1)
+    selection_id:UUID
+    strategy_id:UUID
+    window:GoalOutcomeWindow
+    outcome_assessment_id:UUID
+    feedback:StrategyFeedback="NOT_REPORTED"
+    barrier:StrategyBarrier="UNKNOWN"
+    expected_previous_review_id:UUID|None=None
+
+    @model_validator(mode="after")
+    def feedback_shape(self):
+        if self.feedback=="NOT_REPORTED" and self.barrier!="UNKNOWN":
+            raise ValueError("unreported feedback cannot establish a barrier")
+        if self.feedback=="HELPFUL" and self.barrier not in ("NONE","UNKNOWN"):
+            raise ValueError("mixed or adverse feedback requires explicit classification")
+        if self.feedback in ("MIXED","UNHELPFUL","DISCOMFORT") and self.barrier=="NONE":
+            raise ValueError("negative feedback must not imply absence of barriers")
+        return self
+
+
+class StrategySelectionView(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    selection_id:UUID
+    strategy_id:UUID
+    selected_at:datetime
+    superseded_at:datetime|None=None
+    state:Literal["SELECTED","SUPERSEDED"]
+    evidence_current:bool
+
+
+class StrategyEffectivenessView(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    review_id:UUID
+    selection_id:UUID
+    strategy_id:UUID
+    outcome_assessment_id:UUID
+    window:GoalOutcomeWindow
+    state:Literal["CURRENT","REQUIRES_REASSESSMENT"]
+    outcome:GoalOutcomeDisposition="UNKNOWN"
+    outcome_basis:GoalOutcomeBasis|None=None
+    feedback:StrategyFeedback="NOT_REPORTED"
+    barrier:StrategyBarrier="UNKNOWN"
+    next_review:StrategyReviewAction
+    independently_verified_effectiveness:Literal[False]=False
+
+
+class GoalStrategyEffectivenessView(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    goal_id:UUID
+    goal_version:int=Field(ge=1)
+    selected_strategy_id:UUID|None=None
+    selected_selection_id:UUID|None=None
+    selections:tuple[StrategySelectionView,...]=()
+    reviews:tuple[StrategyEffectivenessView,...]=()
+    history_truncated:bool=False
+    next_review:StrategyReviewAction
+    recommendation_review_id:UUID|None=None
+    alternative_candidate_ids:tuple[UUID,...]=()
+    alternatives_truncated:bool=False
+    strategy_changed:Literal[False]=False
+    dispatch_authorized:Literal[False]=False
+
+
 class GoalCommandResult(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
     goal_id:UUID
@@ -358,7 +431,7 @@ class GoalCommandResult(BaseModel):
         "GOAL_CREATED","STATUS_CHANGED","EVIDENCE_RECORDED",
         "STRATEGY_PROPOSED","STRATEGY_SELECTED","OUTCOME_REVIEWED",
         "ONE_TIME_DECLARED","GOAL_ACHIEVED","GOAL_REOPENED",
-        "RELATIONSHIP_ADDED","RELATIONSHIP_REMOVED",
+        "RELATIONSHIP_ADDED","RELATIONSHIP_REMOVED","STRATEGY_EFFECTIVENESS_REVIEWED",
     ]
     entity_id:UUID
     replayed:bool=False
@@ -413,7 +486,7 @@ def goal_action_approval_phrase(command:GoalUserCommand)->str:
         CreateGoalCommand,SetGoalStatusCommand,SelectGoalStrategyCommand,
         ResearchGoalStrategiesCommand,ProposeResearchStrategyCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
-        SetGoalRelationshipCommand,
+        SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,
     )):
         raise ValueError("action does not require approval")
     payload=command.model_dump(

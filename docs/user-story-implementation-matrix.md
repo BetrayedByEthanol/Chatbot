@@ -353,3 +353,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F2.3b.2c candidate](p3-f23b2c-goal-dependency-dispatch.md) advances US-047/048/058/099 through registered AGENT Operation claim and dispatch admission. Existing completion/reconciliation semantics and canonical classifications unchanged.
 
 [P3-F2.3b.3 candidate](p3-f23b3-goal-dependency-alignment.md) advances US-047/048/058/099 through source-current Goal dependency findings and exact P2 alignment/admission pins. No story classification or formal gate change.
+
+[P3-F3.1 candidate](p3-f31-strategy-effectiveness.md) advances US-049/056/057/058 through immutable evidence-qualified Strategy review history and diagnosis/alternative-review guidance. Existing per-run experience comparison remains available. No canonical story classification or formal gate change.

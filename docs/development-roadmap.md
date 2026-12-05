@@ -521,4 +521,8 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 
 ### P3-F2.3b.3 candidate (Goal-aware ALIGN-01 and Background admission)
 
-[Dependency-aware ALIGN-01](p3-f23b3-goal-dependency-alignment.md) builds on merged PR #196 and green CI. Separate dependency pins, blocked/review decisions, certificate revalidation, and late P0 enqueue/claim/dispatch checks close the registered AGENT dependency authority boundary. Migration 0087. Fresh CI and review pending; strategy selection/conflicts remain open.
+[Dependency-aware ALIGN-01](p3-f23b3-goal-dependency-alignment.md) builds on merged PR #196 and green CI. Separate dependency pins, blocked/review decisions, certificate revalidation, and late P0 enqueue/claim/dispatch checks close the registered AGENT dependency authority boundary. Migration 0087. Merged PR #197: both CI workflows passed; strategy selection/conflicts remain open.
+
+### P3-F3.1 candidate (strategy lifecycle and effectiveness review)
+
+[Strategy effectiveness](p3-f31-strategy-effectiveness.md): builds on merged PR #197 and green CI. Migration 0088 adds Goal-owned selection-window reviews with explicit user feedback, exact current outcome evidence and conservative next-review guidance. No causal ranking, implicit strategy change or execution authority. Fresh CI/review pending. Competing goals, natural review dialogue and autonomous evaluation remain separate.
