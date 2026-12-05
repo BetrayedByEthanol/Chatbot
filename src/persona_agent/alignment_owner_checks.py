@@ -10,7 +10,8 @@ from uuid import UUID
 from .contracts import TrustedActor
 from .task_state import _confirmation_state, _graph_read_lock
 from .runtime import VersionConflict
-from .workflow_evidence import current as evidence_current
+from .workflow_evidence import current as evidence_current,lock_scope
+from .goal_dependency_readiness import lock_dependency_reads,dependency_alignment_snapshot
 from .goal_alignment import goal_alignment
 
 
@@ -24,7 +25,7 @@ def _outcome(decision,reason,task,goal_versions=None,run=None,priority=1):
     )
 
 
-def validate_task_alignment(cur,user_id:UUID,instance_id:UUID,task:dict)->dict:
+def validate_task_alignment(cur,user_id:UUID,instance_id:UUID,task:dict,*,dependency)->dict:
     """A task-specific, deterministic owner's projection; no LLM or tools.
 
     Version pins and explicit approved run/strategy bindings are checked.
@@ -73,6 +74,15 @@ def validate_task_alignment(cur,user_id:UUID,instance_id:UUID,task:dict)->dict:
     )
     if unmet.get(task["task_id"]):
         return _outcome("BLOCKED","PREREQUISITE_UNMET",task,versions,priority=priority)
+    if dependency is not None:
+        # Distinguish unfinished work from withdrawn/invalid Goal evidence.
+        # The owner projection includes all reachable roots, not just direct
+        # links. Do not treat this as approval of an unresolved contribution.
+        waiting=dependency.state=="WAITING"
+        return _outcome("BLOCKED" if waiting else "REVIEW",
+                        "GOAL_PREREQUISITE_UNFINISHED" if waiting
+                        else "GOAL_DEPENDENCY_REASSESSMENT",
+                        task,versions,priority=priority)
     if decision!="ELIGIBLE":
         return _outcome(decision,reason,task,versions,priority=priority)
 
@@ -185,5 +195,22 @@ def validate_task_batch(cur,user_id:UUID,instance_id:UUID,
         (user_id,instance_id,after_id,after_id,limit),
     )
     tasks=cur.fetchall()
-    return tuple((task,validate_task_alignment(cur,user_id,instance_id,task))
-                 for task in tasks)
+    if not tasks:
+        return ()
+    # Existing ALIGN prohibits a cross-Goal personalized variant; the
+    # Task's Goal is the only eligible binding here (the execution gate
+    # still checks both bindings). Lock the union across the whole batch
+    # BEFORE taking Memory, never acquire a second Goal lock afterwards.
+    actor=TrustedActor(user_id=user_id,source_id="background.alignment")
+    lineages,contexts=lock_dependency_reads(
+        cur,actor,instance_id,[task["goal_id"] for task in tasks])
+    lock_scope(cur,user_id,instance_id)
+    by_root={ctx[0]:dependency_alignment_snapshot(cur,actor,(ctx,))
+             for ctx in contexts}
+    results=[]
+    for task in tasks:
+        root=lineages[task["goal_id"]][-1]["goal_id"]
+        blocker,pins=by_root[root]
+        review=validate_task_alignment(cur,user_id,instance_id,task,dependency=blocker)
+        results.append((task,{**review,"goal_dependency_pins":pins}))
+    return tuple(results)

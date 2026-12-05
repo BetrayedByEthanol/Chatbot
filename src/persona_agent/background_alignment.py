@@ -10,6 +10,11 @@ from uuid import UUID
 
 from .alignment_owner_checks import validate_task_batch
 from .goal_alignment import goal_alignment
+from .contracts import TrustedActor
+from .runtime import PermissionDenied,VersionConflict
+from .goal_dependency_readiness import (
+    lock_dependency_reads,dependency_alignment_snapshot,dependency_pins_match,
+)
 
 
 def process_alignment(cur,epoch:dict)->str:
@@ -40,22 +45,26 @@ def process_alignment(cur,epoch:dict)->str:
         return "CRITICAL_UNRESOLVED"
     # The initial pass reviews existing AGENT work too. Later epochs do a
     # cheap, version-pinned revalidation rather than a full-state LLM audit.
-    tasks=validate_task_batch(
-        cur,epoch["user_id"],epoch["instance_id"],
-        epoch["alignment_last_task_id"],32,
-    )
+    try:
+        tasks=validate_task_batch(
+            cur,epoch["user_id"],epoch["instance_id"],
+            epoch["alignment_last_task_id"],32,
+        )
+    except (PermissionDenied,VersionConflict):
+        return "SOURCE_UNVERIFIED"
     if tasks:
         for task,review in tasks:
             cur.execute(
                 """INSERT INTO background_alignment_task_checks(
                      user_id,instance_id,background_epoch,task_id,
-                     task_version,goal_id,goal_versions,procedure_run_id,
+                     task_version,goal_id,goal_versions,goal_dependency_pins,procedure_run_id,
                      procedure_run_version,decision,reason,priority_rank
-                   ) VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s)
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s,%s,%s,%s)
                    ON CONFLICT (user_id,instance_id,background_epoch,task_id)
                    DO NOTHING""",
                 (*scope,task["task_id"],review["task_version"],
                  review["goal_id"],json.dumps(review["goal_versions"]),
+                 json.dumps(review["goal_dependency_pins"]),
                  review["procedure_run_id"],review["procedure_run_version"],
                  review["decision"],review["reason"],review["priority_rank"]),
             )
@@ -91,6 +100,23 @@ def process_alignment(cur,epoch:dict)->str:
     )
     status=cur.fetchone()
     if status["n"]!=actual:
+        return "SOURCE_UNVERIFIED"
+    # A previous batch may have examined a different dependency graph or
+    # achievement revision. Take the combined Goal locks BEFORE Memory and
+    # keep them through certificate insertion. validate_task_batch already
+    # took the shared Task graph fence even for its empty final page.
+    cur.execute(
+        """SELECT DISTINCT goal_id,goal_versions,goal_dependency_pins
+           FROM background_alignment_task_checks
+           WHERE user_id=%s AND instance_id=%s AND background_epoch=%s
+             AND decision='ELIGIBLE'""",scope,
+    )
+    eligible=cur.fetchall()
+    actor=TrustedActor(user_id=epoch["user_id"],source_id="background.alignment")
+    try:
+        lineages,contexts=lock_dependency_reads(
+            cur,actor,epoch["instance_id"],[row["goal_id"] for row in eligible])
+    except (PermissionDenied,VersionConflict):
         return "SOURCE_UNVERIFIED"
     # This is a multi-tick scan. Final certification must reject an owner
     # revision committed after its earlier task batch was validated.
@@ -144,15 +170,15 @@ def process_alignment(cur,epoch:dict)->str:
     # proposal input or contribution review was withdrawn. Recheck each
     # distinct eligible Goal and the *full* ancestry version map under the
     # late Memory fence; do not make a historical stale check executable.
-    cur.execute(
-        """SELECT DISTINCT goal_id,goal_versions
-           FROM background_alignment_task_checks
-           WHERE user_id=%s AND instance_id=%s AND background_epoch=%s
-             AND decision='ELIGIBLE'""",scope,
-    )
-    for pinned in cur.fetchall():
+    by_root={ctx[0]:dependency_alignment_snapshot(cur,actor,(ctx,))
+             for ctx in contexts}
+    for pinned in eligible:
         decision,_,versions=goal_alignment(cur,epoch["user_id"],epoch["instance_id"],pinned["goal_id"])
         if decision!="ELIGIBLE" or versions!=pinned["goal_versions"]:
+            return "SOURCE_UNVERIFIED"
+        root=lineages[pinned["goal_id"]][-1]["goal_id"]
+        blocker,pins=by_root[root]
+        if blocker is not None or not dependency_pins_match(pinned["goal_dependency_pins"],pins):
             return "SOURCE_UNVERIFIED"
     # Audit the precise result, NOT a generic "alignment complete" boolean.
     # The certificate and the existing P0 ready row share one transaction

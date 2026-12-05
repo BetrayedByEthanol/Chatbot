@@ -122,6 +122,48 @@ def lock_dependency_reads(cur,actor,instance_id,goal_ids):
     return lineages,tuple((root,*edges[root],goals) for root in roots)
 
 
+def dependency_alignment_snapshot(cur,actor,contexts):
+    """Current dependency finding and exact JSON-safe ALIGN-01 pins.
+
+    Caller owns Task/relationship/Goal locks and the late Memory fence.
+    Empty pins mean no outgoing dependencies, not an execution grant.
+    Keep prerequisite versions separate from ACTIVE ancestry version pins:
+    prerequisite Goals must be effectively ACHIEVED, not ACTIVE.
+    """
+    blocker=None
+    pins={}
+    for root,selected,prerequisites,goals in contexts:
+        if not selected:
+            continue
+        view=_project_readiness(cur,actor,root,selected,prerequisites,goals)
+        pins[str(root)]={
+            "state":view.state,"reason":view.reason,
+            "relationships":{str(edge.relationship_id):edge.version
+                             for edge in view.relationships},
+            "prerequisites":{
+                str(item.goal_id):{
+                    "version":item.goal_version,
+                    "closure_id":str(item.closure_id) if item.closure_id else None,
+                    "assessment_id":str(item.assessment_id) if item.assessment_id else None,
+                } for item in view.prerequisites},
+        }
+        if view.state!="SATISFIED" and (
+            blocker is None or (blocker.state=="WAITING"
+                                and view.state=="REASSESSMENT_REQUIRED")
+        ):
+            blocker=view
+    return blocker,pins
+
+
+def dependency_pins_match(saved,current):
+    """Legacy NULL checks can only cover a currently edge-free root.
+
+    Existing ancestry version checks still apply; do not backfill or invent
+    proof that an older certificate examined any prerequisite.
+    """
+    return saved==current or (saved is None and not current)
+
+
 def dependency_blocker(cur,actor,context):
     root_id,selected,prerequisite_ids,goals=context
     if not selected:

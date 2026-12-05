@@ -69,15 +69,27 @@ def require_execution_goal_dependencies(cur,stage):
     The contexts were built by the shared gate in THIS transaction, before
     acquiring any independent Goal row locks. Do not retain them across
     transactions or treat a satisfied projection as a new authorization.
+    For P2, also require the exact ALIGN dependency snapshot; a different
+    but now satisfied graph needs fresh certification, not implicit approval.
     """
-    from .goal_dependency_readiness import require_dependency_admission
+    from .goal_dependency_readiness import (
+        GoalDependencyBlocked,dependency_alignment_snapshot,dependency_pins_match,
+    )
     contexts=stage["_execution_goal_dependencies"]
-    if not any(context[1] for context in contexts):
+    background="_alignment_dependency_pins" in stage
+    if not background and not any(context[1] for context in contexts):
         return
     actor=TrustedActor(user_id=stage["user_id"],source_id="procedure.gate")
     lock_scope(cur,stage["user_id"],stage["instance_id"])
-    for context in contexts:
-        require_dependency_admission(cur,actor,context)
+    blocker,pins=dependency_alignment_snapshot(cur,actor,contexts)
+    if blocker is not None:
+        raise GoalDependencyBlocked("Goal dependencies not satisfied: "+blocker.reason)
+    if background:
+        if not dependency_pins_match(stage["_alignment_dependency_pins"],pins):
+            raise VersionConflict("Background Goal dependency alignment pins changed")
+        # At enqueue/claim, the earlier evidence check preceded resource
+        # locks; revalidate the existing grant/contribution at this fence.
+        require_agent_evidence_current(cur,stage)
 
 
 def require_procedure_agent_gate(cur, operation: dict, *,
@@ -90,9 +102,9 @@ def require_procedure_agent_gate(cur, operation: dict, *,
     Caller holds selected persona authority (FOR SHARE) and, when applicable,
     the P0 operation row lock. Stage, Task and Run versions are checked again
     at enqueue, claim, before the read-only tool and at completion.
-    Only claim/dispatch set execution_admission; their callers must consume
-    the transaction-local dependency contexts at the final admission fence.
-    Completion, reconciliation and consent retain their historical semantics.
+    Claim/dispatch and new P2 enqueue set execution_admission; their callers
+    must consume the transaction-local contexts at the final admission fence.
+    P1 enqueue, completion, reconciliation and consent retain their semantics.
     """
     if operation["operation_type"] != PROCEDURE_AGENT_OPERATION:
         raise PermissionDenied("not a registered procedure agent operation")
@@ -215,7 +227,7 @@ def require_procedure_agent_gate(cur, operation: dict, *,
             # The cheap policy prefilter ran before Goal row locks. Now
             # validate exact pins against the locked chain AND approved run.
             cur.execute(
-                """SELECT goal_versions,procedure_run_id,procedure_run_version
+                """SELECT goal_versions,goal_dependency_pins,procedure_run_id,procedure_run_version
                    FROM background_alignment_task_checks
                    WHERE user_id=%s AND instance_id=%s AND background_epoch=%s
                      AND task_id=%s AND decision='ELIGIBLE' AND task_version=%s""",
@@ -227,6 +239,8 @@ def require_procedure_agent_gate(cur, operation: dict, *,
                 or checked["procedure_run_id"]!=stage["run_id"]
                 or checked["procedure_run_version"]!=stage["run_version"]):
                 raise VersionConflict("Background Goal/Procedure alignment pins changed")
+            if execution_admission:
+                stage={**stage,"_alignment_dependency_pins":checked["goal_dependency_pins"]}
         # The new grant must carry valid source lineage at EVERY P0 fence;
         # the predecessor's old epoch is never an execution permission.
         from .procedure_agent_checkpoint import require_resume_lineage
