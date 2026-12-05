@@ -14,10 +14,9 @@ from .contracts import TrustedActor
 from .conversation import _require_actor
 from .goal_state import _read_selected
 from .operation_contracts import require_idle
-from .procedure_contracts import validate_variant
 from .procedure_state import (
     _command, _definition, _publish, _save_variant_revision,
-    _selected_strategy, _variant_revision,
+    _selected_strategy, _variant_revision, _render_plan,
 )
 from .procedure_learning_contracts import (
     DecideProcedureAdaptationCommand, EvaluateProcedureRunCommand,
@@ -202,9 +201,8 @@ def propose_procedure_adaptation(connection: Connection, actor: TrustedActor,
         if definition.policy=="PARAMETERIZED" and command.step_text_overrides:
             raise VersionConflict("parameterized method cannot rewrite step instructions")
         # Reuse EXACT existing P3-03 policy, rendering and override budgets.
-        validate_variant(
-            definition,command.parameters,command.step_text_overrides,command.reason,
-        )
+        _render_plan(cur,definition,variant["persona_id"],command.parameters,
+                     command.step_text_overrides,command.reason)
         if (command.parameters==current["parameters"]
             and command.step_text_overrides==current["step_text_overrides"]):
             raise VersionConflict("proposal makes no change to the private method")
@@ -299,10 +297,8 @@ def decide_procedure_adaptation(connection: Connection, actor: TrustedActor,
             )
             if definition.policy!=proposal["policy"] or definition.policy=="STABLE":
                 raise VersionConflict("method policy no longer permits adaptation")
-            validate_variant(
-                definition,proposal["parameters"],proposal["step_text_overrides"],
-                proposal["reason"],
-            )
+            _render_plan(cur,definition,variant["persona_id"],proposal["parameters"],
+                         proposal["step_text_overrides"],proposal["reason"])
             applied_revision=variant["current_revision"]+1
         event=_publish(
             cur,actor,command.instance_id,

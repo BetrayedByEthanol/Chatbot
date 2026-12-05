@@ -14,9 +14,10 @@ from .contracts import TrustedActor
 from .conversation import _require_actor
 from .goal_state import _read_selected
 from .operation_contracts import require_idle
-from .procedure_contracts import ProcedureStep, validate_variant
+from .procedure_contracts import ProcedureStep
+from .procedure_composition import ProcedurePathView
 from .procedure_state import (
-    _command, _current_persona, _definition, _publish, _selected_strategy,
+    _command, _current_persona, _definition, _publish, _selected_strategy, _render_plan,
 )
 from .procedure_run_contracts import (
     AcknowledgeProcedureInstructionCommand, CorrectProcedureStepCommand,
@@ -222,12 +223,10 @@ def start_procedure_run(connection: Connection, actor: TrustedActor,
                 or pinned["persona_id"]!=persona
                 or pinned["template_version"]!=command.template_version):
                 raise PermissionDenied("requested private revision does not match run pin")
-            steps=validate_variant(
-                definition,pinned["parameters"],pinned["step_text_overrides"],
-                pinned["adaptation_reason"],
-            )
+            steps,path=_render_plan(cur,definition,persona,pinned["parameters"],
+                                    pinned["step_text_overrides"],pinned["adaptation_reason"])
         else:
-            steps=validate_variant(definition,command.parameters,{},None)
+            steps,path=_render_plan(cur,definition,persona,command.parameters,{},None)
         task=(_task(cur,actor,command.instance_id,command.task_id,lock="SHARE")
               if command.task_id is not None else None)
         goal_ids=[row["goal_id"] for row in (pinned,task)
@@ -285,6 +284,7 @@ def start_procedure_run(connection: Connection, actor: TrustedActor,
             "variant_revision":command.variant_revision,
             "task_id":str(command.task_id) if command.task_id else None,
             "steps_sha256":digest,
+            **({"path":path.model_dump(mode="json")} if path is not None else {}),
         },receipt)
         cur.execute(
             """INSERT INTO procedure_runs(
@@ -626,13 +626,21 @@ def read_procedure_run(connection: Connection, actor: TrustedActor,
                  ("USER_CONFIRMED","VERIFIED")),None,
             )
             eligible=evidence_current(cur,actor.user_id,instance_id,"run",run_id)
+            cur.execute(
+                """SELECT payload FROM events WHERE event_id=%s AND user_id=%s AND instance_id=%s""",
+                (run["created_event_id"],actor.user_id,instance_id))
+            origin=cur.fetchone()
+            raw_path=origin["payload"].get("path") if origin else None
+            path=ProcedurePathView.model_validate(raw_path) if raw_path is not None else None
+            if path is not None and path.selected_step_ids!=tuple(step.step_id for step in steps):
+                raise VersionConflict("procedure path does not match immutable run steps")
             return ProcedureRunView(
                 run_id=run_id,template_id=run["template_id"],
                 template_version=run["template_version"],
                 variant_id=run["variant_id"],variant_revision=run["variant_revision"],
                 task_id=run["task_id"],status=run["status"],version=run["version"],
                 steps=steps,thread_links=links,next_step_id=next_step if eligible else None,
-                evidence_current=eligible,
+                evidence_current=eligible,path=path,
             )
 
 

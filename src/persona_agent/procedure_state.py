@@ -21,8 +21,8 @@ from .procedure_contracts import (
     ProcedureChangeResult, ProcedureDefinition, ProcedureUserCommand,
     PublishSharedProcedureCommand, RevisePersonalizedApproachCommand,
     SharedProcedureView, procedure_approval_phrase, procedure_content_hash,
-    validate_variant,
 )
+from .procedure_composition import resolve_components,render_plan
 from .runtime import (
     IdempotencyConflict, PermissionDenied, StaleSelection, VersionConflict,
     _fingerprint,
@@ -178,6 +178,11 @@ def _definition(cur, template_id: UUID, version: int, persona_id: UUID) -> Proce
     return definition
 
 
+def _render_plan(cur,definition,persona_id,parameters,overrides,reason):
+    return render_plan(definition,parameters,overrides,reason,
+                       lambda tid,ver:_definition(cur,tid,ver,persona_id))
+
+
 def _selected_strategy(cur, actor: TrustedActor, instance_id: UUID,
                        goal_id: UUID | None, strategy_id: UUID | None) -> None:
     if goal_id is None:
@@ -264,6 +269,11 @@ def publish_shared_procedure(connection: Connection, actor: TrustedActor,
             if cur.fetchone()["persona_id"]!=persona_id:
                 raise PermissionDenied("cannot alter another persona's global template")
         next_version=version+1
+        # Check all referenced leaves, aliases and worst-case expansion,
+        # including branches not selected by any particular run.
+        resolve_components(command.definition,
+            lambda tid,ver:_definition(cur,tid,ver,persona_id),
+            parent_template_id=command.template_id)
         digest=procedure_content_hash(command.definition)
         event=_publish(cur,actor,command.instance_id,"procedure.template.published.v1",{
             "template_id":str(command.template_id),"persona_id":str(persona_id),
@@ -339,8 +349,8 @@ def create_personalized_approach(connection: Connection, actor: TrustedActor,
     def apply(cur,receipt):
         persona_id=_current_persona(cur,actor,command.instance_id)
         definition=_definition(cur,command.template_id,command.template_version,persona_id)
-        validate_variant(definition,command.parameters,
-                         command.step_text_overrides,command.adaptation_reason)
+        _render_plan(cur,definition,persona_id,command.parameters,
+                     command.step_text_overrides,command.adaptation_reason)
         _selected_strategy(cur,actor,command.instance_id,
                            command.goal_id,command.strategy_id)
         event=_publish(cur,actor,command.instance_id,"procedure.variant.created.v1",{
@@ -382,8 +392,8 @@ def revise_personalized_approach(connection: Connection, actor: TrustedActor,
                            variant["goal_id"],variant["strategy_id"])
         definition=_definition(cur,variant["template_id"],command.template_version,
                                variant["persona_id"])
-        validate_variant(definition,command.parameters,
-                         command.step_text_overrides,command.adaptation_reason)
+        _render_plan(cur,definition,variant["persona_id"],command.parameters,
+                     command.step_text_overrides,command.adaptation_reason)
         cur.execute(
             """SELECT template_version,parameters,step_text_overrides
                FROM personalized_procedure_revisions
@@ -466,9 +476,8 @@ def read_personalized_approach(connection: Connection, actor: TrustedActor,
                 raise PermissionDenied("private procedure revision unavailable")
             definition=_definition(cur,variant["template_id"],record["template_version"],
                                    variant["persona_id"])
-            rendered=validate_variant(definition,record["parameters"],
-                                      record["step_text_overrides"],
-                                      record["adaptation_reason"])
+            rendered,_=_render_plan(cur,definition,variant["persona_id"],record["parameters"],
+                                    record["step_text_overrides"],record["adaptation_reason"])
             return PersonalizedApproachView(
                 variant_id=variant_id,template_id=variant["template_id"],
                 template_version=record["template_version"],revision=pinned,

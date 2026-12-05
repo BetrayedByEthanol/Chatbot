@@ -706,3 +706,7 @@ Current sequence (2 December): maintain BASE regression; P2-F1–F3 and R1.1–R
 [P3-F3.2a candidate](p3-f32a-goal-arbitration.md): PR #199 merged; Phase 0 and Phase 1 CI passed with migration 0089. Formal Phase 2/3 and deployment gates unchanged.
 
 [P3-F3.2b candidate](p3-f32b-contested-operation-priority.md): fresh PostgreSQL R09 in-flight edit, actual contested P1/P2 claim, stale preference, rollback/reservation accounting, concurrent SKIP LOCKED, priority class and previous scheduler/authority regression CI required. Formal Phase 2/3 and deployment gates unchanged.
+
+PR #200 merged; [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47544750043) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47544750040) passed after contested-pool test isolation correction.
+
+[P3-F4.1a candidate](p3-f41a-procedure-composition.md): fresh definition integrity/legacy hash, bounded composition, branch validation, pin recovery, private revision, selected AGENT/omitted step, existing Procedure/Task/Goal/Operation regression CI required. No new migration. Formal Phase 2/3 and deployment gates unchanged.

@@ -1848,3 +1848,65 @@ def test_goal_preference_does_not_raise_operation_above_p0_or_other_persona_fifo
         _cancel_dependency_claim(dsn,user,lease)
     finally:
         _priority_pool(dsn,8)
+
+
+@pytest.mark.parametrize("include",[False,True])
+def test_composed_agent_step_requires_selected_path_and_separate_grant(dsn,isolated_contested_pool,include):
+    from persona_agent.procedure_contracts import ParameterSpec,ProcedureComponent,ProcedureCondition
+    from persona_agent.procedure_state import publish_shared_procedure
+    from test_phase3_procedures import publication
+    user,persona,instance,conv,child=published(dsn,defined=agent_method())
+    parent=uuid4()
+    defined=ProcedureDefinition(
+        title="Optional registered analysis",purpose="Choose an approved local analysis path",
+        applicability="Local test data",limitations="No external effects",
+        policy="PARAMETERIZED",preconditions=("Input is available",),
+        parameters=(ParameterSpec(name="analyze",kind="BOOLEAN"),),
+        steps=(ProcedureStep(step_id="prepare",instruction="Prepare the input",
+                            executor="USER",success_test="Input is ready"),),
+        components=(ProcedureComponent(alias="analysis",after_step_id="prepare",
+            template_id=child,template_version=1,
+            condition=ProcedureCondition(parameter="analyze",equals=True)),),
+        success_tests=("Selected path reviewed",))
+    call(dsn,publish_shared_procedure,actor(user),publication(
+        dsn,user,persona,instance,conv,parent,0,defined))
+    configured_pool(dsn)
+    goal=make_goal(dsn,user,instance,conv)
+    task,_,_=make_task(dsn,user,instance,conv,goal,1,
+                      executor="AGENT" if include else "USER",
+                      capability=SLOW_TOOL if include else None)
+    if include:
+        # A selected composed AGENT step cannot enter a USER-owned Task.
+        other_goal=make_goal(dsn,user,instance,conv)
+        other_task,_,_=make_task(dsn,user,instance,conv,other_goal,1)
+        unauthorized=start_command(dsn,user,instance,conv,parent,task=other_task,
+                                   parameters={"analyze":True})
+        with pytest.raises(PermissionDenied,match="AGENT procedure needs"):
+            call(dsn,start_procedure_run,actor(user),unauthorized)
+    start=start_command(dsn,user,instance,conv,parent,task=task,parameters={"analyze":include})
+    call(dsn,start_procedure_run,actor(user),start)
+    view=call(dsn,read_procedure_run,actor(user),instance,start.run_id)
+    assert view.path.components[0].included is include
+    assert not view.operation_dispatch_authorized
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM operations WHERE task_id=%s",(task,)).fetchone()==(0,)
+    approved=authorization(dsn,user,instance,conv,start.run_id,step_id="analysis__inspect")
+    if not include:
+        assert view.path.omitted_step_ids==("analysis__inspect",)
+        with pytest.raises(PermissionDenied,match="not in the pinned procedure run"):
+            call(dsn,schedule_agent_step,actor(user),approved)
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            assert conn.execute("SELECT count(*) FROM operations WHERE task_id=%s",(task,)).fetchone()==(0,)
+        return
+    assert view.path.selected_step_ids==("prepare","analysis__inspect")
+    with pytest.raises(PermissionDenied):
+        call(dsn,schedule_agent_step,actor(user),approved.model_copy(update={"approval_turn_id":None}))
+    queued=call(dsn,schedule_agent_step,actor(user),approved)
+    assert queued.status.value=="QUEUED"
+    lease=call(dsn,run_one_agent_step,worker_id="composed-agent-step")
+    assert lease.operation_id==approved.operation_id
+    assert call(dsn,reconcile_agent_step,platform(user),lease.operation_id).resolution=="VERIFIED"
+    after=call(dsn,read_procedure_run,actor(user),instance,start.run_id)
+    assert after.path==view.path and after.steps[1].status=="VERIFIED"
+    assert after.steps[0].status=="NOT_STARTED"
+    assert call(dsn,list_tasks,actor(user),instance,goal)[0].status=="PLANNED"
