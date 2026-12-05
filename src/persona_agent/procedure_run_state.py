@@ -130,7 +130,9 @@ def _evidence_step_event(cur, actor: TrustedActor, cmd, run: dict,
     # must still have eligible sources at the transaction boundary.
     if kind!="CORRECTED":
         lock_scope(cur,actor.user_id,cmd.instance_id)
-        require_current(cur,actor.user_id,cmd.instance_id,"run",run["run_id"])
+        require_current(cur,actor.user_id,cmd.instance_id,"run_base",run["run_id"])
+        from .procedure_runtime_branch import require_branch_step
+        require_branch_step(cur,run,step["step_id"])
     action=("STEP_CORRECTED" if kind=="CORRECTED"
             else "INSTRUCTION_DELIVERED" if kind=="INSTRUCTION_DELIVERED"
             else "STEP_RECORDED")
@@ -192,6 +194,9 @@ def _step_admission(cur, actor, cmd, *, allow_finished: bool=False,
     step=_step(cur,cmd.run_id,cmd.step_id)
     if step["version"]!=cmd.expected_step_version:
         raise VersionConflict("procedure step version changed")
+    if not allow_inactive_correction:
+        from .procedure_runtime_branch import require_branch_step
+        require_branch_step(cur,run,step["step_id"])
     return run,step
 
 
@@ -274,6 +279,13 @@ def start_procedure_run(connection: Connection, actor: TrustedActor,
             if unmet.get(command.task_id):
                 raise VersionConflict("task dependencies not satisfied")
             require_current_recurring_window(cur,actor,command.instance_id,command.task_id)
+        runtime_optional=definition.runtime_optional_step
+        optional_id=runtime_optional.step_id if runtime_optional else None
+        if optional_id is not None and (
+            steps[-1].step_id!=optional_id or len(steps)<2 or
+            any(step.executor!="USER" for step in steps)
+        ):
+            raise VersionConflict("invalid materialized runtime branch")
         encoded=json.dumps([s.model_dump(mode="json") for s in steps],
                            sort_keys=True,separators=(",",":"))
         digest=hashlib.sha256(encoded.encode()).hexdigest()
@@ -285,29 +297,31 @@ def start_procedure_run(connection: Connection, actor: TrustedActor,
             "task_id":str(command.task_id) if command.task_id else None,
             "steps_sha256":digest,
             **({"path":path.model_dump(mode="json")} if path is not None else {}),
+            **({"runtime_optional_step":runtime_optional.model_dump(mode="json")} if runtime_optional else {}),
         },receipt)
         cur.execute(
             """INSERT INTO procedure_runs(
                  run_id,user_id,instance_id,persona_id,template_id,
                  template_version,variant_id,variant_revision,task_id,
                  steps_sha256,source_conversation_id,source_turn_id,
-                 approval_turn_id,created_event_id
-               ) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                 approval_turn_id,created_event_id,runtime_optional_step_id
+               ) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (command.run_id,actor.user_id,command.instance_id,persona,
              command.template_id,command.template_version,command.variant_id,
              command.variant_revision,command.task_id,digest,
              command.conversation_id,command.evidence_turn_id,
-             command.approval_turn_id,event),
+             command.approval_turn_id,event,optional_id),
         )
         for index,step in enumerate(steps,1):
             cur.execute(
                 """INSERT INTO procedure_run_steps(
                      run_id,user_id,instance_id,step_id,position,
-                     instruction,success_test,executor,capability
-                   ) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                     instruction,success_test,executor,capability,status
+                   ) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (command.run_id,actor.user_id,command.instance_id,
                  step.step_id,index,step.instruction,step.success_test,
-                 step.executor,step.capability),
+                 step.executor,step.capability,
+                 "AWAITING_DECISION" if step.step_id==optional_id else "NOT_STARTED"),
             )
         lock_scope(cur,actor.user_id,command.instance_id)
         require_current(cur,actor.user_id,command.instance_id,"run",command.run_id)
@@ -328,7 +342,7 @@ def _record_step_apply(cur,actor,command,receipt):
     run,step=_step_admission(cur,actor,command)
     if step["executor"]!="USER":
         raise PermissionDenied("agent steps require future operation-result gate")
-    require_current(cur,actor.user_id,command.instance_id,"run",run["run_id"])
+    require_current(cur,actor.user_id,command.instance_id,"run_base",run["run_id"])
     before=step["status"]
     after=command.outcome
     if before==after:
@@ -448,7 +462,7 @@ def correct_procedure_step(connection: Connection, actor: TrustedActor,
             cur,actor,command,allow_finished=True,
             allow_inactive_correction=True,
         )
-        if step["status"] in ("NOT_STARTED","NEEDS_REVIEW"):
+        if step["status"] in ("NOT_STARTED","NEEDS_REVIEW","AWAITING_DECISION","SKIPPED"):
             raise VersionConflict("step has no current claim to correct")
         if step["last_step_event_id"]!=command.superseded_step_event_id:
             raise VersionConflict("step correction must cite the latest evidence")
@@ -532,7 +546,8 @@ def _status_apply(cur,actor,command,receipt):
             _run_goal_ids(cur,actor,command.instance_id,run))
     if command.action in ("FINISH","RESUME"):
         _require_run_goal_not_achieved(cur,actor,command.instance_id,run)
-        require_current(cur,actor.user_id,command.instance_id,"run",run["run_id"])
+        require_current(cur,actor.user_id,command.instance_id,
+                        "run" if command.action=="FINISH" else "run_base",run["run_id"])
         cur.execute(
             """SELECT status,executor FROM procedure_run_steps WHERE run_id=%s""",
             (command.run_id,),
@@ -540,7 +555,7 @@ def _status_apply(cur,actor,command,receipt):
         steps=cur.fetchall()
         if command.action=="FINISH" and (not steps or any(
             not (
-                (step["executor"]=="USER" and step["status"]=="USER_CONFIRMED")
+                (step["executor"]=="USER" and step["status"] in ("USER_CONFIRMED","SKIPPED"))
                 or (step["executor"]=="AGENT" and step["status"]=="VERIFIED")
             )
             for step in steps
@@ -564,7 +579,8 @@ def _status_apply(cur,actor,command,receipt):
     if command.action in ("FINISH","RESUME"):
         lock_scope(cur,actor.user_id,command.instance_id)
         require_command_source(cur,actor,command)
-        require_current(cur,actor.user_id,command.instance_id,"run",run["run_id"])
+        require_current(cur,actor.user_id,command.instance_id,
+                        "run" if command.action=="FINISH" else "run_base",run["run_id"])
         for dependency in dependency_contexts:
             require_dependency_admission(cur,actor,dependency)
     action={
@@ -601,7 +617,7 @@ def read_procedure_run(connection: Connection, actor: TrustedActor,
             run=_run(cur,actor,instance_id,run_id,lock=False)
             cur.execute(
                 """SELECT s.*,
-                          (s.status IN ('NOT_STARTED','NEEDS_REVIEW') OR
+                          (s.status IN ('NOT_STARTED','NEEDS_REVIEW','AWAITING_DECISION','SKIPPED') OR
                            workflow_step_event_current(s.user_id,s.instance_id,s.last_step_event_id)) AS evidence_current
                    FROM procedure_run_steps s WHERE run_id=%s ORDER BY position""",(run_id,),
             )
@@ -621,11 +637,23 @@ def read_procedure_run(connection: Connection, actor: TrustedActor,
                 (run_id,),
             )
             links=tuple(ProcedureRunThreadLink(**x) for x in cur.fetchall())
+            from .procedure_runtime_branch import read_branch
+            branch=read_branch(cur,run)
             next_step=next(
                 (x.step_id for x in steps if x.status not in
-                 ("USER_CONFIRMED","VERIFIED")),None,
+                 ("USER_CONFIRMED","VERIFIED","SKIPPED","AWAITING_DECISION")),None,
             )
+            if branch is not None:
+                # A stale branch never offers its instruction as the next
+                # action. Earlier corrected steps can still be repaired.
+                if next_step==branch.step_id and branch.state!="INCLUDE":
+                    next_step=None
+                steps=tuple(x.model_copy(update={"evidence_current":False})
+                    if x.step_id==branch.step_id and branch.state=="REASSESSMENT_REQUIRED" else x
+                    for x in steps)
             eligible=evidence_current(cur,actor.user_id,instance_id,"run",run_id)
+            base_current=(eligible if branch is None else
+                evidence_current(cur,actor.user_id,instance_id,"run_base",run_id))
             cur.execute(
                 """SELECT payload FROM events WHERE event_id=%s AND user_id=%s AND instance_id=%s""",
                 (run["created_event_id"],actor.user_id,instance_id))
@@ -639,8 +667,8 @@ def read_procedure_run(connection: Connection, actor: TrustedActor,
                 template_version=run["template_version"],
                 variant_id=run["variant_id"],variant_revision=run["variant_revision"],
                 task_id=run["task_id"],status=run["status"],version=run["version"],
-                steps=steps,thread_links=links,next_step_id=next_step if eligible else None,
-                evidence_current=eligible,path=path,
+                steps=steps,thread_links=links,next_step_id=next_step if base_current else None,
+                evidence_current=eligible,path=path,runtime_branch=branch,
             )
 
 

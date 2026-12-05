@@ -108,6 +108,19 @@ class ProcedureComponent(BaseModel):
         return self
 
 
+class RuntimeOptionalStep(BaseModel):
+    """Reviewed terminal USER step selected after a reported observation."""
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    step_id:str=Field(min_length=1,max_length=40)
+    question:str=Field(min_length=10,max_length=300)
+
+    @model_validator(mode="after")
+    def meaningful(self):
+        if not _IDENT.fullmatch(self.step_id) or len(self.question.strip())<10:
+            raise ValueError("runtime optional step needs an identity and observation question")
+        return self
+
+
 class ProcedureDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     title: str = Field(min_length=1, max_length=160)
@@ -121,6 +134,7 @@ class ProcedureDefinition(BaseModel):
     success_tests: tuple[str, ...] = Field(min_length=1, max_length=12)
     step_conditions: dict[str,ProcedureCondition] = Field(default_factory=dict)
     components: tuple[ProcedureComponent,...] = Field(default=(),max_length=4)
+    runtime_optional_step: RuntimeOptionalStep | None = None
 
     @model_serializer(mode="wrap")
     def serialize_definition(self,handler):
@@ -131,6 +145,8 @@ class ProcedureDefinition(BaseModel):
             result.pop("step_conditions",None)
         if not self.components:
             result.pop("components",None)
+        if self.runtime_optional_step is None:
+            result.pop("runtime_optional_step",None)
         return result
 
     @model_validator(mode="after")
@@ -169,6 +185,14 @@ class ProcedureDefinition(BaseModel):
                     or (spec.kind=="CHOICE" and type(condition.equals) is str
                         and condition.equals in spec.choices))):
                 raise ValueError("condition requires a declared required Boolean or choice value")
+        if self.runtime_optional_step is not None:
+            optional=self.runtime_optional_step.step_id
+            if (len(ids)<2 or optional!=ids[-1] or optional in self.step_conditions
+                or all(sid in self.step_conditions for sid in ids[:-1])
+                or any(c.after_step_id==optional for c in self.components)):
+                raise ValueError("runtime optional step must be terminal after an unconditional prefix")
+            if any(step.executor!="USER" for step in self.steps):
+                raise ValueError("runtime branching currently supports USER-only procedures")
         for step in self.steps:
             for text in (step.instruction, step.success_test):
                 for name in _placeholders(text):
@@ -287,6 +311,7 @@ class PersonalizedApproachView(BaseModel):
     rendered_steps: tuple[ProcedureStep, ...]
     adaptation_reason: str | None
     definition_policy: ProcedurePolicy
+    runtime_optional_step: RuntimeOptionalStep | None = None
     evidence_current: bool = True
 
 

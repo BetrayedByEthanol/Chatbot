@@ -14,7 +14,7 @@ RunStatus = Literal["ACTIVE", "PAUSED", "NEEDS_REVIEW", "USER_CONFIRMED", "CANCE
 StepStatus = Literal[
     "NOT_STARTED", "INSTRUCTED", "ATTEMPTED", "USER_REPORTED_DONE",
     "USER_CONFIRMED", "FAILED", "BLOCKED", "NEEDS_REVIEW",
-    "VERIFIED", "OUTCOME_UNKNOWN",
+    "VERIFIED", "OUTCOME_UNKNOWN", "AWAITING_DECISION", "SKIPPED",
 ]
 UserStepOutcome = Literal[
     "ATTEMPTED", "USER_REPORTED_DONE", "USER_CONFIRMED", "FAILED", "BLOCKED",
@@ -86,6 +86,33 @@ class SetProcedureRunStatusCommand(ProcedureRunChangeCommand):
     action: Literal["PAUSE", "RESUME", "CANCEL", "FINISH"]
 
 
+class DecideRuntimeBranchCommand(ProcedureRunChangeCommand):
+    step_id:str=Field(min_length=1,max_length=40)
+    expected_step_version:int=Field(ge=1)
+    expected_revision:int=Field(ge=0)
+    decision:Literal["INCLUDE","SKIP"]
+    reason:str=Field(min_length=10,max_length=800)
+
+    @model_validator(mode="after")
+    def meaningful(self):
+        if len(self.reason.strip())<10:
+            raise ValueError("runtime branch requires a substantive observation or reason")
+        return self
+
+
+class RuntimeBranchView(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    step_id:str
+    question:str
+    revision:int=Field(ge=0)
+    recorded_decision:Literal["INCLUDE","SKIP"]|None=None
+    state:Literal["PENDING","INCLUDE","SKIP","REASSESSMENT_REQUIRED"]
+    event_id:UUID|None=None
+    prefix_ready:bool
+    choice_change_allowed:bool
+    dispatch_authorized:Literal[False]=False
+
+
 class ProcedureRunResult(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     run_id: UUID
@@ -94,7 +121,7 @@ class ProcedureRunResult(BaseModel):
     action: Literal[
         "RUN_STARTED", "STEP_RECORDED", "INSTRUCTION_DELIVERED",
         "STEP_CORRECTED", "THREAD_LINKED", "RUN_PAUSED",
-        "RUN_RESUMED", "RUN_CANCELLED", "RUN_USER_CONFIRMED",
+        "RUN_RESUMED", "RUN_CANCELLED", "RUN_USER_CONFIRMED", "RUNTIME_BRANCH_DECIDED",
     ]
     step_id: str | None = None
     step_version: int | None = None
@@ -146,6 +173,7 @@ class ProcedureRunView(BaseModel):
     thread_links: tuple[ProcedureRunThreadLink, ...]
     next_step_id: str | None
     path: ProcedurePathView | None = None
+    runtime_branch: RuntimeBranchView | None = None
     evidence_current: bool = True
     # A user-confirmed run never mutates task completion on its own.
     task_completion_changed: Literal[False] = False

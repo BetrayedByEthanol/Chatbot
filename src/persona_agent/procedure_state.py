@@ -489,6 +489,7 @@ def read_personalized_approach(connection: Connection, actor: TrustedActor,
                 rendered_steps=rendered,
                 adaptation_reason=record["adaptation_reason"],
                 definition_policy=definition.policy,
+                runtime_optional_step=definition.runtime_optional_step,
                 evidence_current=_variant_evidence_current(cur,actor,instance_id,variant_id,pinned),
             )
 

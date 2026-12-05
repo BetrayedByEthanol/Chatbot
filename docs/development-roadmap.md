@@ -537,4 +537,8 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 
 ### P3-F4.1a candidate (bounded composition and start-time branches)
 
-[Procedure composition](p3-f41a-procedure-composition.md): same-persona version-pinned shared leaves, required Boolean/choice guards, immutable materialized path and omitted-step provenance. All three adaptation policies retain their existing restrictions; no workflow VM, implicit dispatch, mutation of active runs or new schema. Fresh CI/review pending. F4.1b remains runtime observation-driven branching and explicit path revision; F4.2 remains guidance/diagnosis.
+[Procedure composition](p3-f41a-procedure-composition.md): same-persona version-pinned shared leaves, required Boolean/choice guards, immutable materialized path and omitted-step provenance. All three adaptation policies retain their existing restrictions; no workflow VM, implicit dispatch, mutation of active runs or new schema. Merged PR #201: both CI workflows passed. F4.1b remains runtime observation-driven branching and explicit path revision; F4.2 remains guidance/diagnosis.
+
+### P3-F4.1b candidate (runtime branch and safe path revision)
+
+[Runtime optional steps](p3-f41b-runtime-branch.md): migration 0090, one reviewed terminal USER optional step, explicit observation-based INCLUDE/SKIP, exact prefix evidence pins, append-only decision revisions, current-source revalidation, immutable recorded steps and safe membership changes only before exposure. Existing guidance and evaluation consume the effective branch. Fresh CI/review pending. Multiple/nonterminal and AGENT runtime branches, natural decision dialogue and richer diagnosis remain open.

@@ -710,3 +710,7 @@ Current sequence (2 December): maintain BASE regression; P2-F1–F3 and R1.1–R
 PR #200 merged; [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47544750043) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47544750040) passed after contested-pool test isolation correction.
 
 [P3-F4.1a candidate](p3-f41a-procedure-composition.md): fresh definition integrity/legacy hash, bounded composition, branch validation, pin recovery, private revision, selected AGENT/omitted step, existing Procedure/Task/Goal/Operation regression CI required. No new migration. Formal Phase 2/3 and deployment gates unchanged.
+
+PR #201 merged; [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47549933076) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47549932969) passed.
+
+[P3-F4.1b candidate](p3-f41b-runtime-branch.md): migration 0090, fresh runtime decision/approval, prefix lineage, revision/rollback, late delivery, evaluated branch history and existing Procedure/Task/Goal/Operation regression CI required. Formal Phase 2/3 and deployment gates unchanged.
