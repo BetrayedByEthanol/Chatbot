@@ -1,6 +1,7 @@
 """P0-04 operation admission: scoped enqueue, capability/dependency checks, fenced claim."""
 
 import json
+from collections import deque
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -613,6 +614,7 @@ def claim_operation(
             # Keyset pagination keeps a stable priority/order cursor and avoids
             # re-reading the same ineligible prefix on every page.
             cursor_key = (None, None, None, None)
+            deferred=set()
             while True:
                 cur.execute(
                     """
@@ -658,8 +660,18 @@ def claim_operation(
                 page = cur.fetchall()
                 if not page:
                     return None
-                for candidate in page:
+                # Preserve the global FIFO keyset. A contested candidate
+                # may yield its next slot to an explicitly preferred peer
+                # of the same scope/class/resource. Every attempt starts
+                # with a fresh savepoint; no two Operation rows are locked.
+                pending=deque((candidate,None,frozenset()) for candidate in page)
+                while pending:
+                    candidate,displaced,attempted_peers=pending.popleft()
                     op_id = candidate["operation_id"]
+                    if op_id in deferred:
+                        if displaced is not None:
+                            deferred.add(displaced["operation_id"])
+                        continue
                     # Release skipped candidates' row, graph and Memory
                     # fences before considering a different user's work.
                     cur.execute("SAVEPOINT claim_candidate")
@@ -680,6 +692,19 @@ def claim_operation(
                     if op is None:
                         cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
                         cur.execute("RELEASE SAVEPOINT claim_candidate")
+                        if displaced is not None:
+                            # SKIP LOCKED may mean another worker is already
+                            # attempting the preferred peer. Do not steal its
+                            # last slot using the fallback in this same pass.
+                            cur.execute(
+                                """SELECT 1 FROM operations WHERE operation_id=%s
+                                   AND status IN ('QUEUED','RETRY_WAIT')
+                                   AND attempt_count<max_attempts
+                                   AND eligible_at<=clock_timestamp()
+                                   AND (deadline IS NULL OR deadline>clock_timestamp())""",
+                                (op_id,))
+                            if cur.fetchone() is not None:
+                                deferred.add(displaced["operation_id"])
                         continue
                     if op["task_id"] is not None and op["operation_type"]!=PROCEDURE_AGENT_OPERATION:
                         cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
@@ -728,7 +753,8 @@ def claim_operation(
                     if op["operation_type"]==PROCEDURE_AGENT_OPERATION:
                         try:
                             procedure_stage=require_procedure_agent_gate(
-                                cur,op,execution_admission=True)
+                                cur,op,execution_admission=True,
+                                claim_priority=True)
                         except (PermissionDenied,VersionConflict):
                             # Stale/cancelled work cannot be claimed.
                             cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
@@ -798,6 +824,10 @@ def claim_operation(
                     if not allowed:
                         cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
                         cur.execute("RELEASE SAVEPOINT claim_candidate")
+                        if displaced is not None:
+                            # Same one-unit resource: retry ordering on the
+                            # next pass rather than bypass a transient lock.
+                            deferred.add(displaced["operation_id"])
                         continue
                     # Candidate writes are also covered by its savepoint.
                     if op["concurrency_group"] is not None:
@@ -846,6 +876,62 @@ def claim_operation(
                             cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
                             cur.execute("RELEASE SAVEPOINT claim_candidate")
                             continue
+                    # Only the registered one-unit read-only Procedure
+                    # resource is in scope. Use the pre-reservation pool
+                    # counts while holding the same resource row lock.
+                    arbitration=None
+                    if procedure_stage is not None:
+                        from .operation_priority import (
+                            MAX_PROMOTION_PEERS,contested_slot,preferred_peers,revalidate_promotion,
+                        )
+                        contested=contested_slot(op,pools)
+                        if displaced is not None:
+                            # Re-read the current preference and the displaced
+                            # queued peer under the late fence. A vanished
+                            # preference/competition is not authority to jump
+                            # the FIFO queue. Fall back to the original slot.
+                            try:
+                                arbitration=(revalidate_promotion(cur,op,procedure_stage,displaced)
+                                             if contested else None)
+                            except (PermissionDenied,VersionConflict):
+                                arbitration=None
+                            if arbitration is None:
+                                cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                                cur.execute("RELEASE SAVEPOINT claim_candidate")
+                                continue
+                        elif contested:
+                            try:
+                                # Recompute after a failed promotion: another
+                                # preference may have committed between probes.
+                                peers=tuple(peer for peer in preferred_peers(cur,op,procedure_stage)
+                                            if peer not in attempted_peers)
+                            except (PermissionDenied,VersionConflict):
+                                # A current candidate whose own source became
+                                # stale under the priority fence is not a
+                                # runnable FIFO fallback either.
+                                cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                                cur.execute("RELEASE SAVEPOINT claim_candidate")
+                                continue
+                            if peers and len(attempted_peers)>=MAX_PROMOTION_PEERS:
+                                # A rapidly changing queue/preference cannot
+                                # expand one arbitration without bound.
+                                cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                                cur.execute("RELEASE SAVEPOINT claim_candidate")
+                                deferred.add(op_id)
+                                continue
+                            peers=peers[:MAX_PROMOTION_PEERS-len(attempted_peers)]
+                            if peers:
+                                # Undo tentative resource/group reservations
+                                # and ALL candidate locks before trying peers.
+                                # A stale/locked peer consumes no attempt.
+                                fallback=(candidate,None,attempted_peers.union(peers))
+                                original={"operation_id":op_id,"version":op["version"]}
+                                cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
+                                cur.execute("RELEASE SAVEPOINT claim_candidate")
+                                pending.extendleft(reversed(
+                                    [({"operation_id":peer},original,frozenset()) for peer in peers]
+                                    +[fallback]))
+                                continue
                     cur.execute(
                         """
                         UPDATE operations SET
@@ -887,6 +973,7 @@ def claim_operation(
                         "worker_id":worker_id,
                         "claim_generation":running["claim_generation"],
                         "attempt_count":running["attempt_count"],
+                        **({"priority_arbitration":arbitration} if arbitration else {}),
                     })
                     return OperationLease(
                         operation_id=op_id,user_id=running["user_id"],

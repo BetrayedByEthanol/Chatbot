@@ -529,4 +529,8 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 
 ### P3-F3.2a candidate (competing Goals and resource priority arbitration)
 
-[Goal arbitration](p3-f32a-goal-arbitration.md): explicit, source-current root-pair conflict assessments and nonexclusive resource preferences, with deadline/conflict clarification and advisory ordering of competing approved P2 procedure steps. Migration 0089. No objective/status/Task mutation or new authority. Fresh CI/review pending. Actual contested P0 resource admission/claim ranking, generalized conflict detection and natural resolution dialogue remain separate.
+[Goal arbitration](p3-f32a-goal-arbitration.md): explicit, source-current root-pair conflict assessments and nonexclusive resource preferences, with deadline/conflict clarification and advisory ordering of competing approved P2 procedure steps. Migration 0089. No objective/status/Task mutation or new authority. Merged PR #199: both CI workflows passed. Actual contested P0 resource admission/claim ranking, generalized conflict detection and natural resolution dialogue remain separate.
+
+### P3-F3.2b candidate (contested resource claims)
+
+[Contested Operation priority](p3-f32b-contested-operation-priority.md): R09 vertical slice for the registered read-only one-unit AGENT resource, P1/P2 same-class and same-persona peers. Current Goal/Task preference proof at the next scarce-slot P0 claim; no preemption, no new authority or schema. Fresh CI/review pending. General semantic conflict recognition, natural resolution dialogue and multi-resource arbitration remain open.

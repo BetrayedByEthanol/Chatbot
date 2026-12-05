@@ -17,3 +17,7 @@ PostgreSQL regressions cover shape, approval, scoped read, revision/history, ide
 ## Remaining scope
 
 P3-F3.2a is a typed owner/API and advisory Background producer slice, not generalized arbitration. Actual contested resource ordering at P0 claim, prioritization of already queued operations and revalidation at the next contested resource admission require a separate R09-focused increment (P3-F3.2b). No automatic semantic detection of incompatible desired outcomes or actual conflict attribution to a specific Task/Procedure, nor natural resolution dialogue or automatic ranking based on Strategy effectiveness. Explicit conflict records flag a user review, not blanket execution denial of a root's unrelated read-only work; consequential action needs the existing owner and authorization gates. Preserve Task SUSPEND/ONLY as explicit separate commands. Measure root/Task deadline scan and producer candidate query at larger persona scope. No story reclassification or formal acceptance.
+
+## Merge checkpoint
+
+PR #199 merged at c633a84d2f9d9bbf54d94f6e9a5692e4959e251f after [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47527315654) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47527315649) passed. The [R09 P0 claim increment](p3-f32b-contested-operation-priority.md) builds on these owner contracts.
