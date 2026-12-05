@@ -195,11 +195,14 @@ def _timed_roots(cur,actor,instance_id,rows):
     return {row["goal_id"] for row in cur.fetchall()}
 
 
-def _project_rows(cur,actor,instance_id,rows):
+def _project_rows(cur,actor,instance_id,rows,*,locked_goals=None):
     if not rows:
         return ()
-    goals={gid:_goal(cur,actor,instance_id,gid,lock="SHARE")
-           for gid in sorted({gid for row in rows for gid in (row["goal_id"],row["other_goal_id"])})}
+    # Claim arbitration already acquired the combined dependency/root
+    # lock union before resource locks. Never acquire new Goal locks here.
+    ids=sorted({gid for row in rows for gid in (row["goal_id"],row["other_goal_id"])})
+    goals=({gid:_goal(cur,actor,instance_id,gid,lock="SHARE") for gid in ids}
+           if locked_goals is None else {gid:locked_goals[gid] for gid in ids})
     lock_scope(cur,actor.user_id,instance_id)
     cur.execute("SELECT clock_timestamp() AS now")
     now=cur.fetchone()["now"]

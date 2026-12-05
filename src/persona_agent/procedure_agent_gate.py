@@ -96,7 +96,8 @@ def require_procedure_agent_gate(cur, operation: dict, *,
                                  allow_past_deadline_evidence: bool=False,
                                  allow_completed_background_evidence: bool=False,
                                  stage_only: bool=False,
-                                 execution_admission: bool=False) -> dict:
+                                 execution_admission: bool=False,
+                                 claim_priority: bool=False) -> dict:
     """Return approved staging record or reject a stale task/run/capability.
 
     Caller holds selected persona authority (FOR SHARE) and, when applicable,
@@ -210,9 +211,16 @@ def require_procedure_agent_gate(cur, operation: dict, *,
         # ancestry/prerequisite union BEFORE the existing active-chain check.
         from .goal_dependency_readiness import lock_dependency_reads
         from .procedure_run_state import _run_goal_ids
+        priority=None
+        if claim_priority:
+            from .operation_priority import prepare_claim_priority
+            priority=prepare_claim_priority(cur,actor,instance_id,task)
         _,contexts=lock_dependency_reads(cur,actor,instance_id,
-            _run_goal_ids(cur,actor,instance_id,run))
+            _run_goal_ids(cur,actor,instance_id,run),
+            additional_goal_ids=priority["extra_roots"] if priority else ())
         stage={**stage,"_execution_goal_dependencies":contexts}
+        if priority is not None:
+            stage["_claim_priority"]={**priority,"goals":contexts[0][3]}
     _active_goal_chain(cur,actor,instance_id,task["goal_id"])
     cur.execute(
         """SELECT 1 FROM goal_tasks WHERE user_id=%s AND instance_id=%s

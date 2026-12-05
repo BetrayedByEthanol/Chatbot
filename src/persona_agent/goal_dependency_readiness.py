@@ -94,7 +94,7 @@ class GoalDependencyBlocked(VersionConflict):
     """Current prerequisite constraint prevents new work, not a bad report."""
 
 
-def lock_dependency_reads(cur,actor,instance_id,goal_ids):
+def lock_dependency_reads(cur,actor,instance_id,goal_ids,*,additional_goal_ids=()):
     """Shared fence for one or more run/read Goal bindings.
 
     Caller holds the Task graph fence, and any required Task/Run locks.
@@ -110,6 +110,10 @@ def lock_dependency_reads(cur,actor,instance_id,goal_ids):
     edges={root:_dependency_edges(cur,actor.user_id,instance_id,root) for root in roots}
     ids={row["goal_id"] for chain in chains.values() for row in chain}
     ids.update(gid for _,prerequisites in edges.values() for gid in prerequisites)
+    # Claim arbitration may need independently approved roots for a
+    # preference proof. Lock these in the SAME sorted union, without
+    # treating them as run bindings or adding prerequisite authority.
+    ids.update(additional_goal_ids)
     goals={gid:_goal(cur,actor,instance_id,gid,lock="SHARE") for gid in sorted(ids)}
     lineages={}
     for gid,chain in chains.items():
