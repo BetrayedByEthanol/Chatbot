@@ -1491,3 +1491,257 @@ def test_goal_dependency_reopened_during_tool_preserves_historical_result(dsn):
     assert accepted.resolution=="VERIFIED"
     assert call(dsn,read_procedure_run,actor(user),instance,run).steps[0].status=="VERIFIED"
     assert call(dsn,list_tasks,actor(user),instance,goal)[0].status=="PLANNED"
+
+
+# P3-F3.2b: preference is applied at the actual contested P0 claim, not
+# merely when a producer inserts the queue row.
+def _priority_pair(dsn,*,holder=False,task_preference=False,deadline=False):
+    from test_goal_dependency_readiness import create_root,version
+    from test_goal_arbitration import arbitration_command,record
+    from datetime import timedelta
+    user,instance,conv,goal_a,task_a,run_a=staged(dsn)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        template=conn.execute("SELECT template_id FROM procedure_runs WHERE run_id=%s",(run_a,)).fetchone()[0]
+    goal_b=create_root(dsn,user,instance,conv,"another read-only analysis")
+    task_b,_,_=make_task(dsn,user,instance,conv,goal_b,version(dsn,user,instance,goal_b),
+                        executor="AGENT",capability=SLOW_TOOL)
+    run_b=start_command(dsn,user,instance,conv,template,task=task_b)
+    call(dsn,start_procedure_run,actor(user),run_b)
+    if holder:
+        goal_c=create_root(dsn,user,instance,conv,"independent in-flight analysis")
+        task_c,_,_=make_task(dsn,user,instance,conv,goal_c,1,executor="AGENT",capability=SLOW_TOOL)
+        run_c=start_command(dsn,user,instance,conv,template,task=task_c)
+        call(dsn,start_procedure_run,actor(user),run_c)
+        active=authorization(dsn,user,instance,conv,run_c.run_id)
+        call(dsn,schedule_agent_step,actor(user),active)
+    else:
+        active=None
+    rule=None
+    task_version=1
+    if task_preference:
+        task_version=priority(dsn,user,instance,conv,task_b,1,"PREFER_OVER",other=task_a).version
+    elif deadline:
+        task_version=priority(dsn,user,instance,conv,task_b,1,"SET_DEADLINE",
+            deadline=datetime.now(timezone.utc)+timedelta(days=1)).version
+    first=authorization(dsn,user,instance,conv,run_a)
+    second=authorization(dsn,user,instance,conv,run_b.run_id,task_version=task_version)
+    # Force chronological queue order using the ordinary admission path.
+    call(dsn,schedule_agent_step,actor(user),first)
+    call(dsn,schedule_agent_step,actor(user),second)
+    if not task_preference:
+        rule=arbitration_command(dsn,user,instance,conv,goal_a,goal_b,
+            decision="PREFER",preferred=goal_a if holder else goal_b)
+        result=record(dsn,user,instance,rule)
+    else:
+        result=None
+    return user,instance,conv,goal_a,goal_b,first,second,active,rule,result
+
+
+def _claim_priority(dsn,worker="contested-priority"):
+    return call(dsn,claim_operation,worker_id=worker,capabilities=(SLOW_TOOL,),
+                operation_types=(PROCEDURE_AGENT_OPERATION,),scan_limit=1)
+
+
+def _priority_pool(dsn,capacity=1,reserve=0):
+    call(dsn,configure_resource_pool,RESOURCE_KEY,capacity_units=capacity,p0_reserved_units=reserve)
+
+
+def _claim_event(dsn,operation):
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        return conn.execute(
+            """SELECT payload FROM events WHERE event_type='operation.claimed.v1'
+               AND payload->>'operation_id'=%s ORDER BY stream_sequence DESC LIMIT 1""",
+            (str(operation),)).fetchone()[0]
+
+
+def _assert_unclaimed_priority(dsn,operation):
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute(
+            "SELECT status,attempt_count,claim_generation FROM operations WHERE operation_id=%s",
+            (operation,)).fetchone()==("QUEUED",0,0)
+        for table in ("operation_resource_reservations","operation_concurrency_locks"):
+            assert conn.execute("SELECT count(*) FROM "+table+" WHERE operation_id=%s",
+                                (operation,)).fetchone()==(0,)
+
+
+@pytest.mark.parametrize("capacity,reserve,expected",[(1,0,"B"),(2,1,"B"),(2,0,"A")])
+def test_goal_preference_promotes_only_when_physical_or_non_p0_quota_contested(dsn,capacity,reserve,expected):
+    user,instance,conv,a,b,first,second,_,_,rule=_priority_pair(dsn)
+    _priority_pool(dsn,capacity,reserve)
+    try:
+        # Page size 1: the preferred peer lies beyond the current FIFO page.
+        lease=_claim_priority(dsn)
+        wanted=second.operation_id if expected=="B" else first.operation_id
+        skipped=first.operation_id if expected=="B" else second.operation_id
+        assert lease.operation_id==wanted and lease.attempt_count==1
+        _assert_unclaimed_priority(dsn,skipped)
+        proof=_claim_event(dsn,wanted).get("priority_arbitration")
+        if expected=="B":
+            assert proof==dict(kind="GOAL_RESOURCE_PREFERENCE",event_id=str(rule.event_id),
+                arbitration_id=str(rule.entity_id),revision=1,
+                displaced_operation_id=str(skipped),resource_key=RESOURCE_KEY)
+        else:
+            assert proof is None
+        if capacity-reserve==1:
+            assert _claim_priority(dsn,"capacity-exhausted") is None
+        _cancel_dependency_claim(dsn,user,lease)
+        # With no competing preferred peer, the other Goal is not suspended.
+        next_lease=_claim_priority(dsn,"remaining-independent")
+        assert next_lease.operation_id==skipped
+        assert "priority_arbitration" not in _claim_event(dsn,skipped)
+        _cancel_dependency_claim(dsn,user,next_lease)
+    finally:
+        _priority_pool(dsn,8)
+
+
+def test_r09_priority_edit_during_actual_tool_changes_next_contested_admission(dsn):
+    from test_goal_arbitration import arbitration_command,record
+    user,instance,conv,a,b,first,second,holder,_,initial=_priority_pair(dsn,holder=True)
+    _priority_pool(dsn)
+    revisions=[]
+    try:
+        def change_during_tool(instruction,max_words):
+            # Executor runs outside the claim transaction. A real user edit
+            # while the unrelated operation is RUNNING must not cancel it.
+            assert operation_row(dsn,holder.operation_id)[0]=="RUNNING"
+            revised=record(dsn,user,instance,arbitration_command(dsn,user,instance,conv,a,b,
+                decision="PREFER",preferred=b,revision=1))
+            revisions.append(revised)
+            assert operation_row(dsn,holder.operation_id)[0]=="RUNNING"
+            assert _claim_priority(dsn,"while-resource-held") is None
+            return agent_state.analyze_text(instruction,max_words)
+        running=call(dsn,run_one_agent_step,worker_id="r09-in-flight",executor=change_during_tool)
+        assert running.operation_id==holder.operation_id and len(revisions)==1
+        assert operation_row(dsn,holder.operation_id)[0]=="COMPLETED"
+        assert call(dsn,reconcile_agent_step,platform(user),holder.operation_id).resolution=="VERIFIED"
+        _assert_unclaimed_priority(dsn,first.operation_id)
+        _assert_unclaimed_priority(dsn,second.operation_id)
+        next_lease=call(dsn,run_one_agent_step,worker_id="r09-next-slot")
+        assert next_lease.operation_id==second.operation_id
+        proof=_claim_event(dsn,second.operation_id)["priority_arbitration"]
+        assert proof["event_id"]==str(revisions[0].event_id)
+        assert proof["revision"]==2 and proof["displaced_operation_id"]==str(first.operation_id)
+        assert call(dsn,reconcile_agent_step,platform(user),second.operation_id).resolution=="VERIFIED"
+        remaining=call(dsn,run_one_agent_step,worker_id="r09-nonexclusive")
+        assert remaining.operation_id==first.operation_id
+        assert call(dsn,reconcile_agent_step,platform(user),first.operation_id).resolution=="VERIFIED"
+        assert "priority_arbitration" not in _claim_event(dsn,first.operation_id)
+    finally:
+        _priority_pool(dsn,8)
+
+
+@pytest.mark.parametrize("mode",["withdrawn","deadline","dependency","conflict"])
+def test_stale_or_blocked_preferred_peer_never_withholds_fifo_work(dsn,mode):
+    from test_goal_arbitration import arbitration_command,record
+    from test_goal_dependency_readiness import create_root
+    from test_goal_relationships import change
+    from workflow_evidence_helpers import link_memory,invalidate
+    user,instance,conv,a,b,first,second,_,rule,_=_priority_pair(dsn,deadline=mode=="deadline")
+    if mode=="withdrawn":
+        invalidate(dsn,user,instance,link_memory(dsn,user,instance,conv,rule.evidence_turn_id),"EXPIRE")
+    elif mode=="dependency":
+        prerequisite=create_root(dsn,user,instance,conv,"unfinished prerequisite")
+        change(dsn,user,instance,b,prerequisite)
+    elif mode=="conflict":
+        record(dsn,user,instance,arbitration_command(dsn,user,instance,conv,a,b,
+            kind="OUTCOME",decision="REVIEW_REQUIRED"))
+    _priority_pool(dsn)
+    try:
+        lease=_claim_priority(dsn)
+        assert lease.operation_id==first.operation_id and lease.attempt_count==1
+        _assert_unclaimed_priority(dsn,second.operation_id)
+        assert "priority_arbitration" not in _claim_event(dsn,first.operation_id)
+        _cancel_dependency_claim(dsn,user,lease)
+    finally:
+        _priority_pool(dsn,8)
+
+
+def test_preference_withdrawn_between_probe_and_promoted_claim_falls_back(dsn,monkeypatch):
+    import persona_agent.operation_scheduler as scheduler
+    from workflow_evidence_helpers import link_memory,invalidate
+    user,instance,conv,a,b,first,second,_,rule,_=_priority_pair(dsn)
+    saved=link_memory(dsn,user,instance,conv,rule.evidence_turn_id)
+    original=scheduler.require_procedure_agent_gate
+    observed=[]
+    def revoke_before_preferred_gate(cur,op,**kwargs):
+        if op["operation_id"]==second.operation_id:
+            # The probe savepoint has been rolled back. No graph/Memory
+            # locks or tentative resource reservations survive from A.
+            invalidate(dsn,user,instance,saved,"EXPIRE")
+            observed.append(op["operation_id"])
+        return original(cur,op,**kwargs)
+    monkeypatch.setattr(scheduler,"require_procedure_agent_gate",revoke_before_preferred_gate)
+    _priority_pool(dsn)
+    try:
+        lease=_claim_priority(dsn)
+        assert observed==[second.operation_id]
+        assert lease.operation_id==first.operation_id
+        _assert_unclaimed_priority(dsn,second.operation_id)
+        assert "priority_arbitration" not in _claim_event(dsn,first.operation_id)
+        _cancel_dependency_claim(dsn,user,lease)
+    finally:
+        _priority_pool(dsn,8)
+
+
+def test_current_task_prefer_over_is_enforced_at_contested_claim(dsn):
+    user,instance,conv,a,b,first,second,_,_,_=_priority_pair(dsn,task_preference=True)
+    _priority_pool(dsn)
+    try:
+        lease=_claim_priority(dsn)
+        assert lease.operation_id==second.operation_id
+        proof=_claim_event(dsn,second.operation_id)["priority_arbitration"]
+        assert proof["kind"]=="TASK_PREFER_OVER"
+        assert proof["displaced_operation_id"]==str(first.operation_id)
+        _assert_unclaimed_priority(dsn,first.operation_id)
+        _cancel_dependency_claim(dsn,user,lease)
+        remaining=_claim_priority(dsn)
+        assert remaining.operation_id==first.operation_id
+        _cancel_dependency_claim(dsn,user,remaining)
+    finally:
+        _priority_pool(dsn,8)
+
+
+def test_locked_preferred_peer_does_not_give_last_slot_to_displaced_candidate(dsn):
+    user,instance,conv,a,b,first,second,_,_,_=_priority_pair(dsn)
+    _priority_pool(dsn)
+    try:
+        with psycopg.connect(dsn,autocommit=True) as locker:
+            with locker.transaction():
+                locker.execute("SELECT operation_id FROM operations WHERE operation_id=%s FOR UPDATE",
+                               (second.operation_id,))
+                # A nonblocking pass can defer; it cannot bypass this peer
+                # by claiming the lower-ranked contender under contention.
+                assert _claim_priority(dsn,"peer-being-claimed") is None
+                _assert_unclaimed_priority(dsn,first.operation_id)
+        lease=_claim_priority(dsn)
+        assert lease.operation_id==second.operation_id
+        _cancel_dependency_claim(dsn,user,lease)
+        remaining=_claim_priority(dsn)
+        assert remaining.operation_id==first.operation_id
+        _cancel_dependency_claim(dsn,user,remaining)
+    finally:
+        _priority_pool(dsn,8)
+
+
+def test_parallel_claims_do_not_overbook_contested_last_slot(dsn):
+    user,instance,conv,a,b,first,second,_,_,_=_priority_pair(dsn)
+    _priority_pool(dsn)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            leases=list(workers.map(lambda i:_claim_priority(dsn,f"parallel-priority-{i}"),range(2)))
+        live=[lease for lease in leases if lease is not None]
+        # SKIP LOCKED permits both passes to defer on transient locks.
+        assert len(live)<=1
+        lease=live[0] if live else _claim_priority(dsn,"retry-priority")
+        assert lease.operation_id==second.operation_id
+        _assert_unclaimed_priority(dsn,first.operation_id)
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            assert conn.execute(
+                "SELECT active_units,active_non_p0_units FROM execution_resource_pools WHERE resource_key=%s",
+                (RESOURCE_KEY,)).fetchone()==(1,1)
+        _cancel_dependency_claim(dsn,user,lease)
+        remaining=_claim_priority(dsn)
+        assert remaining.operation_id==first.operation_id
+        _cancel_dependency_claim(dsn,user,remaining)
+    finally:
+        _priority_pool(dsn,8)

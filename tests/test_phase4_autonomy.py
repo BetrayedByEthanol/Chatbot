@@ -909,3 +909,73 @@ def test_background_goal_resource_preference_only_ranks_approved_competing_steps
     assert check(dsn,
         """SELECT count(*) FROM goal_tasks WHERE user_id=%s AND instance_id=%s
            AND status='PLANNED' AND NOT suspended AND NOT exclusive_only""",(user,instance))==[(2,)]
+
+
+@pytest.mark.parametrize("withdraw_after_enqueue",[False,True])
+def test_p0_revalidates_current_goal_priority_for_already_queued_background_operations(
+    dsn,monkeypatch,withdraw_after_enqueue,
+):
+    from test_goal_arbitration import arbitration_command,record
+    import test_goal_dependency_readiness as dependencies
+    import test_phase3_goals as goals
+    from test_phase3_tasks import make_task
+    from test_phase3_runs import start_command
+    from persona_agent.procedure_run_state import start_procedure_run
+    from persona_agent.operation_scheduler import configure_resource_pool,claim_operation
+    from workflow_evidence_helpers import link_memory,invalidate
+    _close_fixture_turns(dsn,monkeypatch)
+    monkeypatch.setattr(dependencies,"turn",goals.turn)
+    user,instance,conv,a,task_a,run_a=staged(dsn)
+    b=dependencies.create_root(dsn,user,instance,conv,"preferred independent local analysis")
+    task_b,_,_=make_task(dsn,user,instance,conv,b,1,executor="AGENT",capability=SLOW_TOOL)
+    template=check(dsn,"SELECT template_id FROM procedure_runs WHERE run_id=%s",(run_a,))[0][0]
+    run_b=start_command(dsn,user,instance,conv,template,task=task_b)
+    call(dsn,start_procedure_run,user_actor(user),run_b)
+    rule=arbitration_command(dsn,user,instance,conv,a,b,decision="PREFER",preferred=b)
+    recorded=record(dsn,user,instance,rule)
+    saved=link_memory(dsn,user,instance,conv,rule.evidence_turn_id) if withdraw_after_enqueue else None
+    grants=[]
+    for run in (run_a,run_b.run_id):
+        approval=prepare_approval(dsn,user,instance,conv,run)
+        call(dsn,authorize_background_agent_step,user_actor(user),approval)
+        grants.append(approval)
+    ready(dsn,user,instance)
+    # Exercise P0 directly through the existing authorized producer
+    # identity, deliberately enqueuing A before B. No fabricated grants,
+    # timestamps, ALIGN records or scheduler rows.
+    for approval,task in zip(grants,(task_a,task_b)):
+        command=EnqueueOperation(
+            operation_id=approval.operation_id,instance_id=instance,
+            expected_generation=1,idempotency_key=f"procedure-agent:{approval.operation_id}",
+            operation_type=PROCEDURE_AGENT_OPERATION,origin=Origin.GOAL,
+            execution_policy=Policy.BACKGROUND_RESUMABLE,priority_class=Priority.P2,
+            effect_class=EffectClass.READ_ONLY,resources={RESOURCE_KEY:1},
+            capabilities=(SLOW_TOOL,),concurrency_group=f"procedure.agent:{approval.operation_id}",
+            input_versions={"task":1,"procedure_run":1,"procedure_step":1},task_id=task)
+        call(dsn,enqueue_operation,producer(user),command)
+    if saved is not None:
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+    call(dsn,configure_resource_pool,RESOURCE_KEY,capacity_units=1,p0_reserved_units=0)
+    try:
+        expected=grants[0 if withdraw_after_enqueue else 1].operation_id
+        later=grants[1 if withdraw_after_enqueue else 0].operation_id
+        lease=call(dsn,run_one_agent_step,worker_id="p2-contested-priority")
+        assert lease.operation_id==expected
+        assert check(dsn,"SELECT status,attempt_count FROM operations WHERE operation_id=%s",
+                     (later,))==[("QUEUED",0)]
+        result=call(dsn,reconcile_agent_step,
+            TrustedPlatformActor(user_id=user,source_id="p4-test-result"),expected)
+        assert result.resolution=="VERIFIED"
+        event=check(dsn,
+            """SELECT payload FROM events WHERE event_type='operation.claimed.v1'
+               AND payload->>'operation_id'=%s""",(str(expected),))[0][0]
+        if withdraw_after_enqueue:
+            assert "priority_arbitration" not in event
+        else:
+            assert event["priority_arbitration"]["event_id"]==str(recorded.event_id)
+        remaining=call(dsn,run_one_agent_step,worker_id="p2-priority-nonexclusive")
+        assert remaining.operation_id==later
+        assert call(dsn,reconcile_agent_step,
+            TrustedPlatformActor(user_id=user,source_id="p4-test-result"),later).resolution=="VERIFIED"
+    finally:
+        call(dsn,configure_resource_pool,RESOURCE_KEY,capacity_units=8,p0_reserved_units=0)
