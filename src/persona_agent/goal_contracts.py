@@ -422,6 +422,69 @@ class GoalStrategyEffectivenessView(BaseModel):
     dispatch_authorized:Literal[False]=False
 
 
+GoalConflictKind=Literal["RESOURCE","OUTCOME","DEADLINE","AUTHORIZATION"]
+GoalArbitrationDecision=Literal["REVIEW_REQUIRED","PREFER","RESOLVED"]
+GoalArbitrationState=Literal["REVIEW_REQUIRED","PREFERENCE_CURRENT","RESOLVED",
+    "REASSESSMENT_REQUIRED","INACTIVE","EXPIRED","DEADLINE_REVIEW","CONFLICT_REVIEW"]
+
+
+class SetGoalArbitrationCommand(GoalUserCommand):
+    """Explicit pairwise assessment; preference is nonexclusive and not authority."""
+    goal_id:UUID
+    other_goal_id:UUID
+    expected_goal_version:int=Field(ge=1)
+    expected_other_goal_version:int=Field(ge=1)
+    conflict_kind:GoalConflictKind
+    decision:GoalArbitrationDecision
+    preferred_goal_id:UUID|None=None
+    expires_at:datetime|None=None
+    expected_revision:int=Field(ge=0)
+
+    @model_validator(mode="after")
+    def arbitration_shape(self):
+        if self.goal_id==self.other_goal_id:
+            raise ValueError("arbitration requires distinct Goals")
+        if self.decision=="PREFER":
+            if self.conflict_kind!="RESOURCE" or self.preferred_goal_id not in (
+                self.goal_id,self.other_goal_id
+            ):
+                raise ValueError("only a resource conflict admits a pairwise preference")
+        elif self.preferred_goal_id is not None or self.expires_at is not None:
+            raise ValueError("only a preference carries a preferred Goal or expiry")
+        if self.decision=="RESOLVED" and self.expected_revision==0:
+            raise ValueError("resolution requires an existing conflict")
+        if self.expires_at is not None and (
+            self.expires_at.tzinfo is None or self.expires_at.utcoffset() is None
+        ):
+            raise ValueError("preference expiry requires explicit timezone")
+        return self
+
+
+class GoalArbitrationView(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    arbitration_id:UUID
+    goal_id:UUID
+    other_goal_id:UUID
+    goal_version:int=Field(ge=1)
+    other_goal_version:int=Field(ge=1)
+    conflict_kind:GoalConflictKind
+    recorded_decision:GoalArbitrationDecision
+    revision:int=Field(ge=1)
+    state:GoalArbitrationState
+    preferred_goal_id:UUID|None=None
+    expires_at:datetime|None=None
+    event_id:UUID
+    clarification_required:bool
+    exclusive:Literal[False]=False
+    dispatch_authorized:Literal[False]=False
+
+
+class GoalArbitrationList(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    entries:tuple[GoalArbitrationView,...]=()
+    truncated:bool=False
+
+
 class GoalCommandResult(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
     goal_id:UUID
@@ -431,7 +494,7 @@ class GoalCommandResult(BaseModel):
         "GOAL_CREATED","STATUS_CHANGED","EVIDENCE_RECORDED",
         "STRATEGY_PROPOSED","STRATEGY_SELECTED","OUTCOME_REVIEWED",
         "ONE_TIME_DECLARED","GOAL_ACHIEVED","GOAL_REOPENED",
-        "RELATIONSHIP_ADDED","RELATIONSHIP_REMOVED","STRATEGY_EFFECTIVENESS_REVIEWED",
+        "RELATIONSHIP_ADDED","RELATIONSHIP_REMOVED","STRATEGY_EFFECTIVENESS_REVIEWED","GOAL_ARBITRATION_RECORDED",
     ]
     entity_id:UUID
     replayed:bool=False
@@ -486,7 +549,7 @@ def goal_action_approval_phrase(command:GoalUserCommand)->str:
         CreateGoalCommand,SetGoalStatusCommand,SelectGoalStrategyCommand,
         ResearchGoalStrategiesCommand,ProposeResearchStrategyCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
-        SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,
+        SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
     )):
         raise ValueError("action does not require approval")
     payload=command.model_dump(

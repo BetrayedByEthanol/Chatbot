@@ -1275,3 +1275,14 @@ def test_align01_paused_ancestor_blocks_descendant_agent_task(dsn,monkeypatch):
         """SELECT decision,reason FROM background_alignment_task_checks
            WHERE user_id=%s AND task_id=%s""",(user,task),
     )==[("BLOCKED","GOAL_INACTIVE")]
+
+
+def test_uncommitted_explicit_goal_priority_waits_for_owner(dsn):
+    user,instance,_=seed(dsn)
+    conversation=uuid4()
+    add_closed_turn(dsn,user,instance,conversation,"Prioritize my goals for the shared resource.")
+    enter(dsn,user,instance)
+    drive_to_critical(dsn,user,instance)
+    result=drive_critical(dsn,user,instance)
+    assert result.state=="WAITING_OWNER"
+    assert check(dsn,"SELECT count(*) FROM background_ready_epochs WHERE user_id=%s",(user,))==[(0,)]

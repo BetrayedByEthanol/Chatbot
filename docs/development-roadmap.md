@@ -525,4 +525,8 @@ P3-F1.1 merged in PR #180 with PostgreSQL and live integration CI PASS. [P3-F1.2
 
 ### P3-F3.1 candidate (strategy lifecycle and effectiveness review)
 
-[Strategy effectiveness](p3-f31-strategy-effectiveness.md): builds on merged PR #197 and green CI. Migration 0088 adds Goal-owned selection-window reviews with explicit user feedback, exact current outcome evidence and conservative next-review guidance. No causal ranking, implicit strategy change or execution authority. Fresh CI/review pending. Competing goals, natural review dialogue and autonomous evaluation remain separate.
+[Strategy effectiveness](p3-f31-strategy-effectiveness.md): builds on merged PR #197 and green CI. Migration 0088 adds Goal-owned selection-window reviews with explicit user feedback, exact current outcome evidence and conservative next-review guidance. No causal ranking, implicit strategy change or execution authority. Merged PR #198: both CI workflows passed. Competing goals, natural review dialogue and autonomous evaluation remain separate.
+
+### P3-F3.2a candidate (competing Goals and resource priority arbitration)
+
+[Goal arbitration](p3-f32a-goal-arbitration.md): explicit, source-current root-pair conflict assessments and nonexclusive resource preferences, with deadline/conflict clarification and advisory ordering of competing approved P2 procedure steps. Migration 0089. No objective/status/Task mutation or new authority. Fresh CI/review pending. Actual contested P0 resource admission/claim ranking, generalized conflict detection and natural resolution dialogue remain separate.
