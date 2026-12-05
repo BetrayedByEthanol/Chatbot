@@ -13,7 +13,7 @@ from persona_agent.lifecycle import (
     SwitchPersonaCommand, TrustedPlatformActor, switch_persona,
 )
 from persona_agent.operation_contracts import (
-    EffectClass, EnqueueOperation, Policy, Priority, StaleOperation,
+    EffectClass, EnqueueOperation, OperationLease, Policy, Priority, StaleOperation,
 )
 from persona_agent.operation_scheduler import (
     claim_operation, configure_resource_pool, enqueue_operation,
@@ -1495,6 +1495,71 @@ def test_goal_dependency_reopened_during_tool_preserves_historical_result(dsn):
 
 # P3-F3.2b: preference is applied at the actual contested P0 claim, not
 # merely when a producer inserts the queue row.
+def _retire_contested_pool_test_work(dsn):
+    """Retire abandoned test attempts through P0's real release contracts.
+
+    Tests share one database and no worker survives a finished test. Older
+    tests deliberately leave some attempts RUNNING after a fenced result
+    denial. The ordinary queue fixture cancels pending AGENT work only;
+    those legitimate reservations must be settled before shrinking the pool.
+    Do not reset counters, delete reservations, fake expiry or weaken P0.
+    """
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                """SELECT o.* FROM operations o
+                   WHERE EXISTS (
+                       SELECT 1 FROM operation_resource_reservations res
+                       WHERE res.operation_id=o.operation_id AND res.resource_key=%s
+                   ) OR (o.status IN ('QUEUED','RETRY_WAIT') AND EXISTS (
+                       SELECT 1 FROM operation_resource_requests req
+                       WHERE req.operation_id=o.operation_id AND req.resource_key=%s
+                   ))
+                   ORDER BY o.operation_id""",(RESOURCE_KEY,RESOURCE_KEY))
+            rows=cur.fetchall()
+    for row in rows:
+        # All matching attempts are from completed test invocations. Never
+        # simulate cooperative acknowledgement for an external effect.
+        assert row["effect_class"] in ("NONE","READ_ONLY")
+        assert row["effect_status"]!="DISPATCHED"
+        assert row["status"] in (
+            "QUEUED","RETRY_WAIT","RUNNING","CANCEL_REQUESTED","SUSPEND_REQUESTED")
+        status=call(dsn,cancel_operation,actor(row["user_id"]),CancelOperationCommand(
+            operation_id=row["operation_id"],expected_version=row["version"],
+            idempotency_key=uuid4().hex))
+        if status.value=="CANCEL_REQUESTED":
+            lease=OperationLease(**{key:row[key] for key in OperationLease.model_fields})
+            try:
+                call(dsn,acknowledge_cancel,lease)
+            except StaleOperation:
+                # An expired attempt cannot acknowledge; the real recovery
+                # path must release its claim instead.
+                call(dsn,reap_stale_operations,limit=1000)
+        else:
+            assert status.value=="CANCELLED"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM operation_resource_reservations WHERE resource_key=%s",
+            (RESOURCE_KEY,)).fetchone()==(0,)
+        pool=conn.execute(
+            """SELECT active_units,active_non_p0_units FROM execution_resource_pools
+               WHERE resource_key=%s""",(RESOURCE_KEY,)).fetchone()
+        assert pool is None or pool==(0,0)
+
+
+@pytest.fixture
+def isolated_contested_pool(dsn):
+    # Isolate only tests that intentionally shrink the shared read-only pool.
+    # Also retire this test's unfinished peers/claims if an assertion fails,
+    # so a failure cannot cascade into the next parametrized case.
+    _retire_contested_pool_test_work(dsn)
+    try:
+        yield
+    finally:
+        _retire_contested_pool_test_work(dsn)
+        configured_pool(dsn)
+
+
 def _priority_pair(dsn,*,holder=False,task_preference=False,deadline=False):
     from test_goal_dependency_readiness import create_root,version
     from test_goal_arbitration import arbitration_command,record
@@ -1565,7 +1630,7 @@ def _assert_unclaimed_priority(dsn,operation):
 
 
 @pytest.mark.parametrize("capacity,reserve,expected",[(1,0,"B"),(2,1,"B"),(2,0,"A")])
-def test_goal_preference_promotes_only_when_physical_or_non_p0_quota_contested(dsn,capacity,reserve,expected):
+def test_goal_preference_promotes_only_when_physical_or_non_p0_quota_contested(dsn,isolated_contested_pool,capacity,reserve,expected):
     user,instance,conv,a,b,first,second,_,_,rule=_priority_pair(dsn)
     _priority_pool(dsn,capacity,reserve)
     try:
@@ -1594,7 +1659,7 @@ def test_goal_preference_promotes_only_when_physical_or_non_p0_quota_contested(d
         _priority_pool(dsn,8)
 
 
-def test_r09_priority_edit_during_actual_tool_changes_next_contested_admission(dsn):
+def test_r09_priority_edit_during_actual_tool_changes_next_contested_admission(dsn,isolated_contested_pool):
     from test_goal_arbitration import arbitration_command,record
     user,instance,conv,a,b,first,second,holder,_,initial=_priority_pair(dsn,holder=True)
     _priority_pool(dsn)
@@ -1631,7 +1696,7 @@ def test_r09_priority_edit_during_actual_tool_changes_next_contested_admission(d
 
 
 @pytest.mark.parametrize("mode",["withdrawn","deadline","dependency","conflict"])
-def test_stale_or_blocked_preferred_peer_never_withholds_fifo_work(dsn,mode):
+def test_stale_or_blocked_preferred_peer_never_withholds_fifo_work(dsn,isolated_contested_pool,mode):
     from test_goal_arbitration import arbitration_command,record
     from test_goal_dependency_readiness import create_root
     from test_goal_relationships import change
@@ -1656,7 +1721,7 @@ def test_stale_or_blocked_preferred_peer_never_withholds_fifo_work(dsn,mode):
         _priority_pool(dsn,8)
 
 
-def test_preference_withdrawn_between_probe_and_promoted_claim_falls_back(dsn,monkeypatch):
+def test_preference_withdrawn_between_probe_and_promoted_claim_falls_back(dsn,isolated_contested_pool,monkeypatch):
     import persona_agent.operation_scheduler as scheduler
     from workflow_evidence_helpers import link_memory,invalidate
     user,instance,conv,a,b,first,second,_,rule,_=_priority_pair(dsn)
@@ -1683,7 +1748,7 @@ def test_preference_withdrawn_between_probe_and_promoted_claim_falls_back(dsn,mo
         _priority_pool(dsn,8)
 
 
-def test_current_task_prefer_over_is_enforced_at_contested_claim(dsn):
+def test_current_task_prefer_over_is_enforced_at_contested_claim(dsn,isolated_contested_pool):
     user,instance,conv,a,b,first,second,_,_,_=_priority_pair(dsn,task_preference=True)
     _priority_pool(dsn)
     try:
@@ -1701,7 +1766,7 @@ def test_current_task_prefer_over_is_enforced_at_contested_claim(dsn):
         _priority_pool(dsn,8)
 
 
-def test_locked_preferred_peer_does_not_give_last_slot_to_displaced_candidate(dsn):
+def test_locked_preferred_peer_does_not_give_last_slot_to_displaced_candidate(dsn,isolated_contested_pool):
     user,instance,conv,a,b,first,second,_,_,_=_priority_pair(dsn)
     _priority_pool(dsn)
     try:
@@ -1723,7 +1788,7 @@ def test_locked_preferred_peer_does_not_give_last_slot_to_displaced_candidate(ds
         _priority_pool(dsn,8)
 
 
-def test_parallel_claims_do_not_overbook_contested_last_slot(dsn):
+def test_parallel_claims_do_not_overbook_contested_last_slot(dsn,isolated_contested_pool):
     user,instance,conv,a,b,first,second,_,_,_=_priority_pair(dsn)
     _priority_pool(dsn)
     try:
@@ -1747,7 +1812,7 @@ def test_parallel_claims_do_not_overbook_contested_last_slot(dsn):
         _priority_pool(dsn,8)
 
 
-def test_goal_preference_does_not_raise_operation_above_p0_or_other_persona_fifo(dsn):
+def test_goal_preference_does_not_raise_operation_above_p0_or_other_persona_fifo(dsn,isolated_contested_pool):
     from test_phase0_operations import cmd,seed as seed_operation
     from persona_agent.operation_contracts import Priority
     other_user,other_instance,other_conv,_,_,other_run=staged(dsn)

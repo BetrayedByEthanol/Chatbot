@@ -33,7 +33,7 @@ from test_phase4_preparation import (
     _close_fixture_turns,call,drive_to_critical,drive_critical,
     advance_to_readiness,check,user_actor,
 )
-from test_phase3_agent_operations import staged
+from test_phase3_agent_operations import staged,isolated_contested_pool
 import test_phase3_procedures as procedure_fixtures
 
 
@@ -913,7 +913,7 @@ def test_background_goal_resource_preference_only_ranks_approved_competing_steps
 
 @pytest.mark.parametrize("withdraw_after_enqueue",[False,True])
 def test_p0_revalidates_current_goal_priority_for_already_queued_background_operations(
-    dsn,monkeypatch,withdraw_after_enqueue,
+    dsn,monkeypatch,withdraw_after_enqueue,isolated_contested_pool,
 ):
     from test_goal_arbitration import arbitration_command,record
     import test_goal_dependency_readiness as dependencies
