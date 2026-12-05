@@ -839,3 +839,73 @@ def test_p2_current_dependency_pins_and_legacy_edge_free_success(dsn,monkeypatch
     result=call(dsn,reconcile_agent_step,
         TrustedPlatformActor(user_id=user,source_id="p4-test-result"),approved.operation_id)
     assert result.resolution=="VERIFIED"
+
+
+# P3-F3.2a: nonexclusive Goal preference in the existing P2 producer.
+@pytest.mark.parametrize("mode",["preferred","withdrawn","unapproved_peer","conflict_review"])
+def test_background_goal_resource_preference_only_ranks_approved_competing_steps(dsn,monkeypatch,mode):
+    from test_goal_arbitration import arbitration_command,record
+    import test_goal_dependency_readiness as dependencies
+    import test_phase3_goals as goals
+    from test_phase3_tasks import make_task
+    from test_phase3_runs import start_command
+    from persona_agent.procedure_run_state import start_procedure_run
+    from workflow_evidence_helpers import link_memory,invalidate
+    _close_fixture_turns(dsn,monkeypatch)
+    monkeypatch.setattr(dependencies,"turn",goals.turn)
+    user,instance,conv,goal,task,run=staged(dsn)
+    other_goal=dependencies.create_root(dsn,user,instance,conv,"another local analysis")
+    other_task,_,_=make_task(dsn,user,instance,conv,other_goal,1,
+                            executor="AGENT",capability=SLOW_TOOL)
+    template=check(dsn,"SELECT template_id FROM procedure_runs WHERE run_id=%s",(run,))[0][0]
+    other_run=start_command(dsn,user,instance,conv,template,task=other_task)
+    call(dsn,start_procedure_run,user_actor(user),other_run)
+    # Choose the task that would otherwise sort SECOND on the deterministic
+    # fallback. This proves an actual ordering change rather than chance.
+    ordered=sorted([(task,goal,run),(other_task,other_goal,other_run.run_id)])
+    low,high=ordered
+    cmd=arbitration_command(dsn,user,instance,conv,high[1],low[1],
+                            decision="PREFER",preferred=high[1])
+    record(dsn,user,instance,cmd)
+    if mode=="conflict_review":
+        record(dsn,user,instance,arbitration_command(dsn,user,instance,conv,
+            high[1],low[1],kind="OUTCOME",decision="REVIEW_REQUIRED"))
+    saved=link_memory(dsn,user,instance,conv,cmd.evidence_turn_id) if mode=="withdrawn" else None
+    grants={}
+    for task_id,goal_id,run_id in ordered:
+        if mode=="unapproved_peer" and goal_id==high[1]:
+            continue
+        approved=prepare_approval(dsn,user,instance,conv,run_id)
+        call(dsn,authorize_background_agent_step,user_actor(user),approved)
+        grants[goal_id]=approved.operation_id
+    ready(dsn,user,instance)
+    if saved is not None:
+        # Source-only expiry after sealing READY, without changing Goal or
+        # Task versions; advisory priority must not reuse the stale preference.
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+    first=call(dsn,dispatch_one_background_step,producer(user),instance,1)
+    expected=high[1] if mode=="preferred" else low[1]
+    assert first is not None and first.operation_id==grants[expected]
+    if mode=="unapproved_peer":
+        assert call(dsn,dispatch_one_background_step,producer(user),instance,1) is None
+        assert check(dsn,"SELECT count(*) FROM operations WHERE task_id=%s",(high[0],))==[(0,)]
+        admissions=[first.operation_id]
+    else:
+        second=None
+        for _ in range(4):
+            second=call(dsn,dispatch_one_background_step,producer(user),instance,1)
+            if second is not None:
+                break
+        # A nonexclusive preference never prevents the other authorized
+        # step from using a free admission slot. Both existing P0 fences run.
+        assert second is not None and second.operation_id==grants[low[1] if expected==high[1] else high[1]]
+        admissions=[first.operation_id,second.operation_id]
+    for _ in admissions:
+        lease=call(dsn,run_one_agent_step,worker_id="goal-arbitration-regression")
+        assert lease is not None and lease.operation_id in admissions
+        result=call(dsn,reconcile_agent_step,
+            TrustedPlatformActor(user_id=user,source_id="p4-test-result"),lease.operation_id)
+        assert result.resolution=="VERIFIED"
+    assert check(dsn,
+        """SELECT count(*) FROM goal_tasks WHERE user_id=%s AND instance_id=%s
+           AND status='PLANNED' AND NOT suspended AND NOT exclusive_only""",(user,instance))==[(2,)]

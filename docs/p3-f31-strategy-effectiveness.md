@@ -17,3 +17,7 @@ New pure guidance/shape tests and PostgreSQL owner tests cover positive/negative
 ## Remaining scope
 
 This is a user-reviewed, typed owner API vertical slice, not automatic cognitive or conversational strategy evaluation. It inherits the current Goal outcome verifier's directly approved lineage and exact registered-result limits; general Task attribution, longitudinal statistics/causal calibration, alternative generation and suitability review, natural feedback capture, asynchronous owner evaluation, competing Goal priority arbitration and external research remain separate. Do not infer use of a strategy from its selection or manufacture empirical effectiveness from one outcome window. P3-F3.2 can build on the read-only review evidence without giving the Evaluation component cross-domain mutation authority.
+
+## Merge checkpoint
+
+PR #198 merged at dee7c532b6eda8d9cc96fe1ecc3cb6a2f16a4969 after [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47519491431) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47519491483) passed. This is technical verification, not formal Phase 3 acceptance.
