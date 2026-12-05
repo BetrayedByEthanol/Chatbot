@@ -15,10 +15,10 @@ from psycopg.rows import dict_row
 from .conversation import _require_actor
 from .goal_contracts import GoalCommandResult,GoalOutcomeWindow,ReviewGoalLearningCommand
 from .goal_learning_contracts import (
-    GoalLearningSnapshot,GoalLearningView,LearningGoalPin,LearningRunObservation,
+    GoalLearningSnapshot,GoalLearningView,LearningGoalPin,LearningRunObservation,LearningOutcomeObservation,
     MethodExperienceReview,
 )
-from .goal_outcome import _locked_lineage,_goal_source_current,_window_current
+from .goal_outcome import _assessment_current,_locked_lineage,_goal_source_current,_window_current
 from .goal_state import _command,_publish,_read_selected,_version
 from .operation_contracts import require_idle
 from .procedure_contracts import ProcedureDefinition
@@ -31,6 +31,7 @@ from .task_state import _graph_read_lock
 from .workflow_evidence import lock_scope,require_command_source,source_current
 
 MAX_REVIEWS=12
+MAX_OUTCOMES=12
 MAX_RUNS=12
 
 
@@ -106,6 +107,10 @@ def _run_observations(cur,actor,lineage,selection,ids):
                   r.created_at,t.definition,e.evaluation_id,e.run_version AS evaluated_version,
                   e.recorded_at AS evaluated_at,e.source_turn_id,e.outcome,e.failure_cause,
                   source.created_at AS source_created_at,
+                  EXISTS(SELECT 1 FROM procedure_evaluation_step_evidence support
+                         WHERE support.evaluation_id=e.evaluation_id
+                           AND support.user_id=r.user_id AND support.instance_id=r.instance_id
+                           AND support.run_id=r.run_id) AS step_evidence_present,
                   CASE WHEN e.evaluation_id IS NULL THEN false ELSE
                      workflow_evaluation_current(r.user_id,r.instance_id,e.evaluation_id)
                      AND workflow_run_current(r.user_id,r.instance_id,r.run_id)
@@ -154,6 +159,7 @@ def _run_observations(cur,actor,lineage,selection,ids):
             policy=definition.policy,parameter_names=tuple(p.name for p in definition.parameters),
             evaluation_id=row["evaluation_id"],state=state,
             source_turn_id=row["source_turn_id"] if state=="CURRENT" else None,
+            step_evidence_present=state=="CURRENT" and row["step_evidence_present"],
             outcome=row["outcome"] if state=="CURRENT" else None,
             failure_cause=row["failure_cause"] if state=="CURRENT" else None))
     return tuple(observations)
@@ -197,7 +203,9 @@ def summarize_methods(observations):
             action=adaptation_review_action("USER_REPORTED_FAILURE",cause,
                         first.policy,first.variant_id,first.parameter_names)
             if action in ("CONSIDER_PARAMETER_CHANGE","CONSIDER_PRIVATE_VARIANT"):
-                if cause not in repeated or incomplete or unknown:
+                supported_reports={row.source_turn_id for row in failures
+                    if row.step_evidence_present and row.source_turn_id is not None}
+                if cause not in repeated or len(supported_reports)<2 or incomplete or unknown:
                     action="DIAGNOSE_METHOD_MISMATCH"
         elif incomplete:
             action="COMPLETE_REQUIRED_ACTION"
@@ -215,7 +223,7 @@ def summarize_methods(observations):
     return tuple(result)
 
 
-def recommend_learning(reviews,methods,*,truncated=False,stale=False):
+def recommend_learning(reviews,methods,*,outcomes=(),truncated=False,stale=False):
     """Combine review priorities, not domain outcome scores or causal claims."""
     current=[r for r in reviews if r.state=="CURRENT"]
     adverse=any(r.feedback=="DISCOMFORT" or r.barrier=="ADVERSE_EXPERIENCE" for r in current)
@@ -227,14 +235,52 @@ def recommend_learning(reviews,methods,*,truncated=False,stale=False):
         return "REVIEW_MORE_EVIDENCE",False
     if any(r.next_review=="REVIEW_ALTERNATIVES" for r in current):
         return "REVIEW_ALTERNATIVES",False
-    if any(r.next_review=="DIAGNOSE_BARRIERS" for r in current):
+    pending=[o for o in outcomes if o.state=="CURRENT" and o.strategy_review_id is None]
+    if (any(r.next_review=="DIAGNOSE_BARRIERS" for r in current)
+            or any(o.disposition=="NOT_MET" for o in pending)):
         return "DIAGNOSE_BARRIERS",False
     if any(m.reported_failure_count or m.incomplete_count for m in methods):
         return "REVIEW_PROCEDURES",False
-    if (not current or any(r.next_review!="CONTINUE_OBSERVATION" for r in current)
+    if (pending or not current or any(r.next_review!="CONTINUE_OBSERVATION" for r in current)
             or any(m.unknown_count or m.next_review=="ASSESS_OUTCOME" for m in methods)):
         return "COLLECT_EVIDENCE",False
     return "CONTINUE_OBSERVATION",False
+
+
+def _outcomes(cur,actor,lineage,selection,reviews):
+    # Latest assessment of each exact window, including windows for which
+    # no effectiveness review exists. Never treat a bare goal outcome as
+    # praise/blame for the selected strategy.
+    goal=lineage[0]
+    cur.execute(
+        """WITH latest AS (
+               SELECT DISTINCT ON (window_start_at,window_end_at) a.*
+               FROM goal_outcome_assessments a
+               WHERE goal_id=%s AND user_id=%s AND instance_id=%s
+                 AND window_start_at>=%s
+               ORDER BY window_start_at,window_end_at,goal_version DESC
+           )
+           SELECT * FROM latest ORDER BY window_end_at DESC,goal_version DESC,assessment_id
+           LIMIT %s""",(*_scope(goal),selection["recorded_at"],MAX_OUTCOMES+1))
+    rows=cur.fetchall()
+    reviewed={r.outcome_assessment_id:r.review_id for r in reviews if r.state=="CURRENT"}
+    observations=[]
+    for row in rows[:MAX_OUTCOMES]:
+        window=GoalOutcomeWindow(
+            start_at=row["window_start_at"].astimezone(timezone.utc),
+            end_at=row["window_end_at"].astimezone(timezone.utc))
+        if not _window_within_selection(cur,lineage,selection,window):
+            state="HISTORICAL_INTERVAL"
+        elif not _assessment_current(cur,actor,lineage,row):
+            state="REQUIRES_REASSESSMENT"
+        else:
+            state="CURRENT"
+        observations.append(LearningOutcomeObservation(
+            assessment_id=row["assessment_id"],window=window,state=state,
+            disposition=row["disposition"] if state=="CURRENT" else "UNKNOWN",
+            basis=row["basis"] if state=="CURRENT" else None,
+            strategy_review_id=reviewed.get(row["assessment_id"]) if state=="CURRENT" else None))
+    return tuple(observations),len(rows)>MAX_OUTCOMES
 
 
 def _snapshot(cur,actor,lineage,selection,ids):
@@ -267,15 +313,18 @@ def _snapshot(cur,actor,lineage,selection,ids):
                                  end_at=review.window.end_at.astimezone(timezone.utc))
         reviews.append(review.model_copy(update={"window":window}))
     reviews=tuple(reviews)
+    outcomes,outcomes_truncated=_outcomes(cur,actor,lineage,selection,reviews)
     observations=_run_observations(cur,actor,lineage,selection,ids[:MAX_RUNS])
     methods=summarize_methods(observations)
-    truncated=len(rows)>MAX_REVIEWS or len(ids)>MAX_RUNS
+    truncated=len(rows)>MAX_REVIEWS or len(ids)>MAX_RUNS or outcomes_truncated
     stale=(any(r.state!="CURRENT" for r in reviews)
-           or any(o.state=="STALE" for o in observations))
-    action,adverse=recommend_learning(reviews,methods,truncated=truncated,stale=stale)
+           or any(o.state=="STALE" for o in observations)
+           or any(o.state=="REQUIRES_REASSESSMENT" for o in outcomes))
+    action,adverse=recommend_learning(reviews,methods,outcomes=outcomes,truncated=truncated,stale=stale)
     reviewable=(not stale and not truncated and
-        (any(r.state=="CURRENT" for r in reviews) or any(o.state=="CURRENT" for o in observations)))
-    return GoalLearningSnapshot(**base,selection_current=True,strategy_reviews=reviews,
+        (any(r.state=="CURRENT" for r in reviews) or any(o.state=="CURRENT" for o in observations)
+         or any(o.state=="CURRENT" for o in outcomes)))
+    return GoalLearningSnapshot(**base,selection_current=True,outcome_observations=outcomes,strategy_reviews=reviews,
         procedure_observations=observations,methods=methods,truncated=truncated,
         stale_evidence=stale,adverse_feedback_present=adverse,recommendation=action,
         reviewable=reviewable)

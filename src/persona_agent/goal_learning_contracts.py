@@ -4,7 +4,9 @@ from uuid import UUID
 
 from pydantic import BaseModel,ConfigDict,Field
 
-from .goal_contracts import StrategyEffectivenessView
+from .goal_contracts import (
+    GoalOutcomeBasis,GoalOutcomeDisposition,GoalOutcomeWindow,StrategyEffectivenessView,
+)
 from .procedure_learning_contracts import FailureCause,ReportedOutcome
 
 LearningAction=Literal["NO_ACTIVE_GOAL","REVIEW_CANDIDATES","REASSESS_EVIDENCE",
@@ -21,6 +23,16 @@ class LearningGoalPin(BaseModel):
     goal_id:UUID
     version:int=Field(ge=1)
 
+class LearningOutcomeObservation(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    assessment_id:UUID
+    window:GoalOutcomeWindow
+    state:Literal["CURRENT","REQUIRES_REASSESSMENT","HISTORICAL_INTERVAL"]
+    disposition:GoalOutcomeDisposition="UNKNOWN"
+    basis:GoalOutcomeBasis|None=None
+    strategy_review_id:UUID|None=None
+
+
 class LearningRunObservation(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
     run_id:UUID
@@ -35,6 +47,7 @@ class LearningRunObservation(BaseModel):
     evaluation_id:UUID|None=None
     state:Literal["CURRENT","STALE","UNEVALUATED","HISTORICAL_REVISION","HISTORICAL_INTERVAL"]
     source_turn_id:UUID|None=None
+    step_evidence_present:bool=False
     outcome:ReportedOutcome|None=None
     failure_cause:FailureCause|None=None
 
@@ -62,6 +75,7 @@ class GoalLearningSnapshot(BaseModel):
     selection_id:UUID|None=None
     strategy_id:UUID|None=None
     selection_current:bool=False
+    outcome_observations:tuple[LearningOutcomeObservation,...]=()
     strategy_reviews:tuple[StrategyEffectivenessView,...]=()
     procedure_observations:tuple[LearningRunObservation,...]=()
     methods:tuple[MethodExperienceReview,...]=()
