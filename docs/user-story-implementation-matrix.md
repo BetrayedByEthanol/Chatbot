@@ -367,3 +367,5 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 [P3-F4.2 candidate](p3-f42-adaptive-procedure-guidance.md) advances US-100/GAP-16 and Procedure adaptation guidance through delivered, version-bound observation/choice confirmation and reported-cause assessment with policy-aware next review. No story reclassification or formal acceptance.
 
 [P3-F5a candidate](p3-f5a-external-research.md) advances US-050 C1 through approved external bibliographic reference discovery, exact P0 attempt evidence, and separate research-candidate/selection approval. Metadata alone does not establish semantic support, applicability, safety or effectiveness. No story reclassification or formal acceptance.
+
+[P3-F5b candidate](p3-f5b-research-synthesis.md) advances US-050 C1/C2 and ARCH §21.3 / C11 through a separately approved fixed licensed source lookup, quote-pinned model draft, explicit review of quality/risks/context and separately approved candidate/selection. Model output remains tentative; no independent semantic support/safety acceptance, autonomous research Tasks or story reclassification.

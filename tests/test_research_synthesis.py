@@ -502,3 +502,65 @@ def test_orphan_synthesis_result_is_not_eligible_after_late_parent_withdrawal(ds
                             (user,instance,cmd.synthesis_id,lease.claim_generation)).fetchone()==(False,)
         assert conn.execute("SELECT count(*) FROM operation_resource_reservations WHERE operation_id=%s",
                             (cmd.synthesis_id,)).fetchone()==(0,)
+
+
+def test_queued_parent_withdrawal_denies_claim_before_any_disclosure(dsn,postgres,model_pool):
+    from test_phase3_goals import call,actor
+    from test_external_strategy_research import cancel
+    from workflow_evidence_helpers import link_memory,invalidate
+    from persona_agent.research_synthesis import request_research_synthesis,run_one_research_synthesis
+    user,instance,conv,goal,parent,pin=prepared(dsn)
+    cmd=request(dsn,user,instance,conv,goal,pin)
+    call(dsn,request_research_synthesis,actor(user),cmd)
+    invalidate(dsn,user,instance,link_memory(dsn,user,instance,conv,parent.approval_turn_id),"EXPIRE")
+    gateway=Gateway()
+    try:
+        assert call(dsn,run_one_research_synthesis,worker_id="synthesis",gateway=gateway,
+                    provider=lambda *_:pytest.fail("revoked source must not be fetched")) is None
+        assert gateway.calls==0
+        with postgres.connect(dsn,autocommit=True) as conn:
+            assert conn.execute("SELECT attempt_count FROM operations WHERE operation_id=%s",
+                                (cmd.synthesis_id,)).fetchone()==(0,)
+    finally:
+        cancel(dsn,user,cmd.synthesis_id)
+
+
+def test_p0_synthesis_completion_requires_exact_persisted_attempt_and_scope(dsn,postgres,model_pool):
+    from test_phase3_goals import call,actor,seed
+    from test_external_strategy_research import cancel
+    from persona_agent.research_synthesis import request_research_synthesis
+    from persona_agent.operation_scheduler import claim_operation
+    from persona_agent.operation_control import complete_operation,acknowledge_cancel
+    from persona_agent.runtime import PermissionDenied,VersionConflict
+    user,instance,conv,goal,parent,pin=prepared(dsn)
+    cmd=request(dsn,user,instance,conv,goal,pin)
+    call(dsn,request_research_synthesis,actor(user),cmd)
+    lease=call(dsn,claim_operation,worker_id="synthesis",capabilities=(SYNTHESIS_OPERATION,),
+               operation_types=(SYNTHESIS_OPERATION,),lease_seconds=180)
+    assert lease.operation_id==cmd.synthesis_id
+    try:
+        with pytest.raises(VersionConflict,match="exact attempt"):
+            call(dsn,complete_operation,lease,result_ref="forged")
+        with pytest.raises(VersionConflict,match="missing or corrupt"):
+            call(dsn,complete_operation,lease,
+                result_ref=synthesis_result_ref(cmd.synthesis_id,lease.claim_generation))
+        foreign,other,_=seed(dsn)
+        with pytest.raises(PermissionDenied):
+            read(dsn,foreign,other,cmd.synthesis_id)
+        assert read(dsn,user,instance,cmd.synthesis_id).status=="RUNNING"
+    finally:
+        cancel(dsn,user,cmd.synthesis_id)
+        call(dsn,acknowledge_cancel,lease)
+
+
+def test_wrong_article_identity_denies_model_disclosure(dsn,postgres,model_pool):
+    from test_phase3_goals import call,actor
+    from persona_agent.research_synthesis import request_research_synthesis,run_one_research_synthesis
+    user,instance,conv,goal,parent,pin=prepared(dsn)
+    cmd=request(dsn,user,instance,conv,goal,pin)
+    call(dsn,request_research_synthesis,actor(user),cmd)
+    gateway=Gateway()
+    call(dsn,run_one_research_synthesis,worker_id="synthesis",gateway=gateway,
+         provider=lambda *_:source().model_copy(update={"doi":"10.1234/other"}))
+    assert gateway.calls==0
+    assert read(dsn,user,instance,cmd.synthesis_id).status=="FAILED"
