@@ -5,7 +5,8 @@ Planning is a read-only proposal; the Task owner rechecks it inside the
 existing separate exact approval command and transaction before creating work.
 """
 from collections import Counter
-from datetime import date,datetime,time,timezone
+from datetime import date
+from zoneinfo import ZoneInfo
 from psycopg.rows import dict_row
 
 from .conversation import _require_actor
@@ -16,26 +17,23 @@ from .runtime import VersionConflict
 from . import task_state
 from .task_state import _confirmation_state,_graph_read_lock
 from .goal_cycle_contracts import (
-    recurring_count,cycle_bounds,task_draft,RecurringGoalView,RecurringOccurrenceView,
+    recurring_count,calendar_count_measure,cycle_bounds,cycle_instants,task_draft,RecurringGoalView,RecurringOccurrenceView,
 )
 
 
-def _instant(day):
-    return datetime.combine(day,time.min,tzinfo=timezone.utc)
-
-
-def _within_goal_window(goal,start,end):
-    left,right=_instant(start),_instant(end)
+def _within_goal_window(goal,left,right):
     return (right>goal["created_at"]
             and (goal["evaluation_start_at"] is None or left>=goal["evaluation_start_at"])
             and (goal["evaluation_end_at"] is None or right<=goal["evaluation_end_at"])
             and (goal["target_at"] is None or right<=goal["target_at"]))
 
 
-def _occurrences(cur,actor,goal,start,end):
+def _occurrences(cur,actor,goal,start,end,left,right,calendar_timezone,*,ignore_task_id=None):
     """Read current reports and effective confirmations under Task graph lock."""
     cur.execute(
-        """SELECT s.ordinal,t.task_id,t.version AS task_version,t.status AS task_status,
+        """SELECT s.ordinal,s.calendar_timezone,s.window_start_at,s.window_end_at,
+                  workflow_task_plan_current(t.user_id,t.instance_id,t.task_id) AS plan_current,
+                  t.task_id,t.version AS task_version,t.status AS task_status,
                   t.created_at AS task_created_at,r.report_id,r.report,r.source_turn_id,r.source_current,
                   source.created_at AS source_at, c.confirmation_id,c.report_id AS confirmed_report_id
            FROM goal_recurring_task_slots s
@@ -60,22 +58,29 @@ def _occurrences(cur,actor,goal,start,end):
            ) c ON true
            WHERE s.goal_id=%s AND s.user_id=%s AND s.instance_id=%s
              AND s.window_start=%s AND s.window_end=%s
+             AND (%s::uuid IS NULL OR s.task_id<>%s::uuid)
            ORDER BY s.ordinal""",
-        (goal["goal_id"],actor.user_id,goal["instance_id"],start,end),
+        (goal["goal_id"],actor.user_id,goal["instance_id"],start,end,ignore_task_id,ignore_task_id),
     )
     rows=cur.fetchall()
+    if any((row["calendar_timezone"],row["window_start_at"],row["window_end_at"])
+           !=((calendar_timezone,left,right) if calendar_timezone!="UTC" else (None,None,None))
+           for row in rows):
+        # A changed calendar mapping is not authority to reinterpret an
+        # immutable previously approved occurrence or allocate a duplicate.
+        return None
     ids=[row["task_id"] for row in rows]
     _,effective,_,current=_confirmation_state(cur,actor,goal["instance_id"],ids)
     eligible={}
     for row in rows:
         status=row["task_status"]
-        if status=="NEEDS_REVIEW":
+        if status=="NEEDS_REVIEW" or (calendar_timezone!="UTC" and not row["plan_current"]):
             state="REQUIRES_REASSESSMENT"
         elif status not in ("USER_REPORTED_DONE","USER_CONFIRMED"):
             state="NONE"
         elif row["report"]!="DONE" or row["source_at"] is None or not row["source_current"]:
             state="REQUIRES_REASSESSMENT"
-        elif not (_instant(start)<=row["source_at"]<_instant(end)
+        elif not (left<=row["source_at"]<right
                   and row["source_at"]>=row["task_created_at"]):
             state="OUTSIDE_WINDOW"
         elif status=="USER_CONFIRMED":
@@ -104,19 +109,31 @@ def _occurrences(cur,actor,goal,start,end):
     return tuple(result)
 
 
-def _plan_locked(cur,actor,goal,window_start=None):
+def _plan_locked(cur,actor,goal,window_start=None,*,ignore_task_id=None):
     base=dict(goal_id=goal["goal_id"],goal_version=goal["version"],
         goal_status=goal["status"],desired_outcome=goal["desired_outcome"],
         success_criterion=goal["success_criterion"])
     measure=recurring_count(goal["desired_outcome"],goal["success_criterion"])
     if measure is None:
         return RecurringGoalView(**base,decision="UNSUPPORTED")
+    _,calendar_timezone=calendar_count_measure(goal["desired_outcome"],goal["success_criterion"])
     now=task_state._task_clock(cur)
-    start,end=cycle_bounds(measure[2],window_start or now.date())
+    today=now.astimezone(ZoneInfo(calendar_timezone)).date() if calendar_timezone!="UTC" else now.date()
+    start,end=cycle_bounds(measure[2],window_start or today)
     if window_start is not None and start!=window_start:
-        raise ValueError("window_start must be the canonical UTC cycle start")
+        raise ValueError("window_start must be the canonical "+calendar_timezone+" cycle start")
+    left,right=cycle_instants(start,end,calendar_timezone)
     base.update(period=measure[2],unit=measure[1],target=measure[3],
-                window_start=start,window_end=end)
+                window_start=start,window_end=end,calendar_timezone=calendar_timezone,
+                window_start_at=left,window_end_at=right)
+    if calendar_timezone!="UTC":
+        # Explicit user-approved root criteria only in this first local
+        # slice. Do not silently inherit or translate another Goal's calendar.
+        from .goal_outcome import _goal_source_current
+        if goal["parent_goal_id"] is not None:
+            return RecurringGoalView(**base,decision="UNSUPPORTED")
+        if not _goal_source_current(cur,goal):
+            return RecurringGoalView(**base,decision="GOAL_ORIGIN_REASSESSMENT")
     # Delegation does not copy dates onto children. Their effective
     # evaluation window is the intersection of every approved ancestor's
     # constraints and their own. Read the authoritative chain rather than
@@ -138,9 +155,12 @@ def _plan_locked(cur,actor,goal,window_start=None):
         (goal["goal_id"],actor.user_id,goal["instance_id"],actor.user_id,goal["instance_id"]),
     )
     chain=cur.fetchall()
-    if not chain or any(not _within_goal_window(row,start,end) for row in chain):
+    if not chain or any(not _within_goal_window(row,left,right) for row in chain):
         return RecurringGoalView(**base,decision="OUTSIDE_APPROVED_WINDOW")
-    rows=_occurrences(cur,actor,goal,start,end)
+    rows=_occurrences(cur,actor,goal,start,end,left,right,calendar_timezone,
+                      ignore_task_id=ignore_task_id)
+    if rows is None:
+        return RecurringGoalView(**base,decision="CALENDAR_REASSESSMENT_REQUIRED")
     confirmed=sum(r.evidence_state=="USER_CONFIRMED" for r in rows)
     reported=sum(r.evidence_state in ("USER_REPORTED","USER_CONFIRMED") for r in rows)
     base.update(occurrences=rows,reported_count=reported,confirmed_count=confirmed)
@@ -148,7 +168,7 @@ def _plan_locked(cur,actor,goal,window_start=None):
     # Corrections can invalidate earlier cycle counts. No roll-up by child.
     if confirmed>=measure[3]:
         return RecurringGoalView(**base,decision="USER_CONFIRMED_TARGET_REPORTED_MET")
-    if not start<=now.date()<end:
+    if not left<=now<right:
         return RecurringGoalView(**base,decision="WINDOW_CLOSED")
     if any(row["status"]!="ACTIVE" for row in chain):
         return RecurringGoalView(**base,decision="INACTIVE")
@@ -196,7 +216,8 @@ def _plan_locked(cur,actor,goal,window_start=None):
     if ordinal>measure[3]:
         return RecurringGoalView(**base,decision="BUDGET_EXHAUSTED")
     return RecurringGoalView(**base,decision="PROPOSE_ONE_TASK",
-        next_task=task_draft(goal["goal_id"],goal["version"],measure,start,end,ordinal))
+        next_task=task_draft(goal["goal_id"],goal["version"],measure,start,end,ordinal,
+                             calendar_timezone=calendar_timezone))
 
 
 def read_recurring_goal(connection,actor,instance_id,goal_id,*,window_start:date|None=None):
@@ -209,15 +230,18 @@ def read_recurring_goal(connection,actor,instance_id,goal_id,*,window_start:date
             _graph_read_lock(cur,actor,instance_id)
             goal=_goal(cur,actor,instance_id,goal_id,lock="SHARE")
             _authorized_lineage(cur,actor,instance_id,goal)
+            from .workflow_evidence import lock_scope
+            lock_scope(cur,actor.user_id,instance_id)
             return _plan_locked(cur,actor,goal,window_start)
 
 
-def validate_recurring_task(cur,actor,goal,command):
+def validate_recurring_task(cur,actor,goal,command,*,ignore_task_id=None):
     """Task owner calls under graph/ancestry locks, after exact user approval."""
     _authorized_lineage(cur,actor,command.instance_id,goal)
-    plan=_plan_locked(cur,actor,goal,command.window_start)
+    plan=_plan_locked(cur,actor,goal,command.window_start,ignore_task_id=ignore_task_id)
     if plan.decision!="PROPOSE_ONE_TASK" or plan.next_task is None:
         raise VersionConflict("recurring decomposition stopped: "+plan.decision)
     fields=set(type(plan.next_task).model_fields)
     if command.model_dump(include=fields)!=plan.next_task.model_dump():
         raise VersionConflict("recurring task does not match the current owner-derived proposal")
+    return plan
