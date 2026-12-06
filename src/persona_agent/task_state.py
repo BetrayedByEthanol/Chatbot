@@ -883,8 +883,9 @@ def reopen_verified_agent_task(connection: Connection, actor: TrustedActor,
         if task["version"]!=command.expected_task_version or task["status"]!="AGENT_VERIFIED":
             raise VersionConflict("verified task changed before reopening")
         cur.execute(
-            """SELECT 1 FROM task_agent_completions WHERE completion_id=%s
-               AND task_id=%s AND user_id=%s AND instance_id=%s AND task_version=%s""",
+            """SELECT 1 FROM task_completion_identities WHERE completion_id=%s
+               AND task_id=%s AND user_id=%s AND instance_id=%s AND task_version=%s
+               AND kind='AGENT_VERIFIED'""",
             (command.completion_id,command.task_id,actor.user_id,command.instance_id,task["version"]),
         )
         if cur.fetchone() is None:
