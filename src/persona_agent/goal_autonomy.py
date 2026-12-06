@@ -17,6 +17,7 @@ from .goal_autonomy_contracts import (
     GOAL_EVALUATION_RESOURCE,GOAL_EVALUATION_SOURCE,
     GoalOpportunityDraft,GoalEvaluationTick,
 )
+from .goal_cycle_contracts import LOCAL_CALENDAR_SUFFIX
 from .goal_decomposition import propose_derived_subgoal
 from .goal_decomposition_contracts import ProposeDerivedSubgoalCommand
 from .lifecycle import TrustedPlatformActor
@@ -100,8 +101,8 @@ def schedule_goal_evaluation(
                            FROM goal_records g
                            WHERE g.user_id=%s AND g.instance_id=%s
                              AND g.status='ACTIVE' AND g.depth<5
-                             AND NOT (ends_with(g.desired_outcome,' [calendar: Europe/Berlin]')
-                                      AND ends_with(g.success_criterion,' [calendar: Europe/Berlin]'))
+                             AND NOT (right(g.desired_outcome,%s)=%s
+                                      AND right(g.success_criterion,%s)=%s)
                              AND NOT EXISTS(SELECT 1 FROM goal_plan_reviews review
                                  WHERE review.goal_id=g.goal_id AND review.user_id=g.user_id
                                    AND review.instance_id=g.instance_id)
@@ -147,7 +148,10 @@ def schedule_goal_evaluation(
                                     WHEN 'SHORT' THEN 2 ELSE 3 END,
                                     g.created_at,g.goal_id LIMIT 1
                            FOR SHARE OF g""",
-                        (actor.user_id,instance_id,background_epoch),
+                        (actor.user_id,instance_id,
+                         len(LOCAL_CALENDAR_SUFFIX),LOCAL_CALENDAR_SUFFIX,
+                         len(LOCAL_CALENDAR_SUFFIX),LOCAL_CALENDAR_SUFFIX,
+                         background_epoch),
                     )
                     candidate=cur.fetchone()
                 if candidate is None:

@@ -720,3 +720,57 @@ def test_reviewed_gap_is_not_reused_after_completed_abstention(dsn,monkeypatch):
     assert drive_critical(dsn,user,instance,epoch=entered.background_epoch,limit=48).stage=="ALIGNMENT_PENDING"
     assert advance_to_readiness(dsn,user,instance,epoch=entered.background_epoch).stage=="READY"
     assert call(dsn,schedule_goal_evaluation,stage_actor(user),instance,entered.background_epoch) is None
+
+
+@pytest.mark.parametrize("mode",["local_only","reviewed_local_only","mixed"])
+def test_explicit_local_calendar_is_not_admitted_to_background_decomposition(dsn,monkeypatch,mode):
+    """Actual PostgreSQL scheduler, not a string or mock-query assertion."""
+    from persona_agent.goal_contracts import CreateGoalCommand
+    from persona_agent.goal_state import create_goal
+    from persona_agent.goal_cycle import read_recurring_goal
+    from persona_agent.goal_planning import review_goal_plan
+    from persona_agent.lifecycle import record_primary_activity,PrimaryActivityCommand
+    from test_goal_planning import plan,plan_command
+    user,instance,book=closed_goal(dsn,monkeypatch)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conv=conn.execute("SELECT source_conversation_id FROM goal_records WHERE goal_id=%s",
+                          (book,)).fetchone()[0]
+    message="Track two daily walks using the Europe/Berlin calendar."
+    source=goals.turn(dsn,user,instance,conv,message)
+    local=CreateGoalCommand(
+        instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+        conversation_id=conv,evidence_turn_id=source.turn_id,evidence_quote=message,
+        goal_id=uuid4(),title="Daily walking",
+        desired_outcome="Complete 2 walks per day [calendar: Europe/Berlin]",
+        success_criterion="Complete at least 2 walks per day [calendar: Europe/Berlin]",
+        horizon="LONG",
+    )
+    call(dsn,create_goal,goals.actor(user),goals.authorize(dsn,user,instance,local))
+    recurring=call(dsn,read_recurring_goal,goals.actor(user),instance,local.goal_id)
+    assert recurring.decision=="PROPOSE_ONE_TASK"
+    assert recurring.calendar_timezone=="Europe/Berlin"
+    # Mixed case: a LONG local goal would otherwise outrank the MEDIUM
+    # legacy UTC book goal. Other cases leave only the local goal eligible
+    # apart from the calendar ownership restriction.
+    if mode!="mixed":
+        command=plan_command(dsn,user,instance,conv,
+                             plan(dsn,user,instance,book),"SUFFICIENT_FOR_NOW")
+        call(dsn,review_goal_plan,goals.actor(user),goals.authorize(dsn,user,instance,command))
+    if mode=="reviewed_local_only":
+        command=plan_command(dsn,user,instance,conv,
+                             plan(dsn,user,instance,local.goal_id),"ADDITIONAL_BRANCH_NEEDED")
+        call(dsn,review_goal_plan,goals.actor(user),goals.authorize(dsn,user,instance,command))
+    ready(dsn,user,instance)
+    staged=call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1)
+    if mode=="mixed":
+        assert staged is not None and staged.goal_id==book
+        prioritize_goal_operation(dsn,staged.operation_id)
+        assert call(dsn,run_one_goal_evaluation,OpportunityModel(None),
+                    worker_id="calendar-ownership-regression")=="NO_PROPOSAL"
+    else:
+        assert staged is None
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM goal_autonomy_jobs WHERE goal_id=%s",
+                            (local.goal_id,)).fetchone()==(0,)
+    call(dsn,record_primary_activity,user_actor(user),PrimaryActivityCommand(
+        instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex))

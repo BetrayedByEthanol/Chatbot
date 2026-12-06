@@ -38,13 +38,13 @@ _ACTIONS={
 # First explicit local calendar contract. Never infer a timezone from
 # the account, host, language or a vague "local time" phrase.
 LOCAL_CALENDAR="Europe/Berlin"
-_LOCAL_SUFFIX=f" [calendar: {LOCAL_CALENDAR}]"
+LOCAL_CALENDAR_SUFFIX=f" [calendar: {LOCAL_CALENDAR}]"
 
 
 def calendar_count_measure(outcome,criterion):
     outcome,criterion=outcome.strip(),criterion.strip()
-    if outcome.endswith(_LOCAL_SUFFIX) and criterion.endswith(_LOCAL_SUFFIX):
-        measure=verified_count_measure(outcome[:-len(_LOCAL_SUFFIX)],criterion[:-len(_LOCAL_SUFFIX)])
+    if outcome.endswith(LOCAL_CALENDAR_SUFFIX) and criterion.endswith(LOCAL_CALENDAR_SUFFIX):
+        measure=verified_count_measure(outcome[:-len(LOCAL_CALENDAR_SUFFIX)],criterion[:-len(LOCAL_CALENDAR_SUFFIX)])
         return measure,LOCAL_CALENDAR
     return verified_count_measure(outcome,criterion),"UTC"
 
