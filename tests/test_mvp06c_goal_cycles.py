@@ -622,3 +622,176 @@ def test_closed_recurring_window_blocks_new_run_and_stale_draft(dsn,monkeypatch)
     with pytest.raises(VersionConflict,match="WINDOW_CLOSED"):
         create(dsn,user,stale)
     assert plan(dsn,user,instance,goal).decision=="PROPOSE_ONE_TASK"
+
+
+# P3-F7.3b: explicit local-calendar evidence; no inferred timezone and no
+# promotion from a confirmed report to independently verified completion.
+@pytest.mark.parametrize("day,hours",[(date(2027,3,28),23),(date(2027,10,31),25)])
+def test_berlin_civil_day_bounds_and_explicit_calendar_count(day,hours):
+    from persona_agent.goal_cycle_contracts import calendar_count_measure,cycle_instants
+    from datetime import timezone
+    outcome="Complete 2 walks per day"
+    criterion="Complete at least 2 walks per day"
+    tag=" [calendar: Europe/Berlin]"
+    measure,zone=calendar_count_measure(outcome+tag,criterion+tag)
+    assert (measure,zone)==(("complete","walk","day",2),"Europe/Berlin")
+    assert recurring_count(outcome+tag,criterion) is None
+    assert recurring_count(outcome+" [calendar: local]",criterion+" [calendar: local]") is None
+    start,end=cycle_bounds("day",day)
+    left,right=cycle_instants(start,end,zone)
+    assert right-left==timedelta(hours=hours) and left.tzinfo==timezone.utc
+    assert cycle_instants(start,end)[1]-cycle_instants(start,end)[0]==timedelta(hours=24)
+    assert not proven_count_milestone(outcome+tag,criterion+tag,
+        "Complete 1 walk per day","Complete at least 1 walk per day")
+
+
+def local_goal(dsn,user,instance,conv,*,count=2):
+    tag=" [calendar: Europe/Berlin]"
+    return _date_bounded_root(dsn,user,instance,conv,
+        outcome=f"Complete {count} walks per day"+tag,
+        criterion=f"Complete at least {count} walks per day"+tag,dates={})
+
+
+def test_local_recurring_reports_duplicates_and_historical_correction(dsn,monkeypatch):
+    import psycopg
+    from persona_agent import task_state
+    from persona_agent.task_contracts import ReportTaskOutcomeCommand
+    from test_phase3_tasks import report_done,confirm_done,correction_command
+    from persona_agent.goal_outcome import read_goal_outcome
+    from persona_agent.goal_contracts import ReadGoalOutcome
+    from test_phase3_goals import outcome_window
+    actor,call,seed,turn,approve=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    goal=local_goal(dsn,user,instance,conv)
+    initial=plan(dsn,user,instance,goal)
+    assert initial.calendar_timezone=="Europe/Berlin" and initial.decision=="PROPOSE_ONE_TASK"
+    assert "Europe/Berlin" in initial.next_task.action_description
+    first=command_for(dsn,user,instance,conv,initial.next_task)
+    create(dsn,user,first)
+    assert create(dsn,user,first).replayed
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute(
+            """SELECT calendar_timezone,window_start_at,window_end_at FROM goal_recurring_task_slots
+               WHERE task_id=%s""",(first.task_id,)).fetchone()==(
+                   "Europe/Berlin",initial.window_start_at,initial.window_end_at)
+    report=report_done(dsn,user,instance,conv,first.task_id,1)
+    reported=plan(dsn,user,instance,goal)
+    assert (reported.reported_count,reported.confirmed_count,reported.independently_verified_count)==(1,0,0)
+    confirmation=confirm_done(dsn,user,instance,conv,first.task_id,report.version,report.report_id)
+    second=command_for(dsn,user,instance,conv,plan(dsn,user,instance,goal).next_task)
+    create(dsn,user,second)
+    corrected=call(dsn,task_state.correct_task_outcome,actor(user),correction_command(
+        dsn,user,instance,conv,first.task_id,confirmation.version,
+        confirmation_id=confirmation.confirmation_id))
+    # After both slots exist, try to count one authenticated report twice.
+    text="I completed this one walk."
+    source=turn(dsn,user,instance,conv,text)
+    confirmations=[]
+    for task,version in ((first.task_id,corrected.version),(second.task_id,1)):
+        cmd=ReportTaskOutcomeCommand(instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+            conversation_id=conv,evidence_turn_id=source.turn_id,evidence_quote=text,
+            task_id=task,expected_task_version=version,report="DONE")
+        result=call(dsn,task_state.report_task_outcome,actor(user),approve(dsn,user,instance,cmd))
+        confirmations.append(confirm_done(dsn,user,instance,conv,task,result.version,result.report_id))
+    duplicate=plan(dsn,user,instance,goal)
+    assert duplicate.reported_count==duplicate.confirmed_count==0
+    assert all(row.evidence_state=="DUPLICATE_SOURCE" for row in duplicate.occurrences)
+    fixed=call(dsn,task_state.correct_task_outcome,actor(user),correction_command(
+        dsn,user,instance,conv,second.task_id,confirmations[1].version,
+        confirmation_id=confirmations[1].confirmation_id))
+    fresh=report_done(dsn,user,instance,conv,second.task_id,fixed.version)
+    confirm_done(dsn,user,instance,conv,second.task_id,fresh.version,fresh.report_id)
+    met=plan(dsn,user,instance,goal)
+    assert met.decision=="USER_CONFIRMED_TARGET_REPORTED_MET"
+    assert (met.reported_count,met.confirmed_count,met.independently_verified_count)==(2,2,0)
+    # No roll-up into the separately reviewed Goal outcome or status.
+    outcome=call(dsn,read_goal_outcome,actor(user),ReadGoalOutcome(
+        instance_id=instance,goal_id=goal,window=outcome_window(dsn,goal)))
+    assert outcome.goal_status=="ACTIVE" and outcome.disposition=="UNKNOWN"
+    monkeypatch.setattr(task_state,"_task_clock",lambda cur:initial.window_end_at)
+    assert plan(dsn,user,instance,goal).window_start==initial.window_end
+    assert plan(dsn,user,instance,goal).decision=="PROPOSE_ONE_TASK"
+    call(dsn,task_state.correct_task_outcome,actor(user),correction_command(
+        dsn,user,instance,conv,first.task_id,confirmations[0].version,
+        confirmation_id=confirmations[0].confirmation_id))
+    historical=plan(dsn,user,instance,goal,window_start=initial.window_start)
+    assert historical.decision=="WINDOW_CLOSED"
+    assert historical.confirmed_count==1 and historical.independently_verified_count==0
+    assert historical.occurrences[0].evidence_state=="REQUIRES_REASSESSMENT"
+
+
+@pytest.mark.parametrize("month,hours",[(3,23),(10,25)])
+def test_local_recurring_dst_task_and_run_gate_uses_approved_instants(dsn,monkeypatch,month,hours):
+    from datetime import datetime,timezone
+    import calendar
+    from persona_agent import task_state
+    from persona_agent.goal_cycle_contracts import cycle_instants
+    from persona_agent.procedure_run_state import start_procedure_run
+    from persona_agent.runtime import VersionConflict
+    from test_phase3_runs import published,start_command
+    actor,call,_,_,_=helpers()
+    user,_,instance,conv,template=published(dsn)
+    goal=local_goal(dsn,user,instance,conv,count=1)
+    year=datetime.now(timezone.utc).year+1
+    last=date(year,month,calendar.monthrange(year,month)[1])
+    day=last-timedelta(days=(last.weekday()+1)%7)
+    left,right=cycle_instants(day,day+timedelta(days=1),"Europe/Berlin")
+    assert right-left==timedelta(hours=hours)
+    virtual_now=left
+    monkeypatch.setattr(task_state,"_task_clock",lambda cur:virtual_now)
+    initial=plan(dsn,user,instance,goal)
+    assert initial.window_start==day and initial.window_start_at==left and initial.window_end_at==right
+    cmd=command_for(dsn,user,instance,conv,initial.next_task)
+    create(dsn,user,cmd)
+    virtual_now=right-timedelta(microseconds=1)
+    assert call(dsn,task_state.list_tasks,actor(user),instance,goal)[0].actionable
+    run=start_command(dsn,user,instance,conv,template,task=cmd.task_id)
+    assert call(dsn,start_procedure_run,actor(user),run).version==1
+    virtual_now=right
+    assert "RECURRING_WINDOW_CLOSED" in call(dsn,task_state.list_tasks,actor(user),instance,goal)[0].blockers
+    expired=start_command(dsn,user,instance,conv,template,task=cmd.task_id)
+    with pytest.raises(VersionConflict,match="recurring task window closed"):
+        call(dsn,start_procedure_run,actor(user),expired)
+    next_plan=plan(dsn,user,instance,goal)
+    assert next_plan.window_start==day+timedelta(days=1) and next_plan.next_task.ordinal==1
+    # The original approved slot remains historical; no reallocation.
+    old=plan(dsn,user,instance,goal,window_start=day)
+    assert old.window_end_at==right and old.decision=="WINDOW_CLOSED"
+    assert len(old.occurrences)==1 and old.occurrences[0].task_id==cmd.task_id
+
+
+def test_local_recurring_late_evidence_withdrawal_rolls_back_next_slot(dsn,monkeypatch):
+    import psycopg
+    from persona_agent import task_state
+    from persona_agent.runtime import VersionConflict
+    from test_phase3_tasks import report_done,confirm_done
+    from workflow_evidence_helpers import link_memory,invalidate
+    actor,call,seed,_,_=helpers()
+    user,instance,_=seed(dsn)
+    conv=uuid4()
+    goal=local_goal(dsn,user,instance,conv)
+    first=command_for(dsn,user,instance,conv,plan(dsn,user,instance,goal).next_task)
+    create(dsn,user,first)
+    report=report_done(dsn,user,instance,conv,first.task_id,1)
+    confirm_done(dsn,user,instance,conv,first.task_id,report.version,report.report_id)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        source=conn.execute("SELECT source_turn_id FROM task_outcome_reports WHERE report_id=%s",
+                            (report.report_id,)).fetchone()[0]
+    saved=link_memory(dsn,user,instance,conv,source)
+    before=plan(dsn,user,instance,goal)
+    second=command_for(dsn,user,instance,conv,before.next_task)
+    real_lock=task_state.lock_scope
+    def withdraw(cur,uid,iid):
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+        return real_lock(cur,uid,iid)
+    with monkeypatch.context() as patch:
+        patch.setattr(task_state,"lock_scope",withdraw)
+        with pytest.raises(VersionConflict,match="WAIT_FOR_EVIDENCE"):
+            create(dsn,user,second)
+    stale=plan(dsn,user,instance,goal)
+    assert stale.goal_version==before.goal_version and stale.confirmed_count==0
+    assert stale.occurrences[0].evidence_state=="REQUIRES_REASSESSMENT"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM goal_tasks WHERE task_id=%s",(second.task_id,)).fetchone()==(0,)
+        assert conn.execute("SELECT count(*) FROM goal_recurring_task_slots WHERE goal_id=%s",(goal,)).fetchone()==(1,)

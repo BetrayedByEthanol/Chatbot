@@ -555,3 +555,160 @@ def test_accepted_background_contribution_retains_current_input_pins(dsn,monkeyp
     decision,reason,unchanged=goals.alignment_projection(dsn,user,instance,child)
     assert (decision,reason)==("REVIEW","SOURCE_UNVERIFIED")
     assert unchanged==versions
+
+
+# P3-F7.3b: actual reviewed-gap P2 scheduling and one-candidate consumption.
+def reviewed_gap_fixture(dsn,monkeypatch,*,decision="ADDITIONAL_BRANCH_NEEDED"):
+    from test_goal_planning import plan,plan_command
+    from persona_agent.goal_planning import review_goal_plan
+    user,instance,root=closed_goal(dsn,monkeypatch)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conv=conn.execute("SELECT source_conversation_id FROM goal_records WHERE goal_id=%s",
+                          (root,)).fetchone()[0]
+    existing=goals.generalized_command(dsn,instance,root,count=1)
+    assert call(dsn,propose_derived_subgoal,goals.goal_evaluator(user),existing).status=="ACCEPTED"
+    # The existing leaf has an explicit sufficient plan too: the scheduler
+    # cannot silently fall back to another unreviewed leaf in these cases.
+    child_plan=plan(dsn,user,instance,existing.proposed_goal_id)
+    child_review=goals.authorize(dsn,user,instance,plan_command(
+        dsn,user,instance,conv,child_plan,"SUFFICIENT_FOR_NOW"))
+    call(dsn,review_goal_plan,goals.actor(user),child_review)
+    view=plan(dsn,user,instance,root)
+    assert view.snapshot.next_review=="REVIEW_REMAINING_OBJECTIVE"
+    review=goals.authorize(dsn,user,instance,plan_command(dsn,user,instance,conv,view,decision))
+    result=call(dsn,review_goal_plan,goals.actor(user),review)
+    return user,instance,conv,root,existing.proposed_goal_id,review,result
+
+
+class GapModel(OpportunityModel):
+    def generate(self,messages):
+        data=json.loads(messages[1].content)
+        assert data["reviewed_gap"]["reason"]
+        branch,=data["reviewed_gap"]["branches"]
+        assert branch["desired_outcome"]=="Read 1 book per month"
+        assert branch["contribution_state"]=="DELEGATED_CURRENT"
+        return super().generate(messages)
+
+
+def test_reviewed_gap_can_propose_one_distinct_branch_and_revalidate_adoption(dsn,monkeypatch):
+    from persona_agent.lifecycle import record_primary_activity,PrimaryActivityCommand
+    from persona_agent.goal_semantic_review import review_pending_subgoal
+    from workflow_evidence_helpers import link_memory,invalidate
+    from test_goal_planning import plan
+    user,instance,conv,root,existing,review,result=reviewed_gap_fixture(dsn,monkeypatch)
+    saved=link_memory(dsn,user,instance,conv,review.approval_turn_id)
+    ready(dsn,user,instance)
+    staged=call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1)
+    assert staged.goal_id==root
+    assert call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1).replayed
+    prioritize_goal_operation(dsn,staged.operation_id)
+    model=GapModel(outcome(title="Daily reading",desired="Read 15 pages per day",
+                           criterion="Read 15 pages per day"))
+    assert call(dsn,run_one_goal_evaluation,model,worker_id="reviewed-gap")== "PROPOSED"
+    assert model.calls==1
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        pin,proposal,child,status=conn.execute(
+            """SELECT j.plan_review_id,p.proposal_id,p.proposed_goal_id,p.status
+               FROM goal_autonomy_jobs j JOIN goal_subgoal_proposals p ON p.proposal_id=j.proposal_id
+               WHERE j.operation_id=%s""",(staged.operation_id,)).fetchone()
+        assert pin==result.entity_id and status=="PENDING_REVIEW"
+        assert conn.execute("SELECT count(*) FROM goal_records WHERE parent_goal_id=%s",(root,)).fetchone()==(1,)
+    assert call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1) is None
+    call(dsn,record_primary_activity,user_actor(user),PrimaryActivityCommand(
+        instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex))
+    class GapReviewer(goals.FakeSemanticGateway):
+        def generate(self,messages):
+            assert len(json.loads(messages[1].content)["reviewed_gap"]["branches"])==1
+            return super().generate(messages)
+    admitted=call(dsn,review_pending_subgoal,goals.semantic_reviewer(user),
+        goals.semantic_command(instance,proposal),GapReviewer(goals.semantic_finding()))
+    assert admitted.decision=="ACCEPTED"
+    view=plan(dsn,user,instance,root)
+    assert {branch.goal_id for branch in view.snapshot.branches}=={existing,child}
+    assert view.review_state=="REASSESSMENT_REQUIRED"
+    assert view.snapshot.desired_outcome=="Read 3 books per month"
+    assert view.snapshot.success_criterion=="Read at least 3 books per month"
+    assert not view.snapshot.parent_outcome_assessed
+    assert goals.alignment_projection(dsn,user,instance,child)[:2]==("ELIGIBLE","VALIDATED")
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    assert goals.alignment_projection(dsn,user,instance,child)[:2]==("REVIEW","SOURCE_UNVERIFIED")
+    assert goals.alignment_projection(dsn,user,instance,existing)[:2]==("ELIGIBLE","VALIDATED")
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM goal_tasks WHERE user_id=%s",(user,)).fetchone()==(0,)
+
+
+@pytest.mark.parametrize("mode",["sufficient","withdrawn","during_candidate","during_abstention",
+                                "before_semantic","branch_changed"])
+def test_reviewed_gap_stops_without_current_coverage_and_never_falls_back(dsn,monkeypatch,mode):
+    from persona_agent.lifecycle import record_primary_activity,PrimaryActivityCommand
+    from persona_agent.runtime import VersionConflict
+    from persona_agent.goal_semantic_review import review_pending_subgoal
+    from workflow_evidence_helpers import link_memory,invalidate
+    from test_goal_dependency_readiness import version
+    user,instance,conv,root,existing,review,result=reviewed_gap_fixture(dsn,monkeypatch,
+        decision="SUFFICIENT_FOR_NOW" if mode=="sufficient" else "ADDITIONAL_BRANCH_NEEDED")
+    saved=link_memory(dsn,user,instance,conv,review.approval_turn_id)
+    ready(dsn,user,instance)
+    if mode=="withdrawn":
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+    if mode in ("sufficient","withdrawn"):
+        assert call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1) is None
+        return
+    staged=call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1)
+    assert staged.goal_id==root
+    prioritize_goal_operation(dsn,staged.operation_id)
+    draft=outcome(title="Daily reading",desired="Read 15 pages per day",criterion="Read 15 pages per day")
+    if mode.startswith("during_"):
+        model=GapModel(None if mode=="during_abstention" else draft,
+                       callback=lambda:invalidate(dsn,user,instance,saved,"EXPIRE"))
+        with pytest.raises(VersionConflict,match="reviewed Goal gap"):
+            call(dsn,run_one_goal_evaluation,model,worker_id="withdraw-reviewed-gap")
+        assert model.calls==1
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            assert conn.execute("SELECT status,proposal_id FROM goal_autonomy_jobs WHERE operation_id=%s",
+                                (staged.operation_id,)).fetchone()==("STAGED",None)
+            assert conn.execute("SELECT count(*) FROM goal_records WHERE parent_goal_id=%s",(root,)).fetchone()==(1,)
+        return
+    assert call(dsn,run_one_goal_evaluation,GapModel(draft),worker_id="stale-gap-candidate")=="PROPOSED"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        proposal=conn.execute("SELECT proposal_id FROM goal_autonomy_jobs WHERE operation_id=%s",
+                              (staged.operation_id,)).fetchone()[0]
+    call(dsn,record_primary_activity,user_actor(user),PrimaryActivityCommand(
+        instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex))
+    if mode=="before_semantic":
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+    else:
+        parent_before=version(dsn,user,instance,root)
+        goals.outcome_report(dsn,user,instance,conv,existing,version(dsn,user,instance,existing),
+                             "An obstacle changed the existing branch.","OBSTACLE")
+        assert version(dsn,user,instance,root)==parent_before
+    class NeverReview:
+        def generate(self,messages):
+            raise AssertionError("a stale reviewed gap must retire before inference")
+    reviewed=call(dsn,review_pending_subgoal,goals.semantic_reviewer(user),
+                  goals.semantic_command(instance,proposal),NeverReview())
+    assert reviewed.decision=="SUPERSEDED" and reviewed.alignment is None
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM goal_records WHERE parent_goal_id=%s",(root,)).fetchone()==(1,)
+
+
+def test_reviewed_gap_is_not_reused_after_completed_abstention(dsn,monkeypatch):
+    from persona_agent.lifecycle import record_primary_activity,PrimaryActivityCommand,enter_background,EnterBackgroundCommand,BackgroundReason
+    from test_phase4_preparation import drive_to_critical,drive_critical,advance_to_readiness
+    from test_goal_planning import plan,plan_command
+    from persona_agent.goal_planning import review_goal_plan
+    user,instance,conv,root,existing,review,result=reviewed_gap_fixture(dsn,monkeypatch)
+    ready(dsn,user,instance)
+    staged=call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1)
+    prioritize_goal_operation(dsn,staged.operation_id)
+    assert call(dsn,run_one_goal_evaluation,GapModel(None),worker_id="gap-abstention")=="NO_PROPOSAL"
+    returned=call(dsn,record_primary_activity,user_actor(user),PrimaryActivityCommand(
+        instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex))
+    # A new epoch without a new review must not repeat the completed gap.
+    entered=call(dsn,enter_background,user_actor(user),EnterBackgroundCommand(
+        instance_id=instance,expected_generation=1,expected_presence_revision=returned.presence_revision,
+        reason=BackgroundReason.EXPLICIT_DEPARTURE,idempotency_key=uuid4().hex))
+    drive_to_critical(dsn,user,instance,epoch=entered.background_epoch,limit=96)
+    assert drive_critical(dsn,user,instance,epoch=entered.background_epoch,limit=48).stage=="ALIGNMENT_PENDING"
+    assert advance_to_readiness(dsn,user,instance,epoch=entered.background_epoch).stage=="READY"
+    assert call(dsn,schedule_goal_evaluation,stage_actor(user),instance,entered.background_epoch) is None
