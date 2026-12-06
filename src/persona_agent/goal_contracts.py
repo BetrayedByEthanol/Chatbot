@@ -10,7 +10,7 @@ import json
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
-from pydantic import BaseModel,ConfigDict,Field,model_validator,field_validator
+from pydantic import BaseModel,ConfigDict,Field,model_validator,field_validator,model_serializer
 
 GoalHorizon=Literal["SHORT","MEDIUM","LONG","OPEN"]
 GoalStatus=Literal["ACTIVE","PAUSED","ABANDONED","ACHIEVED"]
@@ -458,6 +458,15 @@ class ReviewGoalLearningCommand(GoalUserCommand):
     snapshot_sha256:str=Field(pattern=r"^[0-9a-f]{64}$")
     decision:Literal["ACCEPT","REJECT"]
     expected_previous_learning_id:UUID|None=None
+    review_window:GoalOutcomeWindow|None=None
+
+    @model_serializer(mode="wrap")
+    def serialize_learning_review(self,handler):
+        # Preserve pre-F7.2 receipt fingerprints and approval challenges.
+        data=handler(self)
+        if self.review_window is None:
+            data.pop("review_window",None)
+        return data
 
 
 class StrategySelectionView(BaseModel):

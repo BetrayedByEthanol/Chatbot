@@ -109,9 +109,9 @@ def postgres():
     return psycopg
 
 
-def read(dsn,user,instance,goal):
+def read(dsn,user,instance,goal,**kwargs):
     from test_phase3_goals import call,actor
-    return call(dsn,read_goal_learning,actor(user),instance,goal)
+    return call(dsn,read_goal_learning,actor(user),instance,goal,**kwargs)
 
 
 def command(dsn,user,instance,conv,goal,view,*,decision="ACCEPT",**changes):
@@ -123,6 +123,8 @@ def command(dsn,user,instance,conv,goal,view,*,decision="ACCEPT",**changes):
         goal_id=goal,expected_goal_version=view.snapshot.goal_version,
         selection_id=view.snapshot.selection_id,snapshot_sha256=view.snapshot_sha256,
         decision=decision,expected_previous_learning_id=view.latest_learning_id)
+    if view.snapshot.coverage is not None:
+        fields["review_window"]=view.snapshot.coverage.window
     fields.update(changes)
     return ReviewGoalLearningCommand(**fields)
 
@@ -503,3 +505,156 @@ def test_withdrawn_procedure_evidence_hides_cause_and_invalidates_learning(dsn,p
     assert observed.state=="STALE" and observed.evaluation_id==assessment.evaluation_id
     assert observed.outcome is None and observed.failure_cause is None and observed.source_turn_id is None
     assert after.snapshot.methods[0].next_review=="REASSESS_STALE_EVIDENCE"
+
+
+def test_thirteenth_window_can_be_reviewed_without_reselection_or_favorable_fallback(dsn,postgres):
+    from test_strategy_effectiveness import _outcome,_review,_accept
+    from workflow_evidence_helpers import link_memory,invalidate
+    user,instance,conv,goal,first,second,selection,old_window,_,feedback,old_review=setup_review(
+        dsn,feedback="DISCOMFORT",barrier="ADVERSE_EXPERIENCE")
+    initial=read(dsn,user,instance,goal)
+    accept(dsn,user,instance,command(dsn,user,instance,conv,goal,initial))
+    saved=link_memory(dsn,user,instance,conv,feedback.evidence_turn_id)
+    window=old_window
+    for _ in range(12):
+        window,outcome=_outcome(dsn,user,instance,conv,goal,window.end_at)
+        _accept(dsn,user,instance,_review(dsn,user,instance,conv,goal,first,selection,window,outcome.entity_id))
+    full=read(dsn,user,instance,goal)
+    assert full.snapshot.truncated and not full.snapshot.reviewable
+    scoped=read(dsn,user,instance,goal,review_window=window)
+    assert scoped.snapshot.selection_id==selection and scoped.snapshot.reviewable
+    assert scoped.snapshot.coverage.earlier_interval_unassessed
+    assert not scoped.snapshot.coverage.selection_history_complete
+    assert scoped.snapshot.coverage.outside_adverse_review_id==old_review.entity_id
+    assert scoped.snapshot.coverage.outside_adverse_window==old_window
+    assert scoped.snapshot.recommendation=="COLLECT_EVIDENCE"
+    assert len(scoped.snapshot.strategy_reviews)==len(scoped.snapshot.outcome_observations)==1
+    result=accept(dsn,user,instance,command(dsn,user,instance,conv,goal,scoped))
+    assert read(dsn,user,instance,goal,review_window=window).review_state=="ACCEPTED"
+    assert read(dsn,user,instance,goal).accepted_recommendation is None
+    older=read(dsn,user,instance,goal,review_window=old_window)
+    assert older.snapshot.recommendation=="REVIEW_ALTERNATIVES"
+    assert older.snapshot.adverse_feedback_present
+    # Out-of-window withdrawal invalidates even the conservative scoped
+    # decision through the existing Memory revision; no favorable fallback.
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    after=read(dsn,user,instance,goal,review_window=window)
+    assert after.latest_learning_id==result.entity_id
+    assert after.review_state=="REASSESSMENT_REQUIRED"
+    assert after.accepted_recommendation is None
+    assert after.snapshot.recommendation=="COLLECT_EVIDENCE"
+    old=read(dsn,user,instance,goal,review_window=old_window)
+    assert old.snapshot.stale_evidence and not old.snapshot.reviewable
+    assert old.snapshot.recommendation=="REASSESS_EVIDENCE"
+    assert old.snapshot.strategy_reviews[0].feedback=="NOT_REPORTED"
+    renewed=accept(dsn,user,instance,command(dsn,user,instance,conv,goal,after))
+    assert renewed.entity_id!=result.entity_id
+    with postgres.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM goal_strategy_selections WHERE goal_id=%s",(goal,)).fetchone()==(1,)
+        assert conn.execute("SELECT count(*) FROM goal_strategy_effectiveness_reviews WHERE goal_id=%s",(goal,)).fetchone()==(13,)
+
+
+def test_thirteenth_run_supports_scoped_diagnosis_without_partial_tuning(dsn,postgres):
+    from test_phase3_goals import call,actor
+    from test_phase3_learning import evaluation_command
+    from persona_agent.procedure_learning_state import evaluate_procedure_run
+    setup=procedure_setup(dsn)
+    user,instance,conv,goal,first,second,selection,template,variant=setup
+    first_run,old=failed_run(dsn,setup)
+    initial=read(dsn,user,instance,goal)
+    accept(dsn,user,instance,command(dsn,user,instance,conv,goal,initial))
+    for _ in range(10):
+        failed_run(dsn,setup)
+    with postgres.connect(dsn,autocommit=True) as conn:
+        start=conn.execute("SELECT clock_timestamp()").fetchone()[0]
+    run12,_=failed_run(dsn,setup)
+    run13,_=failed_run(dsn,setup)
+    with postgres.connect(dsn,autocommit=True) as conn:
+        end=conn.execute("SELECT clock_timestamp()").fetchone()[0]
+    assert read(dsn,user,instance,goal).snapshot.truncated
+    window=GoalOutcomeWindow(start_at=start,end_at=end)
+    scoped=read(dsn,user,instance,goal,review_window=window)
+    assert scoped.snapshot.reviewable and scoped.snapshot.selection_id==selection
+    assert {o.run_id for o in scoped.snapshot.procedure_observations}=={run12,run13}
+    assert scoped.snapshot.methods[0].next_review=="DIAGNOSE_METHOD_MISMATCH"
+    assert scoped.snapshot.recommendation=="REVIEW_PROCEDURES"
+    accept(dsn,user,instance,command(dsn,user,instance,conv,goal,scoped))
+    assert read(dsn,user,instance,goal,review_window=window).review_state=="ACCEPTED"
+    # Revisit the old interval and prove an exact evaluation correction
+    # invalidates the relevant accepted advice without changing the method.
+    with postgres.connect(dsn,autocommit=True) as conn:
+        beginning=conn.execute("SELECT recorded_at FROM goal_strategy_selections WHERE selection_id=%s",(selection,)).fetchone()[0]
+        first_end=conn.execute("SELECT created_at FROM procedure_runs WHERE run_id=%s",(first_run,)).fetchone()[0]
+    old_window=GoalOutcomeWindow(start_at=beginning,end_at=first_end)
+    old_view=read(dsn,user,instance,goal,review_window=old_window)
+    accept(dsn,user,instance,command(dsn,user,instance,conv,goal,old_view))
+    correction=evaluation_command(dsn,user,instance,conv,first_run,old.expected_run_version,
+        outcome="UNKNOWN",prior=old.evaluation_id)
+    call(dsn,evaluate_procedure_run,actor(user),correction)
+    after=read(dsn,user,instance,goal,review_window=old_window)
+    assert after.review_state=="REASSESSMENT_REQUIRED"
+    assert after.snapshot.procedure_observations[0].evaluation_id==correction.evaluation_id
+    assert after.snapshot.recommendation=="COLLECT_EVIDENCE"
+    with postgres.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT current_revision FROM personalized_procedures WHERE variant_id=%s",(variant,)).fetchone()==(1,)
+        assert conn.execute("SELECT count(*) FROM procedure_runs WHERE variant_id=%s",(variant,)).fetchone()==(13,)
+
+
+def test_scoped_review_window_bound_and_exact_approval(dsn,postgres,monkeypatch):
+    from test_strategy_effectiveness import _outcome,_review,_accept
+    from test_phase3_goals import call,actor,authorize
+    import persona_agent.goal_learning as owner
+    user,instance,conv,goal,first,second,selection,window,*_=setup_review(dsn)
+    later,outcome=_outcome(dsn,user,instance,conv,goal,window.end_at)
+    _accept(dsn,user,instance,_review(dsn,user,instance,conv,goal,first,selection,later,outcome.entity_id))
+    combined=GoalOutcomeWindow(start_at=window.start_at,end_at=later.end_at)
+    monkeypatch.setattr(owner,"MAX_REVIEWS",1)
+    monkeypatch.setattr(owner,"MAX_OUTCOMES",1)
+    oversized=read(dsn,user,instance,goal,review_window=combined)
+    assert oversized.snapshot.truncated and not oversized.snapshot.reviewable
+    with pytest.raises(VersionConflict,match="requires reassessment"):
+        accept(dsn,user,instance,command(dsn,user,instance,conv,goal,oversized))
+    scoped=read(dsn,user,instance,goal,review_window=later)
+    assert scoped.snapshot.reviewable
+    cmd=authorize(dsn,user,instance,command(dsn,user,instance,conv,goal,scoped))
+    with pytest.raises(PermissionDenied):
+        call(dsn,review_goal_learning,actor(user),cmd.model_copy(update={"review_window":window}))
+    invalid=GoalOutcomeWindow(start_at=window.start_at-timedelta(seconds=1),end_at=window.end_at)
+    with pytest.raises(VersionConflict,match="outside current selection"):
+        read(dsn,user,instance,goal,review_window=invalid)
+    accepted=call(dsn,review_goal_learning,actor(user),cmd)
+    assert call(dsn,review_goal_learning,actor(user),cmd).replayed
+    assert read(dsn,user,instance,goal,review_window=later).latest_learning_id==accepted.entity_id
+
+
+def test_scoped_late_older_withdrawal_rolls_back_and_keeps_cas(dsn,postgres,monkeypatch):
+    from test_strategy_effectiveness import _outcome,_review,_accept
+    from test_phase3_goals import call,actor,authorize
+    from workflow_evidence_helpers import link_memory,invalidate
+    import persona_agent.goal_learning as owner
+    user,instance,conv,goal,first,second,selection,old_window,_,feedback,_=setup_review(
+        dsn,feedback="DISCOMFORT",barrier="ADVERSE_EXPERIENCE")
+    saved=link_memory(dsn,user,instance,conv,feedback.evidence_turn_id)
+    later,outcome=_outcome(dsn,user,instance,conv,goal,old_window.end_at)
+    _accept(dsn,user,instance,_review(dsn,user,instance,conv,goal,first,selection,later,outcome.entity_id))
+    scoped=read(dsn,user,instance,goal,review_window=later)
+    cmd=authorize(dsn,user,instance,command(dsn,user,instance,conv,goal,scoped))
+    original=owner.lock_scope
+    def expire_before_lock(cur,uid,iid):
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+        return original(cur,uid,iid)
+    with monkeypatch.context() as patch:
+        patch.setattr(owner,"lock_scope",expire_before_lock)
+        with pytest.raises(VersionConflict,match="learning evidence changed before commit"):
+            call(dsn,review_goal_learning,actor(user),cmd)
+    assert read(dsn,user,instance,goal,review_window=later).latest_learning_id is None
+    view=read(dsn,user,instance,goal,review_window=later)
+    commands=[authorize(dsn,user,instance,command(dsn,user,instance,conv,goal,view,decision=d))
+              for d in ("ACCEPT","REJECT")]
+    def submit(command):
+        try:
+            return call(dsn,review_goal_learning,actor(user),command)
+        except VersionConflict:
+            return None
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        assert sum(r is not None for r in workers.map(submit,commands))==1
