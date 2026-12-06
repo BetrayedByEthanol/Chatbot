@@ -45,7 +45,7 @@ def stage_external_research(connection,actor,command:ResearchExternalStrategiesC
         if type(cmd) is ResearchGoalTaskCommand:
             from .goal_research_task import lock_research_task
             task_stage=lock_research_task(cur,who,cmd.instance_id,cmd.goal_id,cmd.task_id,
-                                         cmd.expected_task_version,cmd.query)
+                                         cmd.expected_task_version,cmd.query,staging=True)
             lineage=task_stage[1]
         else:
             lineage=_locked_lineage(cur,who,cmd.instance_id,cmd.goal_id,write=False)

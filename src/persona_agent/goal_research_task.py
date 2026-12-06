@@ -34,16 +34,22 @@ def research_task_plan(*,instance_id,expected_generation,idempotency_key,convers
         evidence_turn_id=evidence_turn_id,evidence_quote=evidence_quote,
         goal_id=goal_id,expected_goal_version=expected_goal_version)
     checked=ResearchGoalStrategiesCommand(**fields,query=query)
+    if checked.query!=checked.query.strip():
+        raise ValueError("research Task query must not have surrounding whitespace")
     return CreateTaskCommand(**fields,task_id=task_id,title=TITLE,
         action_description=task_action(checked.query),completion_criterion=CRITERION,
         evidence_requirement=EVIDENCE,executor="AGENT",capability=RESEARCH_OPERATION)
 
 
-def lock_research_task(cur,actor,instance_id,goal_id,task_id,version,query):
+def lock_research_task(cur,actor,instance_id,goal_id,task_id,version,query,*,staging=False):
     # Existing operation -> graph -> Task -> sorted Goal union -> Memory
     # order. Never acquire a new owner lock after the evidence fence.
     _graph_read_lock(cur,actor,instance_id)
-    task=_task(cur,actor,instance_id,task_id,lock="SHARE")
+    task=_task(cur,actor,instance_id,task_id,lock="UPDATE" if staging else "SHARE")
+    if staging:
+        cur.execute("SELECT 1 FROM goal_research_task_grants WHERE task_id=%s",(task_id,))
+        if cur.fetchone() is not None:
+            raise VersionConflict("research Task already has a staged attempt")
     if (task["goal_id"]!=goal_id or task["executor"]!="AGENT"
             or task["evidence_policy"]!="OPERATION_RESULT" or task["capability"]!=RESEARCH_OPERATION
             or task["title"]!=TITLE or task["action_description"]!=task_action(query)
