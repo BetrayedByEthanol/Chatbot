@@ -25,7 +25,7 @@ from .procedure_contracts import ProcedureDefinition
 from .procedure_learning_state import adaptation_review_action
 from .runtime import PermissionDenied,VersionConflict
 from .strategy_effectiveness import (
-    _scope,_selection,_selection_current,_view,_window_within_selection,
+    _scope,_selection,_selection_current,_view,_window_within_selection,pending_strategy_feedback,
 )
 from .task_state import _graph_read_lock
 from .workflow_evidence import lock_scope,require_command_source,source_current
@@ -40,6 +40,8 @@ def _canonical(snapshot):
     data=snapshot.model_dump(mode="json")
     if snapshot.coverage is None:
         data.pop("coverage",None)
+    if not snapshot.pending_feedback_review:
+        data.pop("pending_feedback_review",None)
     return json.dumps(data,sort_keys=True,
                       separators=(",",":"),ensure_ascii=False)
 
@@ -389,13 +391,16 @@ def _snapshot(cur,actor,lineage,selection,ids,window=None):
             if m.next_review in ("NO_CHANGE","CONSIDER_PARAMETER_CHANGE",
                                  "CONSIDER_PRIVATE_VARIANT","CONSIDER_ALTERNATIVE_METHOD")
             else m for m in methods)
-    reviewable=(not stale and not truncated and
+    pending=pending_strategy_feedback(cur,goal,selection["selection_id"])
+    if pending:
+        action="REASSESS_EVIDENCE"
+    reviewable=(not pending and not stale and not truncated and
         (any(r.state=="CURRENT" for r in reviews) or any(o.state=="CURRENT" for o in observations)
          or any(o.state=="CURRENT" for o in outcomes)))
     return GoalLearningSnapshot(**base,selection_current=True,outcome_observations=outcomes,strategy_reviews=reviews,
         procedure_observations=observations,methods=methods,truncated=truncated,
         stale_evidence=stale,adverse_feedback_present=adverse,recommendation=action,
-        coverage=coverage,reviewable=reviewable)
+        coverage=coverage,reviewable=reviewable,pending_feedback_review=pending)
 
 
 def _latest(cur,goal):

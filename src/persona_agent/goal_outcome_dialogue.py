@@ -105,24 +105,31 @@ def apply_outcome_dialogue(cur,actor,context,scoped,action):
             else _adjacent_report(cur,actor,context))
     if target is None:
         return _UNBOUND,False
-    if action.kind=="LEARNING_RECALL":
+    if action.kind in ("LEARNING_RECALL","LEARNING_SUPPORT"):
+        support=action.kind=="LEARNING_SUPPORT"
         from .goal_learning import read_latest_dialogue_learning
         try:
             with cur.connection.transaction():
                 view=read_latest_dialogue_learning(cur,actor,context.instance_id,target["goal_id"])
                 if view is None:
+                    if support:
+                        return "What has been getting in the way? We can review your experience before changing the approach.",False
                     return "There is no accepted learning review for that goal yet. We can review your reported outcomes first.",False
                 if view.snapshot.goal_version!=target["version"] or not _prior_current(cur,actor,context,target):
                     raise VersionConflict("learning reference changed")
                 if not source_current(cur,actor.user_id,context.instance_id,context.conversation_id,context.turn_id):
                     raise VersionConflict("learning request source changed")
+                if support and view.accepted_recommendation not in (
+                        "REVIEW_ALTERNATIVES","DIAGNOSE_BARRIERS","REVIEW_PROCEDURES"):
+                    return "What has been getting in the way? I won't assume that continuing the same approach will help.",False
                 recommendation=_ADVICE[view.accepted_recommendation]
                 prefix="The current accepted learning review recommends: "
                 if view.snapshot.coverage is not None:
                     prefix="The current accepted review covers only a limited evidence window: "
-                return prefix+recommendation+" No strategy or procedure has been changed.",True
+                return prefix+recommendation+(" What has been getting in the way?" if support else "")+" No strategy or procedure has been changed.",True
         except VersionConflict:
-            return "The latest learning review requires reassessment. I won't reuse its recommendation.",False
+            return ("The latest learning review requires reassessment. I won't reuse its recommendation."
+                    +(" What has been getting in the way?" if support else "")),False
     kind=_REPORT_KINDS[action.kind]
     try:
         with cur.connection.transaction():

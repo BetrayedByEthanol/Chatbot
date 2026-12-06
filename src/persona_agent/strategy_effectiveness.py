@@ -162,95 +162,100 @@ def _latest_review(cur,goal,selection_id,window):
     return cur.fetchone()
 
 
+def _review_strategy_effectiveness_apply(cur,who,cmd,receipt):
+    _graph_read_lock(cur,who,cmd.instance_id)
+    lineage=_locked_lineage(cur,who,cmd.instance_id,cmd.goal_id,write=True)
+    goal=lineage[0]
+    _version(goal,cmd.expected_goal_version)
+    from .strategy_feedback_dialogue import require_captured_feedback_match
+    require_captured_feedback_match(cur,who,cmd)
+    selection=_selection(cur,goal,cmd.selection_id)
+    if selection is None or selection["strategy_id"]!=cmd.strategy_id:
+        raise PermissionDenied("strategy selection outside Goal scope")
+    if not _window_within_selection(cur,lineage,selection,cmd.window):
+        raise VersionConflict("window crosses strategy selection or inactive Goal interval")
+    cur.execute(
+        """SELECT created_at,selection_generation FROM conversation_turns
+           WHERE turn_id=%s AND conversation_id=%s AND user_id=%s AND instance_id=%s""",
+        (cmd.evidence_turn_id,cmd.conversation_id,who.user_id,cmd.instance_id),
+    )
+    feedback=cur.fetchone()
+    if (feedback is None or feedback["created_at"]<cmd.window.end_at
+        or feedback["selection_generation"]!=cmd.expected_generation):
+        raise VersionConflict("strategy feedback must follow the window in the current selection generation")
+    cur.execute(
+        """SELECT 1 FROM conversation_turns WHERE turn_id=%s AND conversation_id=%s
+           AND user_id=%s AND instance_id=%s AND selection_generation=%s""",
+        (cmd.approval_turn_id,cmd.conversation_id,who.user_id,cmd.instance_id,
+         cmd.expected_generation),
+    )
+    if cur.fetchone() is None:
+        raise PermissionDenied("strategy review approval generation changed")
+    previous=_latest_review(cur,goal,cmd.selection_id,cmd.window)
+    if (previous["review_id"] if previous else None)!=cmd.expected_previous_review_id:
+        raise VersionConflict("strategy review must supersede the latest window review")
+    # No overlapping independent observations within an episode.
+    # Corrections replace the exact prior window instead of double-counting.
+    cur.execute(
+        """SELECT 1 FROM goal_strategy_effectiveness_reviews
+           WHERE goal_id=%s AND user_id=%s AND instance_id=%s AND selection_id=%s
+             AND window_start_at<%s AND window_end_at>%s
+             AND NOT(window_start_at=%s AND window_end_at=%s) LIMIT 1""",
+        (*_scope(goal),cmd.selection_id,cmd.window.end_at,cmd.window.start_at,
+         cmd.window.start_at,cmd.window.end_at),
+    )
+    if cur.fetchone() is not None:
+        raise VersionConflict("overlapping strategy observation window")
+    if _current_assessment(cur,who,lineage,selection,cmd.window,cmd.outcome_assessment_id) is None:
+        raise VersionConflict("strategy selection or Goal outcome requires reassessment")
+    # Locking the Goal serializes reviews and new selection/outcome
+    # revisions. Memory owner is fenced late, before the final reads.
+    # No source text is duplicated into event payload or review.
+    review_id=uuid4()
+    event=_publish(cur,who,cmd.instance_id,"goal.strategy.effectiveness.reviewed.v1",{
+        "goal_id":str(cmd.goal_id),"strategy_id":str(cmd.strategy_id),
+        "selection_id":str(cmd.selection_id),"review_id":str(review_id),
+        "goal_version":goal["version"],
+        "outcome_assessment_id":str(cmd.outcome_assessment_id),
+        "window_start_at":cmd.window.start_at.isoformat(),
+        "window_end_at":cmd.window.end_at.isoformat(),
+        "feedback":cmd.feedback,"barrier":cmd.barrier,
+        "previous_review_id":str(cmd.expected_previous_review_id) if cmd.expected_previous_review_id else None,
+        "source_turn_id":str(cmd.evidence_turn_id),"approval_turn_id":str(cmd.approval_turn_id),
+        "independently_verified_effectiveness":False,"strategy_changed":False,
+        "dispatch_authorized":False,
+    },receipt)
+    cur.execute(
+        """INSERT INTO goal_strategy_effectiveness_reviews(
+             review_id,goal_id,user_id,instance_id,selection_id,strategy_id,reviewed_goal_version,
+             window_start_at,window_end_at,outcome_assessment_id,feedback,barrier,previous_review_id,
+             source_conversation_id,source_turn_id,approval_turn_id,event_id)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (review_id,*_scope(goal),cmd.selection_id,cmd.strategy_id,goal["version"],
+         cmd.window.start_at,cmd.window.end_at,cmd.outcome_assessment_id,
+         cmd.feedback,cmd.barrier,cmd.expected_previous_review_id,
+         cmd.conversation_id,cmd.evidence_turn_id,cmd.approval_turn_id,event),
+    )
+    # Insert/FK/event locks precede the Memory fence. If withdrawal
+    # commits before this fence, all owner rows, receipt and event roll back.
+    lock_scope(cur,who.user_id,cmd.instance_id)
+    require_command_source(cur,who,cmd)
+    if _current_assessment(cur,who,lineage,selection,cmd.window,cmd.outcome_assessment_id) is None:
+        raise VersionConflict("strategy selection or Goal outcome requires reassessment")
+    # Observation-only: separate review CAS, no Goal version bump and
+    # no invalidation of unrelated execution solely due to evaluation.
+    return GoalCommandResult(goal_id=cmd.goal_id,goal_version=goal["version"],
+        event_id=event,action="STRATEGY_EFFECTIVENESS_REVIEWED",entity_id=review_id)
+
+
 def review_strategy_effectiveness(connection:Connection,actor:TrustedActor,
                                   command:ReviewStrategyEffectivenessCommand)->GoalCommandResult:
     """Append one explicit review; a new review never selects a strategy."""
     if type(command) is not ReviewStrategyEffectivenessCommand:
         raise TypeError("expected validated strategy effectiveness review")
 
-    def apply(cur,who,cmd,receipt):
-        _graph_read_lock(cur,who,cmd.instance_id)
-        lineage=_locked_lineage(cur,who,cmd.instance_id,cmd.goal_id,write=True)
-        goal=lineage[0]
-        _version(goal,cmd.expected_goal_version)
-        selection=_selection(cur,goal,cmd.selection_id)
-        if selection is None or selection["strategy_id"]!=cmd.strategy_id:
-            raise PermissionDenied("strategy selection outside Goal scope")
-        if not _window_within_selection(cur,lineage,selection,cmd.window):
-            raise VersionConflict("window crosses strategy selection or inactive Goal interval")
-        cur.execute(
-            """SELECT created_at,selection_generation FROM conversation_turns
-               WHERE turn_id=%s AND conversation_id=%s AND user_id=%s AND instance_id=%s""",
-            (cmd.evidence_turn_id,cmd.conversation_id,who.user_id,cmd.instance_id),
-        )
-        feedback=cur.fetchone()
-        if (feedback is None or feedback["created_at"]<cmd.window.end_at
-            or feedback["selection_generation"]!=cmd.expected_generation):
-            raise VersionConflict("strategy feedback must follow the window in the current selection generation")
-        cur.execute(
-            """SELECT 1 FROM conversation_turns WHERE turn_id=%s AND conversation_id=%s
-               AND user_id=%s AND instance_id=%s AND selection_generation=%s""",
-            (cmd.approval_turn_id,cmd.conversation_id,who.user_id,cmd.instance_id,
-             cmd.expected_generation),
-        )
-        if cur.fetchone() is None:
-            raise PermissionDenied("strategy review approval generation changed")
-        previous=_latest_review(cur,goal,cmd.selection_id,cmd.window)
-        if (previous["review_id"] if previous else None)!=cmd.expected_previous_review_id:
-            raise VersionConflict("strategy review must supersede the latest window review")
-        # No overlapping independent observations within an episode.
-        # Corrections replace the exact prior window instead of double-counting.
-        cur.execute(
-            """SELECT 1 FROM goal_strategy_effectiveness_reviews
-               WHERE goal_id=%s AND user_id=%s AND instance_id=%s AND selection_id=%s
-                 AND window_start_at<%s AND window_end_at>%s
-                 AND NOT(window_start_at=%s AND window_end_at=%s) LIMIT 1""",
-            (*_scope(goal),cmd.selection_id,cmd.window.end_at,cmd.window.start_at,
-             cmd.window.start_at,cmd.window.end_at),
-        )
-        if cur.fetchone() is not None:
-            raise VersionConflict("overlapping strategy observation window")
-        if _current_assessment(cur,who,lineage,selection,cmd.window,cmd.outcome_assessment_id) is None:
-            raise VersionConflict("strategy selection or Goal outcome requires reassessment")
-        # Locking the Goal serializes reviews and new selection/outcome
-        # revisions. Memory owner is fenced late, before the final reads.
-        # No source text is duplicated into event payload or review.
-        review_id=uuid4()
-        event=_publish(cur,who,cmd.instance_id,"goal.strategy.effectiveness.reviewed.v1",{
-            "goal_id":str(cmd.goal_id),"strategy_id":str(cmd.strategy_id),
-            "selection_id":str(cmd.selection_id),"review_id":str(review_id),
-            "goal_version":goal["version"],
-            "outcome_assessment_id":str(cmd.outcome_assessment_id),
-            "window_start_at":cmd.window.start_at.isoformat(),
-            "window_end_at":cmd.window.end_at.isoformat(),
-            "feedback":cmd.feedback,"barrier":cmd.barrier,
-            "previous_review_id":str(cmd.expected_previous_review_id) if cmd.expected_previous_review_id else None,
-            "source_turn_id":str(cmd.evidence_turn_id),"approval_turn_id":str(cmd.approval_turn_id),
-            "independently_verified_effectiveness":False,"strategy_changed":False,
-            "dispatch_authorized":False,
-        },receipt)
-        cur.execute(
-            """INSERT INTO goal_strategy_effectiveness_reviews(
-                 review_id,goal_id,user_id,instance_id,selection_id,strategy_id,reviewed_goal_version,
-                 window_start_at,window_end_at,outcome_assessment_id,feedback,barrier,previous_review_id,
-                 source_conversation_id,source_turn_id,approval_turn_id,event_id)
-               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-            (review_id,*_scope(goal),cmd.selection_id,cmd.strategy_id,goal["version"],
-             cmd.window.start_at,cmd.window.end_at,cmd.outcome_assessment_id,
-             cmd.feedback,cmd.barrier,cmd.expected_previous_review_id,
-             cmd.conversation_id,cmd.evidence_turn_id,cmd.approval_turn_id,event),
-        )
-        # Insert/FK/event locks precede the Memory fence. If withdrawal
-        # commits before this fence, all owner rows, receipt and event roll back.
-        lock_scope(cur,who.user_id,cmd.instance_id)
-        require_command_source(cur,who,cmd)
-        if _current_assessment(cur,who,lineage,selection,cmd.window,cmd.outcome_assessment_id) is None:
-            raise VersionConflict("strategy selection or Goal outcome requires reassessment")
-        # Observation-only: separate review CAS, no Goal version bump and
-        # no invalidation of unrelated execution solely due to evaluation.
-        return GoalCommandResult(goal_id=cmd.goal_id,goal_version=goal["version"],
-            event_id=event,action="STRATEGY_EFFECTIVENESS_REVIEWED",entity_id=review_id)
-    return _command(connection,actor,command,"goal.strategy.effectiveness.review.v1",apply)
+    return _command(connection,actor,command,"goal.strategy.effectiveness.review.v1",
+                    _review_strategy_effectiveness_apply)
 
 
 def _view(cur,actor,lineage,row,selection):
@@ -286,6 +291,36 @@ def _alternatives(cur,goal,selected):
     return (tuple(row["strategy_id"] for row in rows[:MAX_ALTERNATIVES]
                   if _strategy_current(cur,goal,row["strategy_id"])),
             len(rows)>MAX_ALTERNATIVES)
+
+
+def pending_strategy_feedback(cur,goal,selection_id):
+    """Unresolved testimony blocks favorable reuse without claiming effectiveness.
+
+    A later explicit current reviewed report of the same episode/window can
+    resolve it. A NOT_REPORTED review or withdrawn review cannot silently do so.
+    Even withdrawal of the unreviewed report requires reassessment rather than
+    reviving a favorable recommendation. Never transfer to another selection.
+    """
+    cur.execute(
+        """SELECT EXISTS (
+               SELECT 1 FROM goal_strategy_feedback_drafts d
+               WHERE d.goal_id=%s AND d.user_id=%s AND d.instance_id=%s AND d.selection_id=%s
+                 AND NOT EXISTS (
+                     SELECT 1 FROM goal_strategy_effectiveness_reviews r
+                     JOIN conversation_turns t ON t.turn_id=r.source_turn_id
+                       AND t.conversation_id=r.source_conversation_id
+                       AND t.user_id=r.user_id AND t.instance_id=r.instance_id
+                     WHERE r.goal_id=d.goal_id AND r.user_id=d.user_id AND r.instance_id=d.instance_id
+                       AND r.selection_id=d.selection_id AND r.window_start_at=d.window_start_at
+                       AND r.window_end_at=d.window_end_at AND r.feedback<>'NOT_REPORTED'
+                       AND t.created_at>=d.source_at
+                       AND NOT EXISTS(SELECT 1 FROM goal_strategy_effectiveness_reviews n
+                                      WHERE n.previous_review_id=r.review_id)
+                       AND workflow_source_current(r.user_id,r.instance_id,r.source_conversation_id,
+                                                   r.source_turn_id,r.approval_turn_id)
+                 )
+           ) AS pending""",(*_scope(goal),selection_id))
+    return cur.fetchone()["pending"]
 
 
 def read_strategy_effectiveness(connection:Connection,actor:TrustedActor,
@@ -336,13 +371,14 @@ def read_strategy_effectiveness(connection:Connection,actor:TrustedActor,
         rows=cur.fetchall()
         reviews=tuple(_view(cur,actor,lineage,row,selected_row(row["selection_id"])) for row in rows[:limit])
         latest=next((v for v in reviews if current and v.selection_id==current.selection_id),None)
+        pending=bool(current and pending_strategy_feedback(cur,goal,current.selection_id))
         if any(g["status"]!="ACTIVE" for g in lineage):
             action="NO_ACTIVE_GOAL"
         elif not all(_goal_source_current(cur,g) for g in lineage):
             action="REASSESS_EVIDENCE"
         elif current is None:
             action="REVIEW_CANDIDATES"
-        elif not current.evidence_current:
+        elif not current.evidence_current or pending:
             action="REASSESS_EVIDENCE"
         else:
             action=latest.next_review if latest else "COLLECT_EVIDENCE"
@@ -353,5 +389,6 @@ def read_strategy_effectiveness(connection:Connection,actor:TrustedActor,
             selected_selection_id=current.selection_id if current else None,
             selections=tuple(selections),reviews=reviews,
             history_truncated=len(ids)>limit or len(rows)>limit,
-            next_review=action,recommendation_review_id=latest.review_id if latest else None,
+            next_review=action,recommendation_review_id=latest.review_id if latest and not pending else None,
+            pending_feedback_review=pending,
             alternative_candidate_ids=alternatives,alternatives_truncated=truncated)
