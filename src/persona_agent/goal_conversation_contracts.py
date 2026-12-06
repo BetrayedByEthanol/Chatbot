@@ -25,10 +25,12 @@ class GoalDraft(BaseModel):
 
 @dataclass(frozen=True)
 class GoalDialogueAction:
-    kind: Literal["PROPOSE","PROPOSE_GROUP","CONTEXTUAL_PROPOSE","COGNITIVE_PROPOSE","REFINE","CRITERION","APPROVE","REJECT"]
+    kind: Literal["PROPOSE","PROPOSE_GROUP","CONTEXTUAL_PROPOSE","COGNITIVE_PROPOSE","REFINE","CRITERION","APPROVE","REJECT",
+                  "REPORT_PROGRESS","REPORT_OBSTACLE","REPORT_SUCCESS","LEARNING_RECALL"]
     outcome: str | None=None
     criterion: str | None=None
     drafts:tuple[GoalDraft,...]=()
+    reference:str|None=None
 
 _REQUEST=re.compile(
     r"(?P<prefix>(?:please )?(?:set|create|help me set) a goal to|"
@@ -127,12 +129,34 @@ def _related_request(value):
     return GoalDialogueAction("PROPOSE_GROUP",drafts=drafts)
 
 
+# Whole-turn attributed reports, not a classifier of implicit success.
+# A contextual reference is resolved only by the owner at response commit.
+_REPORT=re.compile(
+    r"For (?:my goal (?P<title>[^,;.!?\r\n\t]{1,120})|(?P<context>this goal)), "
+    r"(?P<kind>I made progress|I hit an obstacle|I met my target): "
+    r"(?P<detail>[^;!?\r\n\t]{3,180})",re.I)
+_LEARNING=re.compile(
+    r"What should I change for (?:my goal (?P<title>[^,;.!?\r\n\t]{1,120})|(?P<context>this goal))\??",
+    re.I)
+
 def parse_goal_dialogue(text: str) -> GoalDialogueAction | None:
     if not isinstance(text,str) or not 1<=len(text)<=300:
         return None
     value=text.strip().replace("’","'")
     if any(c in value for c in ("\r","\n","\t")):
         return None
+    report=_REPORT.fullmatch(value)
+    if report:
+        detail=report["detail"].strip().rstrip(".").strip()
+        if len(detail)<3 or _UNCERTAIN.search(detail):
+            return None
+        kind={"i made progress":"REPORT_PROGRESS","i hit an obstacle":"REPORT_OBSTACLE",
+              "i met my target":"REPORT_SUCCESS"}[report["kind"].casefold()]
+        return GoalDialogueAction(kind,reference=report["title"].strip() if report["title"] else None)
+    learning=_LEARNING.fullmatch(value)
+    if learning:
+        return GoalDialogueAction("LEARNING_RECALL",
+            reference=learning["title"].strip() if learning["title"] else None)
     phrase=value.casefold().rstrip(".!")
     if phrase=="approve this goal":
         return GoalDialogueAction("APPROVE")

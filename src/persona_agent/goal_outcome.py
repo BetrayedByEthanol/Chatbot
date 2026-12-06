@@ -141,7 +141,7 @@ def _report_ids(cur,goal,window):
              AND ev.payload->>'evidence_id'=e.evidence_id::text
              AND ev.payload->>'goal_id'=e.goal_id::text
              AND ev.payload->>'source_turn_id'=e.source_turn_id::text
-             AND dialogue_turn_current(e.user_id,e.instance_id,e.source_conversation_id,e.source_turn_id)
+             AND goal_evidence_current(e.user_id,e.instance_id,e.goal_id,ARRAY[e.evidence_id])
              AND workflow_source_current(e.user_id,e.instance_id,e.source_conversation_id,e.source_turn_id,NULL)
            ORDER BY e.evidence_id LIMIT %s""",
         (goal["goal_id"],goal["user_id"],goal["instance_id"],

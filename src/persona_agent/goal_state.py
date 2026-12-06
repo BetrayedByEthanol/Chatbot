@@ -614,57 +614,61 @@ def set_goal_status(
     return _command(connection,actor,command,"goal.status.set.v1",apply)
 
 
+def _record_goal_evidence_apply(cur,who,cmd,receipt,*,reference_evidence_id=None):
+    goal=_goal(cur,who,cmd.instance_id,cmd.goal_id)
+    _version(goal,cmd.expected_goal_version)
+    # Historical corrections/new reports may challenge closed evidence;
+    # reporting never reopens a closed goal or creates work.
+    if goal["status"] not in ("ACTIVE","ACHIEVED"):
+        raise VersionConflict("cannot record live progress on paused/abandoned goal")
+    cur.execute(
+        """SELECT 1 FROM goal_evidence
+           WHERE goal_id=%s AND source_turn_id=%s
+             AND evidence_kind=%s""",
+        (cmd.goal_id,cmd.evidence_turn_id,cmd.evidence_kind),
+    )
+    if cur.fetchone() is not None:
+        raise VersionConflict("identical goal evidence already recorded")
+    version=goal["version"]+1
+    evt=_publish(cur,who,cmd.instance_id,"goal.evidence.recorded.v1",{
+        "goal_id":str(cmd.goal_id),"evidence_id":str(cmd.evidence_id),
+        "kind":cmd.evidence_kind,"epistemic_status":"USER_REPORTED",
+        "classification_status":"UNREVIEWED",
+        "source_turn_id":str(cmd.evidence_turn_id),
+        "goal_version":version,
+        **({"context_reference_evidence_id":str(reference_evidence_id)}
+           if reference_evidence_id is not None else {}),
+    },receipt)
+    cur.execute(
+        """INSERT INTO goal_evidence(
+             evidence_id,goal_id,user_id,instance_id,evidence_kind,
+             source_conversation_id,source_turn_id,source_quote,
+             goal_version,event_id
+           ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (cmd.evidence_id,cmd.goal_id,who.user_id,cmd.instance_id,
+         cmd.evidence_kind,cmd.conversation_id,cmd.evidence_turn_id,
+         cmd.evidence_quote,version,evt),
+    )
+    cur.execute(
+        """UPDATE goal_records SET version=%s,updated_at=clock_timestamp()
+           WHERE goal_id=%s AND user_id=%s AND instance_id=%s""",
+        (version,cmd.goal_id,who.user_id,cmd.instance_id),
+    )
+    from .workflow_evidence import lock_scope,require_source_current
+    lock_scope(cur,who.user_id,cmd.instance_id)
+    require_source_current(cur,who.user_id,cmd.instance_id,
+                           cmd.conversation_id,cmd.evidence_turn_id)
+    return GoalCommandResult(
+        goal_id=cmd.goal_id,goal_version=version,event_id=evt,
+        action="EVIDENCE_RECORDED",entity_id=cmd.evidence_id,
+    )
+
+
 def record_goal_evidence(
     connection:Connection,actor:TrustedActor,command:RecordGoalEvidenceCommand,
 )->GoalCommandResult:
     """Append a user's outcome/obstacle report, never auto-verify a task."""
-    def apply(cur,who,cmd,receipt):
-        goal=_goal(cur,who,cmd.instance_id,cmd.goal_id)
-        _version(goal,cmd.expected_goal_version)
-        # Historical corrections/new reports may challenge closed evidence;
-        # reporting never reopens a closed goal or creates work.
-        if goal["status"] not in ("ACTIVE","ACHIEVED"):
-            raise VersionConflict("cannot record live progress on paused/abandoned goal")
-        cur.execute(
-            """SELECT 1 FROM goal_evidence
-               WHERE goal_id=%s AND source_turn_id=%s
-                 AND evidence_kind=%s""",
-            (cmd.goal_id,cmd.evidence_turn_id,cmd.evidence_kind),
-        )
-        if cur.fetchone() is not None:
-            raise VersionConflict("identical goal evidence already recorded")
-        version=goal["version"]+1
-        evt=_publish(cur,who,cmd.instance_id,"goal.evidence.recorded.v1",{
-            "goal_id":str(cmd.goal_id),"evidence_id":str(cmd.evidence_id),
-            "kind":cmd.evidence_kind,"epistemic_status":"USER_REPORTED",
-            "classification_status":"UNREVIEWED",
-            "source_turn_id":str(cmd.evidence_turn_id),
-            "goal_version":version,
-        },receipt)
-        cur.execute(
-            """INSERT INTO goal_evidence(
-                 evidence_id,goal_id,user_id,instance_id,evidence_kind,
-                 source_conversation_id,source_turn_id,source_quote,
-                 goal_version,event_id
-               ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-            (cmd.evidence_id,cmd.goal_id,who.user_id,cmd.instance_id,
-             cmd.evidence_kind,cmd.conversation_id,cmd.evidence_turn_id,
-             cmd.evidence_quote,version,evt),
-        )
-        cur.execute(
-            """UPDATE goal_records SET version=%s,updated_at=clock_timestamp()
-               WHERE goal_id=%s AND user_id=%s AND instance_id=%s""",
-            (version,cmd.goal_id,who.user_id,cmd.instance_id),
-        )
-        from .workflow_evidence import lock_scope,require_source_current
-        lock_scope(cur,who.user_id,cmd.instance_id)
-        require_source_current(cur,who.user_id,cmd.instance_id,
-                               cmd.conversation_id,cmd.evidence_turn_id)
-        return GoalCommandResult(
-            goal_id=cmd.goal_id,goal_version=version,event_id=evt,
-            action="EVIDENCE_RECORDED",entity_id=cmd.evidence_id,
-        )
-    return _command(connection,actor,command,"goal.evidence.record.v1",apply)
+    return _command(connection,actor,command,"goal.evidence.record.v1",_record_goal_evidence_apply)
 
 
 def propose_goal_strategy(
@@ -813,8 +817,7 @@ def list_goals(
                           (SELECT count(*) FROM goal_evidence e
                            WHERE e.goal_id=g.goal_id AND e.user_id=g.user_id
                              AND e.instance_id=g.instance_id
-                             AND dialogue_turn_current(e.user_id,e.instance_id,
-                                                       e.source_conversation_id,e.source_turn_id)) AS evidence_count
+                             AND goal_evidence_current(e.user_id,e.instance_id,e.goal_id,ARRAY[e.evidence_id])) AS evidence_count
                    FROM goal_records g
                    LEFT JOIN LATERAL (
                        SELECT p.related_group_id,p.related_position
@@ -879,8 +882,7 @@ def list_goal_evidence(
                           epistemic_status,classification_status,
                           source_turn_id,source_quote
                    FROM goal_evidence e WHERE goal_id=%s AND user_id=%s AND instance_id=%s
-                     AND dialogue_turn_current(e.user_id,e.instance_id,
-                                               e.source_conversation_id,e.source_turn_id)
+                     AND goal_evidence_current(e.user_id,e.instance_id,e.goal_id,ARRAY[e.evidence_id])
                    ORDER BY recorded_at DESC,evidence_id DESC LIMIT %s""",
                 (goal_id,actor.user_id,instance_id,limit),
             )

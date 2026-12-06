@@ -58,7 +58,8 @@ def _proposal_sources_current(cur,uid,iid,proposal):
     cur.execute(
         """SELECT source_conversation_id,source_turn_id FROM goal_evidence
            WHERE goal_id=%s AND user_id=%s AND instance_id=%s
-             AND evidence_id=ANY(%s::uuid[])""",
+             AND evidence_id=ANY(%s::uuid[])
+             AND goal_report_reference_current(user_id,instance_id,goal_id,evidence_id)""",
         (proposal["parent_goal_id"],uid,iid,list(pins)),
     )
     rows=cur.fetchall()

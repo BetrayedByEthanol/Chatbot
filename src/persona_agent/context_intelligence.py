@@ -182,8 +182,7 @@ def prepare_goal_reflection_context(
         """SELECT goal_id,evidence_kind,source_turn_id,source_quote
            FROM goal_evidence e
            WHERE user_id=%s AND instance_id=%s AND goal_id=ANY(%s::uuid[])
-             AND dialogue_turn_current(e.user_id,e.instance_id,
-                                       e.source_conversation_id,e.source_turn_id)
+             AND goal_evidence_current(e.user_id,e.instance_id,e.goal_id,ARRAY[e.evidence_id])
              AND epistemic_status='USER_REPORTED'
              AND classification_status='UNREVIEWED'
            ORDER BY recorded_at DESC,evidence_id DESC LIMIT 3""",

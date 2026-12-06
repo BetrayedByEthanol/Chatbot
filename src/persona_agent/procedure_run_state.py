@@ -69,7 +69,8 @@ def _expected(run: dict, expected: int) -> None:
 def _evidence_step_event(cur, actor: TrustedActor, cmd, run: dict,
                          step: dict, receipt: UUID, *, kind: str, after: str,
                          detail: str | None = None, response_id: UUID | None = None,
-                         corrected_event_id: UUID | None = None
+                         corrected_event_id: UUID | None = None,
+                         context_reference_response_id: UUID | None = None,
                          ) -> ProcedureRunResult:
     event_uuid=uuid4()
     next_run=run["version"]+1
@@ -83,6 +84,8 @@ def _evidence_step_event(cur, actor: TrustedActor, cmd, run: dict,
         "corrected_step_event_id":str(corrected_event_id) if corrected_event_id else None,
         "source_turn_id":str(cmd.evidence_turn_id),
         "approval_turn_id":str(cmd.approval_turn_id) if cmd.approval_turn_id else None,
+        **({"context_reference_response_id":str(context_reference_response_id)}
+           if context_reference_response_id is not None else {}),
     },receipt)
     cur.execute(
         """INSERT INTO procedure_run_step_events(
@@ -338,7 +341,7 @@ def start_procedure_run(connection: Connection, actor: TrustedActor,
                     result_type=ProcedureRunResult)
 
 
-def _record_step_apply(cur,actor,command,receipt):
+def _record_step_apply(cur,actor,command,receipt,*,context_reference_response_id=None):
     run,step=_step_admission(cur,actor,command)
     if step["executor"]!="USER":
         raise PermissionDenied("agent steps require future operation-result gate")
@@ -371,7 +374,7 @@ def _record_step_apply(cur,actor,command,receipt):
         raise VersionConflict("correct the user report before changing it")
     return _evidence_step_event(
         cur,actor,command,run,step,receipt,kind=after,after=after,
-        detail=command.detail,
+        detail=command.detail,context_reference_response_id=context_reference_response_id,
     )
 
 

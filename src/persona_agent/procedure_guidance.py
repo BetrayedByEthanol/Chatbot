@@ -7,7 +7,9 @@ of run/step progress. Conversation owns delivery and thread attention.
 from datetime import timedelta
 from uuid import UUID
 
-from .procedure_guidance_contracts import parse_guidance,CONFIRMATION,STEP_REPORTS
+from .procedure_guidance_contracts import (
+    parse_guidance,parse_contextual_guidance,CONFIRMATION,STEP_REPORTS,
+)
 from .procedure_run_contracts import (
     RecordProcedureStepCommand,AcknowledgeProcedureInstructionCommand,
     SetProcedureRunStatusCommand,ProcedureRunResult,DecideRuntimeBranchCommand,
@@ -31,7 +33,8 @@ def _previous(cur,*,user_id,instance_id,conversation_id,turn_id,generation):
     """Exactly adjacent, acknowledged response; no guess from model text."""
     cur.execute(
         """SELECT g.*,p.input_text AS prior_input,p.created_at AS prior_at,
-                  r.response_text,t.input_text AS current_input,t.created_at AS current_at
+                  r.response_text,r.delivered_at AS prior_delivered_at,
+                  t.input_text AS current_input,t.created_at AS current_at
            FROM conversation_turns t
            JOIN conversation_turns p ON p.conversation_id=t.conversation_id
              AND p.user_id=t.user_id AND p.instance_id=t.instance_id
@@ -79,7 +82,10 @@ def _focused_run(cur,*,user_id,instance_id,conversation_id):
 
 
 def should_route_guidance(cur,*,user_id,instance_id,conversation_id,turn_id,generation,text):
-    action=parse_guidance(text)
+    action=parse_guidance(text) or parse_contextual_guidance(text)
+    if action is not None and action.contextual:
+        return _previous(cur,user_id=user_id,instance_id=instance_id,
+            conversation_id=conversation_id,turn_id=turn_id,generation=generation) is not None
     if action is None:
         return False
     if action.title is not None or action.kind.startswith("CONFIRM_"):
@@ -279,6 +285,34 @@ def _owner_command(cur,actor,cmd,kind,apply,*,approval=False):
 
 
 def apply_guidance(cur,actor,context,scoped,response_id,action):
+    if not action.contextual:
+        return _apply_guidance(cur,actor,context,scoped,response_id,action)
+    def previous():
+        return _previous(cur,user_id=actor.user_id,instance_id=context.instance_id,
+            conversation_id=context.conversation_id,turn_id=context.turn_id,
+            generation=context.selection_generation)
+    prior=previous()
+    if (prior is None or prior["kind"] not in ("GUIDE","DIAGNOSIS")
+            or prior["step_id"] is None
+            or prior["current_at"]>prior["prior_delivered_at"]+timedelta(days=1)):
+        return "I'm not sure which step you mean. Continue the named procedure and report the current step."
+    try:
+        with cur.connection.transaction():
+            text=_apply_guidance(cur,actor,context,scoped,response_id,action)
+            # Owner locks and any report writes precede the Memory fence.
+            # If the deictic referent was withdrawn, roll back the report,
+            # receipt, event and newly generated binding together.
+            from .workflow_evidence import lock_scope
+            lock_scope(cur,actor.user_id,context.instance_id)
+            current=previous()
+            if current is None or current["response_id"]!=prior["response_id"]:
+                raise VersionConflict("contextual procedure referent changed")
+            return text
+    except VersionConflict:
+        return _STALE
+
+
+def _apply_guidance(cur,actor,context,scoped,response_id,action):
     """Conversation already fences the selected generation/latest turn.
 
     Lock the run before reading steps, and never hold this lock over a model
@@ -475,7 +509,9 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
                 cmd=RecordProcedureStepCommand(**_base_command(context,scoped,run),
                     step_id=current["step_id"],expected_step_version=current["version"],
                     outcome=kind,detail=action.detail)
-                _owner_command(cur,actor,cmd,"report",_record_step_apply)
+                _owner_command(cur,actor,cmd,"report",
+                    lambda c,a,cmd,receipt:_record_step_apply(c,a,cmd,receipt,
+                        context_reference_response_id=prior["response_id"] if action.contextual else None))
                 run=_run(cur,actor,context.instance_id,run_id)
                 outstanding=_outstanding(_steps(cur,run))
             if kind=="USER_REPORTED_DONE":
