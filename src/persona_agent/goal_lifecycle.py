@@ -15,7 +15,7 @@ from .goal_contracts import (
     CloseAchievedGoalCommand,DeclareOneTimeGoalCommand,GoalCommandResult,
     GoalLifecycleView,ReopenAchievedGoalCommand,
 )
-from .goal_decomposition_contracts import verified_count_measure
+from .goal_cycle_contracts import calendar_count_measure
 from .goal_outcome import _assessment_current,_goal_source_current,_locked_lineage
 from .goal_state import _command,_publish,_read_selected,_version
 from .operation_contracts import require_idle
@@ -55,7 +55,7 @@ def _declaration_current(cur,goal,event_id):
 def _require_nonrecurring(cur,goal):
     # Reject known recurring criteria even outside the recurring planner's
     # supported action/target budget. Existing slots are separate evidence.
-    if verified_count_measure(goal["desired_outcome"],goal["success_criterion"]) is not None:
+    if calendar_count_measure(goal["desired_outcome"],goal["success_criterion"])[0] is not None:
         raise VersionConflict("recurring Goal cannot be declared or closed as one-time")
     cur.execute(
         """SELECT 1 FROM goal_recurring_task_slots

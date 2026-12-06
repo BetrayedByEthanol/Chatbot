@@ -44,14 +44,17 @@ def require_current_recurring_window(cur, actor: TrustedActor, instance_id: UUID
                                      task_id: UUID) -> None:
     """Task-owner gate for starting new work, not for admitting evidence."""
     cur.execute(
-        """SELECT window_start,window_end FROM goal_recurring_task_slots
+        """SELECT window_start,window_end,window_start_at,window_end_at FROM goal_recurring_task_slots
            WHERE task_id=%s AND user_id=%s AND instance_id=%s""",
         (task_id,actor.user_id,instance_id),
     )
     slot=cur.fetchone()
     if slot is not None:
-        today=_task_clock(cur).date()
-        if not slot["window_start"]<=today<slot["window_end"]:
+        now=_task_clock(cur)
+        current=(slot["window_start_at"]<=now<slot["window_end_at"]
+                 if slot["window_start_at"] is not None
+                 else slot["window_start"]<=now.date()<slot["window_end"])
+        if not current:
             raise VersionConflict("recurring task window closed; new work not actionable")
 
 
@@ -398,7 +401,8 @@ def create_task(connection: Connection, actor: TrustedActor,
             raise VersionConflict("goal changed during task creation")
         if recurring:
             from .goal_cycle import validate_recurring_task
-            validate_recurring_task(cur,actor,goal,command)
+            recurring_plan=validate_recurring_task(cur,actor,goal,command)
+            local_calendar=recurring_plan.calendar_timezone!="UTC"
         else:
             # Ordinary work retains its lifetime cap, including cancelled
             # rows. Approved recurring slots have their own owner-validated
@@ -425,6 +429,10 @@ def create_task(connection: Connection, actor: TrustedActor,
             **({"recurring_window_start":command.window_start.isoformat(),
                 "recurring_window_end":command.window_end.isoformat(),
                 "recurring_ordinal":command.ordinal} if recurring else {}),
+            **({"recurring_calendar_timezone":recurring_plan.calendar_timezone,
+                "recurring_window_start_at":recurring_plan.window_start_at.isoformat(),
+                "recurring_window_end_at":recurring_plan.window_end_at.isoformat()}
+               if recurring and local_calendar else {}),
         },receipt)
         cur.execute(
             """INSERT INTO goal_tasks(
@@ -444,10 +452,14 @@ def create_task(connection: Connection, actor: TrustedActor,
         if recurring:
             cur.execute(
                 """INSERT INTO goal_recurring_task_slots(
-                       task_id,goal_id,user_id,instance_id,window_start,window_end,ordinal,event_id
-                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                       task_id,goal_id,user_id,instance_id,window_start,window_end,ordinal,event_id,
+                       calendar_timezone,window_start_at,window_end_at
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (command.task_id,command.goal_id,actor.user_id,command.instance_id,
-                 command.window_start,command.window_end,command.ordinal,event),
+                 command.window_start,command.window_end,command.ordinal,event,
+                 recurring_plan.calendar_timezone if local_calendar else None,
+                 recurring_plan.window_start_at if local_calendar else None,
+                 recurring_plan.window_end_at if local_calendar else None),
             )
         cur.execute(
             """UPDATE goal_records SET version=version+1,updated_at=clock_timestamp()
@@ -460,6 +472,10 @@ def create_task(connection: Connection, actor: TrustedActor,
         # Goal version, event, outbox and receipt together.
         lock_scope(cur,actor.user_id,command.instance_id)
         require_dependency_admission(cur,actor,dependency_context)
+        if recurring and local_calendar:
+            # Recheck the approved draft/evidence at the late Memory fence,
+            # excluding only the new slot in this uncommitted transaction.
+            validate_recurring_task(cur,actor,goal,command,ignore_task_id=command.task_id)
         return TaskCommandResult(task_id=command.task_id,version=1,
                                  event_id=event,action="TASK_CREATED")
     return _command(connection,actor,command,
@@ -1008,6 +1024,7 @@ def list_tasks(connection: Connection, actor: TrustedActor, instance_id: UUID,
             # Ordinary tasks keep their original order.
             cur.execute(
                 """SELECT t.*,s.window_start AS recurring_start,s.window_end AS recurring_end,
+                          s.window_start_at AS recurring_start_at,s.window_end_at AS recurring_end_at,
                           workflow_task_plan_current(t.user_id,t.instance_id,t.task_id) AS plan_current
                    FROM goal_tasks t LEFT JOIN goal_recurring_task_slots s
                      ON s.task_id=t.task_id AND s.goal_id=t.goal_id
@@ -1015,11 +1032,12 @@ def list_tasks(connection: Connection, actor: TrustedActor, instance_id: UUID,
                    WHERE t.goal_id=%s AND t.user_id=%s AND t.instance_id=%s
                    ORDER BY CASE
                        WHEN s.task_id IS NULL THEN 1
-                       WHEN s.window_start<=%s AND s.window_end>%s THEN 0
+                       WHEN COALESCE(s.window_start_at,s.window_start::timestamp AT TIME ZONE 'UTC')<=%s
+                        AND COALESCE(s.window_end_at,s.window_end::timestamp AT TIME ZONE 'UTC')>%s THEN 0
                        ELSE 2 END,
                        s.window_start DESC NULLS LAST,t.created_at,t.task_id
                    LIMIT %s""",
-                (goal_id,actor.user_id,instance_id,now.date(),now.date(),limit),
+                (goal_id,actor.user_id,instance_id,now,now,limit),
             )
             rows=cur.fetchall()
             ids=[row["task_id"] for row in rows]
@@ -1082,8 +1100,10 @@ def list_tasks(connection: Connection, actor: TrustedActor, instance_id: UUID,
                     blockers.append("CONFIRMATION_REQUIRES_REASSESSMENT")
                 if task["deadline"] is not None and task["deadline"]<=now:
                     blockers.append("DEADLINE_EXPIRED")
-                if (task["recurring_start"] is not None
-                        and not task["recurring_start"]<=now.date()<task["recurring_end"]):
+                if (task["recurring_start"] is not None and not (
+                        task["recurring_start_at"]<=now<task["recurring_end_at"]
+                        if task["recurring_start_at"] is not None
+                        else task["recurring_start"]<=now.date()<task["recurring_end"])):
                     blockers.append("RECURRING_WINDOW_CLOSED")
                 if task["executor"]=="AGENT" and task["status"]!="AGENT_VERIFIED":
                     blockers.append("CAPABILITY_AND_PERMISSION_UNCHECKED")

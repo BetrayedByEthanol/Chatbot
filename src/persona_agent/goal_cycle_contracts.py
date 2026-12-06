@@ -3,7 +3,8 @@
 Only explicit positive count measures with an independently checked
 outcome/criterion pair can use this planner. Unsupported goals stay intact.
 """
-from datetime import date,timedelta
+from datetime import date,datetime,time,timedelta,timezone
+from zoneinfo import ZoneInfo
 from typing import Literal
 from uuid import UUID
 from pydantic import BaseModel,ConfigDict,Field
@@ -34,8 +35,22 @@ _ACTIONS={
 }
 
 
+# First explicit local calendar contract. Never infer a timezone from
+# the account, host, language or a vague "local time" phrase.
+LOCAL_CALENDAR="Europe/Berlin"
+_LOCAL_SUFFIX=f" [calendar: {LOCAL_CALENDAR}]"
+
+
+def calendar_count_measure(outcome,criterion):
+    outcome,criterion=outcome.strip(),criterion.strip()
+    if outcome.endswith(_LOCAL_SUFFIX) and criterion.endswith(_LOCAL_SUFFIX):
+        measure=verified_count_measure(outcome[:-len(_LOCAL_SUFFIX)],criterion[:-len(_LOCAL_SUFFIX)])
+        return measure,LOCAL_CALENDAR
+    return verified_count_measure(outcome,criterion),"UTC"
+
+
 def recurring_count(outcome,criterion):
-    measure=verified_count_measure(outcome,criterion)
+    measure,_=calendar_count_measure(outcome,criterion)
     if (measure is None or measure[:2] not in _ACTIONS
             or not 1<=measure[3]<=MAX_CYCLE_TARGET):
         return None
@@ -43,7 +58,7 @@ def recurring_count(outcome,criterion):
 
 
 def cycle_bounds(period,day):
-    """UTC calendar day, Monday-based week, or calendar month."""
+    """Civil calendar day, Monday-based week, or calendar month."""
     if period=="day":
         return day,day+timedelta(days=1)
     if period=="week":
@@ -55,6 +70,14 @@ def cycle_bounds(period,day):
              else start.replace(month=start.month+1))
         return start,end
     raise ValueError("unsupported cycle period")
+
+
+def cycle_instants(start,end,calendar_timezone="UTC"):
+    if calendar_timezone not in ("UTC",LOCAL_CALENDAR):
+        raise ValueError("unsupported recurring calendar")
+    zone=timezone.utc if calendar_timezone=="UTC" else ZoneInfo(LOCAL_CALENDAR)
+    return tuple(datetime.combine(day,time.min,tzinfo=zone).astimezone(timezone.utc)
+                 for day in (start,end))
 
 
 class RecurringTaskDraft(BaseModel):
@@ -72,9 +95,13 @@ class RecurringTaskDraft(BaseModel):
     capability:None=None
 
 
-def task_draft(goal_id,version,measure,start,end,ordinal):
+def task_draft(goal_id,version,measure,start,end,ordinal,*,calendar_timezone="UTC"):
     action=_ACTIONS[measure[:2]]
     window=f"{start.isoformat()} through {end.isoformat()} (UTC, end excluded)"
+    if calendar_timezone!="UTC":
+        left,right=cycle_instants(start,end,calendar_timezone)
+        window=(f"{start.isoformat()} through {end.isoformat()} ({calendar_timezone}, end excluded; "
+                f"UTC instants {left.isoformat()} to {right.isoformat()})")
     return RecurringTaskDraft(
         goal_id=goal_id,expected_goal_version=version,window_start=start,
         window_end=end,ordinal=ordinal,title=f"{action} ({ordinal}/{measure[3]})",
@@ -112,6 +139,9 @@ class RecurringGoalView(BaseModel):
     target:int|None=None
     window_start:date|None=None
     window_end:date|None=None
+    calendar_timezone:Literal["UTC","Europe/Berlin"]|None=None
+    window_start_at:datetime|None=None
+    window_end_at:datetime|None=None
     # Inclusive count of qualified reports, including confirmed reports.
     reported_count:int=0
     confirmed_count:int=0
@@ -120,5 +150,6 @@ class RecurringGoalView(BaseModel):
     occurrences:tuple[RecurringOccurrenceView,...]=()
     decision:Literal["UNSUPPORTED","OUTSIDE_APPROVED_WINDOW","WINDOW_CLOSED","INACTIVE",
         "CHILDREN_OR_REVIEW","UNMAPPED_TASKS","EXCLUSIVE_OTHER","WAIT_FOR_EVIDENCE",
+        "CALENDAR_REASSESSMENT_REQUIRED","GOAL_ORIGIN_REASSESSMENT",
         "USER_CONFIRMED_TARGET_REPORTED_MET","BUDGET_EXHAUSTED","PROPOSE_ONE_TASK"]
     next_task:RecurringTaskDraft|None=None
