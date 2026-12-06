@@ -87,7 +87,7 @@ def _snapshot(cur,actor,lineage,record,grant):
     uid,iid,gid,sid=actor.user_id,goal["instance_id"],goal["goal_id"],record["strategy_id"]
     if any(g["status"]!="ACTIVE" or not _goal_source_current(cur,g) for g in lineage):
         raise VersionConflict("Goal evidence requires reassessment")
-    refs=external_candidate_references(cur,record)
+    refs=external_candidate_references(cur,record,for_suitability=True)
     if not refs:
         raise VersionConflict("research source unavailable; review strategy before selection")
     cur.execute(
@@ -251,3 +251,4 @@ def require_suitability_for_selection(cur,actor,command,record):
     row=_latest(cur,record)
     if not _current(cur,record,snapshot,row) or row["decision"]!="CONSIDER":
         raise VersionConflict("current contextual suitability review required before research strategy selection")
+    return row

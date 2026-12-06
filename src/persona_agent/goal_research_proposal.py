@@ -88,6 +88,7 @@ def _projection(cur,actor,lineage,inputs,*,ignore_task_id=None):
     if any(g["status"]!="ACTIVE" for g in lineage):
         reason="NO_ACTIVE_GOAL"
     elif not all(_goal_source_current(cur,g) for g in lineage):
+        base.update(title="",desired_outcome="",success_criterion="")
         reason="REASSESS_EVIDENCE"
     else:
         cur.execute(
