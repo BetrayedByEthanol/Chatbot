@@ -1035,122 +1035,141 @@ def list_tasks(connection: Connection, actor: TrustedActor, instance_id: UUID,
             lock_scope(cur,actor.user_id,instance_id)
             dependency=dependency_blocker(cur,actor,contexts[0])
             now=_task_clock(cur)
-            # Current occurrences must not be hidden behind retained history.
-            # Ordinary tasks keep their original order.
-            cur.execute(
-                """SELECT t.*,s.window_start AS recurring_start,s.window_end AS recurring_end,
-                          s.window_start_at AS recurring_start_at,s.window_end_at AS recurring_end_at,
-                          workflow_task_plan_current(t.user_id,t.instance_id,t.task_id) AS plan_current
-                   FROM goal_tasks t LEFT JOIN goal_recurring_task_slots s
-                     ON s.task_id=t.task_id AND s.goal_id=t.goal_id
-                     AND s.user_id=t.user_id AND s.instance_id=t.instance_id
-                   WHERE t.goal_id=%s AND t.user_id=%s AND t.instance_id=%s
-                   ORDER BY CASE
-                       WHEN s.task_id IS NULL THEN 1
-                       WHEN COALESCE(s.window_start_at,s.window_start::timestamp AT TIME ZONE 'UTC')<=%s
-                        AND COALESCE(s.window_end_at,s.window_end::timestamp AT TIME ZONE 'UTC')>%s THEN 0
-                       ELSE 2 END,
-                       s.window_start DESC NULLS LAST,t.created_at,t.task_id
-                   LIMIT %s""",
-                (goal_id,actor.user_id,instance_id,now,now,limit),
-            )
-            rows=cur.fetchall()
-            ids=[row["task_id"] for row in rows]
-            if not ids:
-                return ()
-            cur.execute(
-                """SELECT task_id,prerequisite_task_id FROM task_dependencies
-                   WHERE task_id=ANY(%s) AND user_id=%s AND instance_id=%s""",
-                (ids,actor.user_id,instance_id),
-            )
-            edges={}
-            for row in cur.fetchall():
-                edges.setdefault(row["task_id"],set()).add(row["prerequisite_task_id"])
-            # Check the complete prerequisite closure (including RUN_AFTER),
-            # so a corrected ancestor invalidates downstream readiness even
-            # when intermediate tasks remain historically USER_CONFIRMED.
-            unmet_by_task,effective_by_task,_,completion_ids=_confirmation_state(
-                cur,actor,instance_id,ids,
-            )
-            cur.execute(
-                """SELECT task_id FROM goal_tasks
-                   WHERE user_id=%s AND instance_id=%s AND exclusive_only""",
-                (actor.user_id,instance_id),
-            )
-            only=cur.fetchone()
-            only_id=only["task_id"] if only else None
-            result=[]
-            for task in rows:
-                blockers=[]
-                if task["status"]=="CANCELLED":
-                    blockers.append("CANCELLED")
-                elif task["status"] in ("USER_CONFIRMED","AGENT_VERIFIED"):
-                    blockers.append(task["status"])
-                elif task["status"]=="USER_REPORTED_DONE":
-                    blockers.append("AWAITING_USER_CONFIRMATION")
-                elif task["status"]=="NEEDS_REVIEW":
-                    blockers.append("NEEDS_REVIEW")
-                report_stale=False
-                if task["status"]=="USER_REPORTED_DONE":
-                    report=_latest_report(cur,actor,instance_id,task["task_id"])
-                    report_stale=report is None or not report["source_current"]
-                if task["status"]!="CANCELLED" and (not task["plan_current"] or report_stale):
-                    blockers.append("SOURCE_EVIDENCE_REQUIRES_REASSESSMENT")
-                if not active:
-                    blockers.append("GOAL_OR_ANCESTOR_INACTIVE")
-                # A planning constraint does not retroactively revoke a
-                # completed Task or its independent outcome evidence.
-                if task["status"]=="PLANNED" and dependency is not None:
-                    blockers.append("GOAL_PREREQUISITE_REQUIRES_REASSESSMENT"
-                        if dependency.state=="REASSESSMENT_REQUIRED"
-                        else "GOAL_PREREQUISITE_UNFINISHED")
-                if task["suspended"]:
-                    blockers.append("USER_SUSPENDED")
-                if only_id is not None and only_id!=task["task_id"]:
-                    blockers.append("EXCLUSIVE_OTHER")
-                unmet=unmet_by_task.get(task["task_id"],())
-                if unmet:
-                    blockers.append("PREREQUISITE_NOT_CONFIRMED")
-                if task["status"] in ("USER_CONFIRMED","AGENT_VERIFIED") and not effective_by_task.get(task["task_id"],False):
-                    blockers.append("CONFIRMATION_REQUIRES_REASSESSMENT")
-                if task["deadline"] is not None and task["deadline"]<=now:
-                    blockers.append("DEADLINE_EXPIRED")
-                if (task["recurring_start"] is not None and not (
-                        task["recurring_start_at"]<=now<task["recurring_end_at"]
-                        if task["recurring_start_at"] is not None
-                        else task["recurring_start"]<=now.date()<task["recurring_end"])):
-                    blockers.append("RECURRING_WINDOW_CLOSED")
-                if task["executor"]=="AGENT" and task["status"]!="AGENT_VERIFIED":
-                    blockers.append("CAPABILITY_AND_PERMISSION_UNCHECKED")
-                result.append(TaskView(
-                    task_id=task["task_id"],goal_id=goal_id,title=task["title"],
-                    action_description=task["action_description"],
-                    executor=task["executor"],evidence_policy=task["evidence_policy"],
-                    completion_criterion=task["completion_criterion"],
-                    evidence_requirement=task["evidence_requirement"],
-                    capability=task["capability"],status=task["status"],
-                    version=task["version"],actionable=not blockers,
-                    blockers=tuple(blockers),
-                    prerequisite_ids=tuple(sorted(edges.get(task["task_id"],()),key=str)),
-                    preferred_over=(task["preferred_over_task_id"],)
-                        if task["preferred_over_task_id"] else (),
-                    run_after=(task["run_after_task_id"],)
-                        if task["run_after_task_id"] else (),
-                    deadline=task["deadline"],
-                    exclusive_only=task["exclusive_only"],
-                    unmet_dependencies=unmet,
-                    effective_completion=effective_by_task.get(
-                        task["task_id"],False,
-                    ),
-                    completion_id=completion_ids.get(task["task_id"])
-                        if task["status"] in ("USER_CONFIRMED","AGENT_VERIFIED") else None,
-                    independently_verified=(task["status"]=="AGENT_VERIFIED"
-                        and effective_by_task.get(task["task_id"],False)),
-                    needs_reassessment=(
-                        task["status"]=="NEEDS_REVIEW"
-                        or (task["status"]!="CANCELLED" and (not task["plan_current"] or report_stale))
-                        or (task["status"] in ("USER_CONFIRMED","AGENT_VERIFIED")
-                            and not effective_by_task.get(task["task_id"],False))
-                    ),
-                ))
-            return tuple(result)
+            return _project_task_views(cur,actor,instance_id,goal_id,
+                                       active=active,dependency=dependency,now=now,limit=limit)
+
+
+def _project_task_views(cur,actor,instance_id,goal_id,*,active,dependency,now,limit,planning=False):
+    """Task-owned projection under caller's existing graph/Goal/evidence fences.
+
+    Planning requests all noncancelled ordinary and current-window Tasks,
+    with one sentinel row beyond its remaining budget. Never approve a
+    truncated plan; public list_tasks retains its usual history pagination.
+    This performs no new locks or dispatch checks.
+    """
+    now=now.astimezone(timezone.utc)
+    # Current occurrences must not be hidden behind retained history.
+    # Ordinary tasks keep their original order.
+    cur.execute(
+        """SELECT t.*,s.window_start AS recurring_start,s.window_end AS recurring_end,
+                  s.window_start_at AS recurring_start_at,s.window_end_at AS recurring_end_at,
+                  workflow_task_plan_current(t.user_id,t.instance_id,t.task_id) AS plan_current
+           FROM goal_tasks t LEFT JOIN goal_recurring_task_slots s
+             ON s.task_id=t.task_id AND s.goal_id=t.goal_id
+             AND s.user_id=t.user_id AND s.instance_id=t.instance_id
+           WHERE t.goal_id=%s AND t.user_id=%s AND t.instance_id=%s
+             AND (NOT %s OR (
+                 t.status<>'CANCELLED' AND (s.task_id IS NULL OR (
+                   COALESCE(s.window_start_at,s.window_start::timestamp AT TIME ZONE 'UTC')<=%s
+                   AND COALESCE(s.window_end_at,s.window_end::timestamp AT TIME ZONE 'UTC')>%s))))
+           ORDER BY CASE
+               WHEN s.task_id IS NULL THEN 1
+               WHEN COALESCE(s.window_start_at,s.window_start::timestamp AT TIME ZONE 'UTC')<=%s
+                AND COALESCE(s.window_end_at,s.window_end::timestamp AT TIME ZONE 'UTC')>%s THEN 0
+               ELSE 2 END,
+               s.window_start DESC NULLS LAST,t.created_at,t.task_id
+           LIMIT %s""",
+        (goal_id,actor.user_id,instance_id,planning,now,now,now,now,limit),
+    )
+    rows=cur.fetchall()
+    if planning and len(rows)>=limit:
+        raise VersionConflict("Goal planning Task review budget exceeded; review a smaller branch")
+    ids=[row["task_id"] for row in rows]
+    if not ids:
+        return ()
+    cur.execute(
+        """SELECT task_id,prerequisite_task_id FROM task_dependencies
+           WHERE task_id=ANY(%s) AND user_id=%s AND instance_id=%s""",
+        (ids,actor.user_id,instance_id),
+    )
+    edges={}
+    for row in cur.fetchall():
+        edges.setdefault(row["task_id"],set()).add(row["prerequisite_task_id"])
+    # Check the complete prerequisite closure (including RUN_AFTER),
+    # so a corrected ancestor invalidates downstream readiness even
+    # when intermediate tasks remain historically USER_CONFIRMED.
+    unmet_by_task,effective_by_task,_,completion_ids=_confirmation_state(
+        cur,actor,instance_id,ids,
+    )
+    cur.execute(
+        """SELECT task_id FROM goal_tasks
+           WHERE user_id=%s AND instance_id=%s AND exclusive_only""",
+        (actor.user_id,instance_id),
+    )
+    only=cur.fetchone()
+    only_id=only["task_id"] if only else None
+    result=[]
+    for task in rows:
+        blockers=[]
+        if task["status"]=="CANCELLED":
+            blockers.append("CANCELLED")
+        elif task["status"] in ("USER_CONFIRMED","AGENT_VERIFIED"):
+            blockers.append(task["status"])
+        elif task["status"]=="USER_REPORTED_DONE":
+            blockers.append("AWAITING_USER_CONFIRMATION")
+        elif task["status"]=="NEEDS_REVIEW":
+            blockers.append("NEEDS_REVIEW")
+        report_stale=False
+        if task["status"]=="USER_REPORTED_DONE":
+            report=_latest_report(cur,actor,instance_id,task["task_id"])
+            report_stale=report is None or not report["source_current"]
+        if task["status"]!="CANCELLED" and (not task["plan_current"] or report_stale):
+            blockers.append("SOURCE_EVIDENCE_REQUIRES_REASSESSMENT")
+        if not active:
+            blockers.append("GOAL_OR_ANCESTOR_INACTIVE")
+        # A planning constraint does not retroactively revoke a
+        # completed Task or its independent outcome evidence.
+        if task["status"]=="PLANNED" and dependency is not None:
+            blockers.append("GOAL_PREREQUISITE_REQUIRES_REASSESSMENT"
+                if dependency.state=="REASSESSMENT_REQUIRED"
+                else "GOAL_PREREQUISITE_UNFINISHED")
+        if task["suspended"]:
+            blockers.append("USER_SUSPENDED")
+        if only_id is not None and only_id!=task["task_id"]:
+            blockers.append("EXCLUSIVE_OTHER")
+        unmet=unmet_by_task.get(task["task_id"],())
+        if unmet:
+            blockers.append("PREREQUISITE_NOT_CONFIRMED")
+        if task["status"] in ("USER_CONFIRMED","AGENT_VERIFIED") and not effective_by_task.get(task["task_id"],False):
+            blockers.append("CONFIRMATION_REQUIRES_REASSESSMENT")
+        if task["deadline"] is not None and task["deadline"]<=now:
+            blockers.append("DEADLINE_EXPIRED")
+        if (task["recurring_start"] is not None and not (
+                task["recurring_start_at"]<=now<task["recurring_end_at"]
+                if task["recurring_start_at"] is not None
+                else task["recurring_start"]<=now.date()<task["recurring_end"])):
+            blockers.append("RECURRING_WINDOW_CLOSED")
+        if task["executor"]=="AGENT" and task["status"]!="AGENT_VERIFIED":
+            blockers.append("CAPABILITY_AND_PERMISSION_UNCHECKED")
+        result.append(TaskView(
+            task_id=task["task_id"],goal_id=goal_id,title=task["title"],
+            action_description=task["action_description"],
+            executor=task["executor"],evidence_policy=task["evidence_policy"],
+            completion_criterion=task["completion_criterion"],
+            evidence_requirement=task["evidence_requirement"],
+            capability=task["capability"],status=task["status"],
+            version=task["version"],actionable=not blockers,
+            blockers=tuple(blockers),
+            prerequisite_ids=tuple(sorted(edges.get(task["task_id"],()),key=str)),
+            preferred_over=(task["preferred_over_task_id"],)
+                if task["preferred_over_task_id"] else (),
+            run_after=(task["run_after_task_id"],)
+                if task["run_after_task_id"] else (),
+            deadline=task["deadline"],
+            exclusive_only=task["exclusive_only"],
+            unmet_dependencies=unmet,
+            effective_completion=effective_by_task.get(
+                task["task_id"],False,
+            ),
+            completion_id=completion_ids.get(task["task_id"])
+                if task["status"] in ("USER_CONFIRMED","AGENT_VERIFIED") else None,
+            independently_verified=(task["status"]=="AGENT_VERIFIED"
+                and effective_by_task.get(task["task_id"],False)),
+            needs_reassessment=(
+                task["status"]=="NEEDS_REVIEW"
+                or (task["status"]!="CANCELLED" and (not task["plan_current"] or report_stale))
+                or (task["status"] in ("USER_CONFIRMED","AGENT_VERIFIED")
+                    and not effective_by_task.get(task["task_id"],False))
+            ),
+        ))
+    return tuple(result)

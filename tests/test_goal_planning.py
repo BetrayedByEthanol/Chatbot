@@ -396,3 +396,102 @@ def test_child_strategy_selection_requires_fresh_contribution_not_global_suspens
                         previous=initial.entity_id))
     assert alignment_projection(dsn,user,instance,child)[:2]==("ELIGIBLE","VALIDATED")
     assert plan(dsn,user,instance,parent).snapshot.reviewable
+
+
+def test_task_plan_distinguishes_ready_confirmation_completion_and_withdrawal(dsn):
+    from test_phase3_tasks import make_task,edge,report_done,confirm_done
+    user,instance,conv,(parent,)=setup(dsn,1)
+    first,_,_=make_task(dsn,user,instance,conv,parent,version(dsn,user,instance,parent))
+    second,_,_=make_task(dsn,user,instance,conv,parent,version(dsn,user,instance,parent),
+                         title="Check completed work")
+    edge(dsn,user,instance,conv,second,first,version(dsn,user,instance,parent))
+    view=plan(dsn,user,instance,parent)
+    tasks=view.snapshot.task_readiness
+    assert (tasks.state,tasks.task_count,tasks.actionable_user_count,tasks.blocked_count)==(
+        "ACTIONABLE_USER_WORK",2,1,1)
+    assert "PREREQUISITE_NOT_CONFIRMED" in tasks.blocker_reasons
+    assert view.snapshot.next_review=="EXISTING_WORK_REVIEW"
+    assert view.snapshot.reviewable and not view.snapshot.additional_branch_candidate
+    accept_plan(dsn,user,instance,plan_command(dsn,user,instance,conv,view,"SUFFICIENT_FOR_NOW"))
+    report=report_done(dsn,user,instance,conv,first,1)
+    awaiting=plan(dsn,user,instance,parent)
+    assert awaiting.review_state=="REASSESSMENT_REQUIRED"
+    assert awaiting.snapshot.task_readiness.state=="AWAITING_CONFIRMATION"
+    assert awaiting.snapshot.task_readiness.awaiting_confirmation_count==1
+    assert awaiting.snapshot.task_readiness.effective_completion_count==0
+    assert awaiting.snapshot.next_review=="TASK_CONFIRMATION_REVIEW"
+    assert not awaiting.snapshot.reviewable and not awaiting.snapshot.additional_branch_candidate
+    confirm_done(dsn,user,instance,conv,first,report.version,report.report_id)
+    ready=plan(dsn,user,instance,parent)
+    assert ready.snapshot.task_readiness.actionable_user_count==1
+    assert ready.snapshot.task_readiness.effective_completion_count==1
+    assert ready.snapshot.task_readiness.independently_verified_count==0
+    accept_plan(dsn,user,instance,plan_command(dsn,user,instance,conv,ready,"SUFFICIENT_FOR_NOW"))
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        source=conn.execute("SELECT source_turn_id FROM task_outcome_reports WHERE report_id=%s",
+                            (report.report_id,)).fetchone()[0]
+    saved=link_memory(dsn,user,instance,conv,source)
+    before=version(dsn,user,instance,parent)
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    stale=plan(dsn,user,instance,parent)
+    assert version(dsn,user,instance,parent)==before
+    assert stale.review_state=="REASSESSMENT_REQUIRED"
+    assert stale.snapshot.task_readiness.state=="EVIDENCE_REVIEW"
+    assert stale.snapshot.task_readiness.reassessment_count==1
+    assert stale.snapshot.task_readiness.actionable_user_count==0
+    assert stale.snapshot.next_review=="TASK_EVIDENCE_REVIEW"
+    assert not stale.snapshot.reviewable and not stale.snapshot.parent_outcome_assessed
+
+
+def test_task_plan_all_confirmed_is_not_goal_achievement(dsn):
+    from test_phase3_tasks import make_task,report_done,confirm_done
+    user,instance,conv,(parent,)=setup(dsn,1)
+    task,_,_=make_task(dsn,user,instance,conv,parent,version(dsn,user,instance,parent))
+    report=report_done(dsn,user,instance,conv,task,1)
+    confirm_done(dsn,user,instance,conv,task,report.version,report.report_id)
+    view=plan(dsn,user,instance,parent)
+    assert view.snapshot.task_readiness.state=="ALL_EFFECTIVELY_COMPLETE"
+    assert view.snapshot.task_readiness.effective_completion_count==1
+    assert view.snapshot.task_readiness.independently_verified_count==0
+    assert view.snapshot.reviewable and not view.snapshot.additional_branch_candidate
+    accept_plan(dsn,user,instance,plan_command(dsn,user,instance,conv,view,"SUFFICIENT_FOR_NOW"))
+    assert plan(dsn,user,instance,parent).review_state=="CURRENT"
+    assert call(dsn,list_goals,actor(user),instance)[0].status=="ACTIVE"
+    assert not view.snapshot.parent_outcome_assessed and not view.snapshot.dispatch_authorized
+
+
+def test_unchecked_agent_task_stops_parent_expansion_without_blocking_independent_work(dsn):
+    from test_phase3_tasks import make_task
+    from persona_agent.task_state import list_tasks
+    user,instance,conv,(parent,independent)=setup(dsn,2)
+    child=create_planning_goal(dsn,user,instance,conv,"inspect damaged part",parent=parent)
+    accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,parent,child))
+    make_task(dsn,user,instance,conv,child,version(dsn,user,instance,child),
+              executor="AGENT",capability="browser.search")
+    other,_,_=make_task(dsn,user,instance,conv,independent,version(dsn,user,instance,independent))
+    view=plan(dsn,user,instance,parent)
+    readiness=view.snapshot.branches[0].task_readiness
+    assert readiness.state=="BLOCKED" and readiness.blocked_count==1
+    assert readiness.actionable_user_count==0
+    assert "CAPABILITY_AND_PERMISSION_UNCHECKED" in readiness.blocker_reasons
+    assert not readiness.dispatch_authorized
+    assert view.snapshot.next_review=="TASK_BLOCKED_REVIEW"
+    assert not view.snapshot.reviewable and not view.snapshot.additional_branch_candidate
+    with pytest.raises(VersionConflict,match="requires reassessment"):
+        accept_plan(dsn,user,instance,plan_command(dsn,user,instance,conv,view,"SUFFICIENT_FOR_NOW"))
+    assert call(dsn,list_tasks,actor(user),instance,independent)[0].task_id==other
+    assert call(dsn,list_tasks,actor(user),instance,independent)[0].actionable
+
+
+def test_task_plan_budget_rejects_truncation_across_branches(dsn,monkeypatch):
+    import persona_agent.goal_planning as planning
+    from test_phase3_tasks import make_task
+    user,instance,conv,(parent,)=setup(dsn,1)
+    for title in ("inspect part","prepare tools"):
+        child=create_planning_goal(dsn,user,instance,conv,title,parent=parent)
+        accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,parent,child))
+        make_task(dsn,user,instance,conv,child,version(dsn,user,instance,child))
+    monkeypatch.setattr(planning,"_MAX_PLAN_TASKS",1)
+    with pytest.raises(VersionConflict,match="Task review budget exceeded"):
+        plan(dsn,user,instance,parent)
+    assert plan(dsn,user,instance,child).snapshot.task_readiness.task_count==1
