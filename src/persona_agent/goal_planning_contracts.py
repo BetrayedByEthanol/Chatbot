@@ -29,6 +29,10 @@ class GoalPlanBranch(BaseModel):
     existing_work:bool
     pending_review:bool
     has_children:bool
+    subplan_review_state:Literal["UNREVIEWED","REASSESSMENT_REQUIRED",
+                                 "CURRENT_SUFFICIENT","CURRENT_GAP"]|None=None
+    subplan_review_id:UUID|None=None
+    subplan_snapshot_sha256:str|None=Field(default=None,pattern=r"^[0-9a-f]{64}$")
 
 
 class GoalPlanSnapshot(BaseModel):

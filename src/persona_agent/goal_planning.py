@@ -20,6 +20,10 @@ from .task_state import _graph_read_lock
 from .workflow_evidence import lock_scope,require_command_source,source_current
 
 
+# Explicit plan review is bounded independently of lifetime tree size.
+_MAX_PLAN_NODES=32
+
+
 def _scope(goal):
     return goal["goal_id"],goal["user_id"],goal["instance_id"]
 
@@ -35,23 +39,42 @@ def _children(cur,actor,instance_id,goal_id):
     return ids
 
 
+def _subtree(cur,actor,instance_id,goal_id):
+    """Bounded structural inventory; do not lock incrementally while traversing."""
+    pending=[goal_id]
+    seen={goal_id}
+    children={}
+    for gid in pending:
+        branch_ids=_children(cur,actor,instance_id,gid)
+        if any(child in seen for child in branch_ids):
+            raise VersionConflict("Goal planning subtree requires reassessment")
+        if len(seen)+len(branch_ids)>_MAX_PLAN_NODES:
+            raise VersionConflict("Goal planning subtree exceeds review budget; review a smaller branch")
+        children[gid]=branch_ids
+        seen.update(branch_ids)
+        pending.extend(branch_ids)
+    return children
+
+
 def _prepare(cur,actor,instance_id,goal_id,*,write):
     # Shared Task/relationship graph, one sorted Goal union (ancestry,
-    # direct branches, transitive prerequisites), then Memory. Never hold
+    # bounded subtree, transitive prerequisites), then Memory. Never hold
     # a Goal row and acquire a second, unsorted branch or Operation lock.
     _graph_read_lock(cur,actor,instance_id)
     _graph_lock(cur,actor,instance_id,read=True)
     chain=_read_lineage(cur,actor,instance_id,goal_id)
     root=chain[-1]["goal_id"]
     edges,prerequisites=_dependency_edges(cur,actor.user_id,instance_id,root)
-    children=_children(cur,actor,instance_id,goal_id)
+    subtree=_subtree(cur,actor,instance_id,goal_id)
     lineage,goals=_lock_lineage_with_goals(cur,actor,instance_id,chain,write=write,
-        additional_ids=(*children,*prerequisites))
-    if _children(cur,actor,instance_id,goal_id)!=children:
+        additional_ids=(*subtree,*prerequisites))
+    if _subtree(cur,actor,instance_id,goal_id)!=subtree:
         raise VersionConflict("Goal planning branches changed; reread")
-    if any(goals[gid]["parent_goal_id"]!=goal_id for gid in children):
+    if any(goals[child]["parent_goal_id"]!=parent
+           or goals[child]["depth"]!=goals[parent]["depth"]+1
+           for parent,children in subtree.items() for child in children):
         raise VersionConflict("Goal planning branch identity changed")
-    return lineage,goals,children,(root,edges,prerequisites)
+    return lineage,goals,subtree[goal_id],(root,edges,prerequisites,subtree)
 
 
 def _work(cur,goal,*,ignore_proposal_id=None):
@@ -116,14 +139,38 @@ def _branch(cur,actor,lineage,child,dependency,now):
         has_children=work["children"])
 
 
-def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_proposal_id=None):
+def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_proposal_id=None,
+              dependency=None,now=None):
     goal=lineage[0]
-    root,edges,prerequisites=dependency_context
-    dependency=_project_readiness(cur,actor,root,edges,prerequisites,goals)
+    root,edges,prerequisites,subtree=dependency_context
+    if dependency is None:
+        dependency=_project_readiness(cur,actor,root,edges,prerequisites,goals)
     alignment,reason,versions=goal_alignment(cur,actor.user_id,goal["instance_id"],goal["goal_id"])
-    cur.execute("SELECT clock_timestamp() AS now")
-    now=cur.fetchone()["now"]
-    branches=tuple(_branch(cur,actor,lineage,goals[gid],dependency,now) for gid in children)
+    if now is None:
+        cur.execute("SELECT clock_timestamp() AS now")
+        now=cur.fetchone()["now"]
+    branches=[]
+    for gid in children:
+        child=goals[gid]
+        branch=_branch(cur,actor,lineage,child,dependency,now)
+        # A nonleaf's structural existence does not establish sufficient
+        # coverage. Recursively pin its current explicitly reviewed plan;
+        # use the same locked Goal union, dependency and time projection.
+        if (subtree[gid] and branch.status=="ACTIVE"
+            and branch.alignment_reason=="VALIDATED"
+            and branch.contribution_state in ("CURRENT","DELEGATED_CURRENT")):
+            nested=_snapshot(cur,actor,(child,*lineage),goals,subtree[gid],
+                             dependency_context,dependency=dependency,now=now)
+            encoded=_encode(nested)
+            row=_latest(cur,child)
+            current=_current(cur,child,row,nested,encoded)
+            state=("CURRENT_SUFFICIENT" if current and row["decision"]=="SUFFICIENT_FOR_NOW"
+                   else "CURRENT_GAP" if current else "REASSESSMENT_REQUIRED" if row else "UNREVIEWED")
+            branch=branch.model_copy(update={"subplan_review_state":state,
+                "subplan_review_id":row["review_id"] if row else None,
+                "subplan_snapshot_sha256":_digest(encoded)})
+        branches.append(branch)
+    branches=tuple(branches)
     work=_work(cur,goal,ignore_proposal_id=ignore_proposal_id)
     slots=_MAX_CHILDREN-len(children)
     report_id=_latest_evidence_id(cur,goal)
@@ -147,6 +194,10 @@ def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_propo
         next_review="PENDING_REVIEW"
     elif unresolved:
         next_review="CONTRIBUTION_REVIEW"
+    elif any(b.subplan_review_state not in (None,"CURRENT_SUFFICIENT") for b in branches):
+        # Resolve existing deeper work before certifying or expanding this
+        # parent. A recorded nested gap is not a license for another branch.
+        next_review="REVIEW_SUBPLAN"
     elif work["existing_work"]:
         next_review="EXISTING_WORK_REVIEW"
     elif goal["depth"]>=_MAX_SUBGOAL_DEPTH:
@@ -169,8 +220,15 @@ def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_propo
 
 
 def _encode(snapshot):
-    return json.dumps(snapshot.model_dump(mode="json"),sort_keys=True,
-                      separators=(",",":"),ensure_ascii=False)
+    data=snapshot.model_dump(mode="json")
+    # Keep existing direct-only review digests byte-for-byte compatible.
+    # Older coverage of a nonleaf deliberately becomes stale: it lacked
+    # recursive proof. Do not silently reinterpret its approved snapshot.
+    for branch in data["branches"]:
+        for key in ("subplan_review_state","subplan_review_id","subplan_snapshot_sha256"):
+            if branch[key] is None:
+                del branch[key]
+    return json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=False)
 
 
 def _digest(encoded):
@@ -204,7 +262,7 @@ def _current(cur,goal,row,snapshot,encoded):
 
 
 def read_goal_plan(connection,actor,instance_id,goal_id):
-    """Read one bounded parent/direct-branch plan, never expand it implicitly."""
+    """Read bounded recursive coverage pins, never expand the plan implicitly."""
     require_idle(connection)
     _require_actor(actor)
     with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:

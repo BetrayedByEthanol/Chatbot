@@ -300,3 +300,99 @@ def test_workflow_evidence_fixture_links_distinct_turns_without_cross_withdrawal
     assert not current(first.turn_id) and current(second.turn_id)
     invalidate(dsn,user,instance,b,"EXPIRE")
     assert not current(second.turn_id)
+
+
+def test_recursive_plan_requires_current_nested_coverage_and_pins_deeper_evidence(dsn):
+    user,instance,conv,(parent,independent)=setup(dsn,2)
+    child=create_planning_goal(dsn,user,instance,conv,"inspect damaged part",parent=parent)
+    accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,parent,child))
+    grandchild=create_planning_goal(dsn,user,instance,conv,"inspect mounting screws",parent=child)
+    nested_edge=authorize(dsn,user,instance,contribution_command(dsn,user,instance,conv,child,grandchild))
+    accepted_edge=call(dsn,review_goal_contribution,actor(user),nested_edge)
+    view=plan(dsn,user,instance,parent)
+    assert view.snapshot.next_review=="REVIEW_SUBPLAN"
+    assert not view.snapshot.reviewable and not view.snapshot.additional_branch_candidate
+    assert view.snapshot.branches[0].subplan_review_state=="UNREVIEWED"
+    with pytest.raises(VersionConflict,match="requires reassessment"):
+        accept_plan(dsn,user,instance,plan_command(dsn,user,instance,conv,view,"SUFFICIENT_FOR_NOW"))
+    nested=plan(dsn,user,instance,child)
+    gap=accept_plan(dsn,user,instance,plan_command(dsn,user,instance,conv,nested,"ADDITIONAL_BRANCH_NEEDED"))
+    view=plan(dsn,user,instance,parent)
+    assert view.snapshot.branches[0].subplan_review_id==gap.entity_id
+    assert view.snapshot.branches[0].subplan_review_state=="CURRENT_GAP"
+    assert not view.snapshot.additional_branch_candidate
+    sufficient=accept_plan(dsn,user,instance,plan_command(dsn,user,instance,conv,
+                           plan(dsn,user,instance,child),"SUFFICIENT_FOR_NOW"))
+    view=plan(dsn,user,instance,parent)
+    assert view.snapshot.reviewable
+    branch=view.snapshot.branches[0]
+    assert branch.subplan_review_state=="CURRENT_SUFFICIENT"
+    assert branch.subplan_review_id==sufficient.entity_id
+    root_review=accept_plan(dsn,user,instance,plan_command(dsn,user,instance,conv,view,"SUFFICIENT_FOR_NOW"))
+    assert plan(dsn,user,instance,parent).review_state=="CURRENT"
+    parent_version=version(dsn,user,instance,parent)
+    child_version=version(dsn,user,instance,child)
+    saved=link_memory(dsn,user,instance,conv,nested_edge.approval_turn_id)
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    stale=plan(dsn,user,instance,parent)
+    assert version(dsn,user,instance,parent)==parent_version
+    assert version(dsn,user,instance,child)==child_version
+    assert stale.latest_review_id==root_review.entity_id
+    assert stale.review_state=="REASSESSMENT_REQUIRED"
+    assert stale.accepted_coverage_decision is None
+    assert stale.snapshot.branches[0].subplan_review_state=="REASSESSMENT_REQUIRED"
+    assert stale.snapshot.branches[0].subplan_snapshot_sha256!=branch.subplan_snapshot_sha256
+    assert stale.snapshot.next_review=="REVIEW_SUBPLAN"
+    assert not stale.snapshot.additional_branch_candidate
+    assert alignment_projection(dsn,user,instance,child)[:2]==("ELIGIBLE","VALIDATED")
+    assert alignment_projection(dsn,user,instance,grandchild)[0]=="REVIEW"
+    assert alignment_projection(dsn,user,instance,independent)[:2]==("ELIGIBLE","VALIDATED")
+    accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,child,grandchild,
+                        previous=accepted_edge.entity_id))
+    accept_plan(dsn,user,instance,plan_command(dsn,user,instance,conv,
+                plan(dsn,user,instance,child),"SUFFICIENT_FOR_NOW"))
+    fresh=plan(dsn,user,instance,parent)
+    assert fresh.review_state=="REASSESSMENT_REQUIRED" and fresh.snapshot.reviewable
+    accept_plan(dsn,user,instance,plan_command(dsn,user,instance,conv,fresh,"SUFFICIENT_FOR_NOW"))
+    assert plan(dsn,user,instance,parent).review_state=="CURRENT"
+    assert not plan(dsn,user,instance,parent).snapshot.parent_outcome_assessed
+
+
+def test_recursive_plan_budget_stops_without_partial_coverage(dsn,monkeypatch):
+    import persona_agent.goal_planning as planning
+    user,instance,conv,(parent,)=setup(dsn,1)
+    child=create_planning_goal(dsn,user,instance,conv,"inspect damaged part",parent=parent)
+    accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,parent,child))
+    grandchild=create_planning_goal(dsn,user,instance,conv,"inspect mounting screws",parent=child)
+    accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,child,grandchild))
+    monkeypatch.setattr(planning,"_MAX_PLAN_NODES",2)
+    with pytest.raises(VersionConflict,match="subtree exceeds review budget"):
+        plan(dsn,user,instance,parent)
+    assert plan(dsn,user,instance,child).snapshot.reviewable
+
+
+def test_child_strategy_selection_requires_fresh_contribution_not_global_suspension(dsn):
+    from test_mvp06d_strategy_research import select_command
+    from persona_agent.goal_state import select_goal_strategy
+    user,instance,conv,(parent,independent)=setup(dsn,2)
+    child=create_planning_goal(dsn,user,instance,conv,"inspect damaged part",parent=parent)
+    initial=accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,parent,child))
+    sibling=create_planning_goal(dsn,user,instance,conv,"prepare tools",parent=parent)
+    accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,parent,sibling))
+    original=plan(dsn,user,instance,parent).snapshot
+    source=goals.turn(dsn,user,instance,conv,"Try planning meals on Sundays")
+    strategy,_=goals.strategy(dsn,user,instance,conv,source,child,"Alternative approach")
+    assert alignment_projection(dsn,user,instance,child)[:2]==("ELIGIBLE","VALIDATED")
+    call(dsn,select_goal_strategy,actor(user),select_command(dsn,user,instance,conv,child,strategy,
+                                                          version(dsn,user,instance,child)))
+    assert alignment_projection(dsn,user,instance,child)[0]=="REVIEW"
+    assert alignment_projection(dsn,user,instance,sibling)[:2]==("ELIGIBLE","VALIDATED")
+    assert alignment_projection(dsn,user,instance,independent)[:2]==("ELIGIBLE","VALIDATED")
+    stale=plan(dsn,user,instance,parent).snapshot
+    assert stale.next_review=="CONTRIBUTION_REVIEW"
+    assert next(b for b in stale.branches if b.goal_id==child).contribution_state=="REASSESSMENT_REQUIRED"
+    assert (stale.desired_outcome,stale.success_criterion)==(original.desired_outcome,original.success_criterion)
+    accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,parent,child,
+                        previous=initial.entity_id))
+    assert alignment_projection(dsn,user,instance,child)[:2]==("ELIGIBLE","VALIDATED")
+    assert plan(dsn,user,instance,parent).snapshot.reviewable
