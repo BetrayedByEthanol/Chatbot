@@ -39,7 +39,28 @@ def require_external_stage(cur,op):
     # Foreground-admitted P1 lookup is allowed to finish in the same selected
     # generation in Background, consistent with P0 FOREGROUND_ASYNC policy.
     actor=TrustedActor(user_id=job["user_id"],source_id="external.research.gate")
-    lineage=_locked_lineage(cur,actor,job["instance_id"],job["goal_id"],write=False)
+    cur.execute(
+        """SELECT * FROM goal_research_task_grants
+           WHERE research_id=%s AND user_id=%s AND instance_id=%s AND goal_id=%s""",
+        (job["research_id"],job["user_id"],job["instance_id"],job["goal_id"]))
+    grant=cur.fetchone()
+    task_stage=None
+    if grant is None:
+        if op.get("task_id") is not None or op.get("input_versions") or "task_id" in job["payload"]:
+            raise PermissionDenied("research operation lacks exact Task grant")
+        lineage=_locked_lineage(cur,actor,job["instance_id"],job["goal_id"],write=False)
+    else:
+        if (op.get("task_id")!=grant["task_id"]
+                or op.get("input_versions")!={"task":grant["task_version"]}
+                or job["payload"].get("task_id")!=str(grant["task_id"])
+                or job["payload"].get("task_version")!=grant["task_version"]
+                or job["payload"].get("context_review_sha256")!=digest(grant["context_review"])):
+            raise PermissionDenied("research operation Task grant mismatch")
+        from .goal_research_task import lock_research_task
+        task_stage=lock_research_task(cur,actor,job["instance_id"],job["goal_id"],grant["task_id"],
+                                      grant["task_version"],job["query"])
+        lineage=task_stage[1]
+    job["_task_stage"]=task_stage
     if (lineage[0]["version"]!=job["goal_version"]
             or any(g["status"]!="ACTIVE" or g["creation_authority"]!="USER_APPROVED" for g in lineage)):
         raise VersionConflict("external research goal or ancestry changed")
@@ -57,6 +78,10 @@ def require_external_evidence(cur,stage):
         raise VersionConflict("external research goal evidence requires reassessment")
     require_source_current(cur,job["user_id"],job["instance_id"],job["source_conversation_id"],
                            job["source_turn_id"],job["approval_turn_id"])
+    if job.get("_task_stage") is not None:
+        from .goal_research_task import require_task_evidence
+        require_task_evidence(cur,TrustedActor(user_id=job["user_id"],source_id="external.research.gate"),
+                              job["instance_id"],job["_task_stage"])
 
 
 def require_attempt_result(cur,op,reference):

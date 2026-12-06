@@ -71,7 +71,7 @@ class EnqueueOperation(BaseModel):
     timeout_seconds: int = Field(default=300, ge=1, le=86400)
     max_attempts: int = Field(default=3, ge=1, le=30)
     input_versions: dict[str, int] = Field(default_factory=dict)
-    task_id: UUID | None = None  # Registered ProcedureRun/Task gate.
+    task_id: UUID | None = None  # Registered Procedure or research Task gate.
 
     @model_validator(mode="after")
     def validate_operation(self):
@@ -81,19 +81,22 @@ class EnqueueOperation(BaseModel):
         expected_resources=({RESEARCH_RESOURCE:1} if self.operation_type==RESEARCH_OPERATION
                             else {RESEARCH_RESOURCE:1,SYNTHESIS_RESOURCE:1})
         expected_timeout=60 if self.operation_type==RESEARCH_OPERATION else 180
+        research_task=self.operation_type==RESEARCH_OPERATION and self.task_id is not None
         if self.operation_type in RESEARCH_OPERATIONS and (
             self.origin is not Origin.USER or self.execution_policy is not Policy.FOREGROUND_ASYNC
             or self.priority_class is not Priority.P1 or self.effect_class is not EffectClass.READ_ONLY
             or self.resources!=expected_resources or self.capabilities!=(self.operation_type,)
-            or self.dependencies or self.task_id is not None or self.input_versions
+            or self.dependencies
+            or (not research_task and (self.task_id is not None or self.input_versions))
+            or (research_task and (set(self.input_versions)!={"task"} or self.input_versions["task"]<1))
             or self.eligible_at is not None or self.deadline is not None
             or self.timeout_seconds!=expected_timeout or self.max_attempts!=1
             or self.concurrency_group!=f"external-research:{self.instance_id}"
             or self.idempotency_key!=f"external-research:{self.operation_id}"):
             raise ValueError("external research operation must match the registered research gate")
         agent_step=self.operation_type==PROCEDURE_AGENT_OPERATION
-        if self.task_id is not None and not agent_step:
-            raise ValueError("task-owned operations require the registered procedure gate")
+        if self.task_id is not None and not (agent_step or research_task):
+            raise ValueError("task-owned operations require the registered procedure gate or research Task gate")
         if agent_step:
             # P4-04 adds ONLY a separately approved GOAL/P2 single-epoch
             # variant of the preexisting READ_ONLY registered tool.
@@ -145,7 +148,7 @@ class EnqueueOperation(BaseModel):
             raise ValueError("negative dependency version")
         permitted_versions=(
             {"task","procedure_run","procedure_step"}
-            if agent_step else {"persona_instance"}
+            if agent_step else {"task"} if research_task else {"persona_instance"}
         )
         if set(self.input_versions) - permitted_versions:
             raise ValueError("unknown input version owner")

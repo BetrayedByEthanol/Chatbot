@@ -26,7 +26,7 @@ from .runtime import (
     _fingerprint,
 )
 from .tool_contracts import PROCEDURE_AGENT_OPERATION, SLOW_TOOL, RESOURCE_KEY
-from .external_research_contracts import RESEARCH_OPERATIONS
+from .external_research_contracts import RESEARCH_OPERATION,RESEARCH_OPERATIONS
 from .procedure_agent_gate import (
     require_procedure_agent_gate,require_execution_goal_dependencies,
 )
@@ -351,7 +351,8 @@ def enqueue_operation(
                 external_stage=require_external_stage(cur,{
                     "operation_id":command.operation_id,"user_id":actor.user_id,
                     "instance_id":command.instance_id,"selection_generation":command.expected_generation,
-                    "operation_type":command.operation_type,
+                    "operation_type":command.operation_type,"task_id":command.task_id,
+                    "input_versions":command.input_versions,
                 })
 
             # Check mutable input versions only for a NEW admission, after
@@ -721,7 +722,7 @@ def claim_operation(
                             if cur.fetchone() is not None:
                                 deferred.add(displaced["operation_id"])
                         continue
-                    if op["task_id"] is not None and op["operation_type"]!=PROCEDURE_AGENT_OPERATION:
+                    if op["task_id"] is not None and op["operation_type"] not in (PROCEDURE_AGENT_OPERATION,RESEARCH_OPERATION):
                         cur.execute("ROLLBACK TO SAVEPOINT claim_candidate")
                         cur.execute("RELEASE SAVEPOINT claim_candidate")
                         continue

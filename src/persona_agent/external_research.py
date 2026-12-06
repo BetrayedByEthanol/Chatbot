@@ -11,7 +11,7 @@ from psycopg.rows import dict_row
 from .conversation import _require_actor
 from .goal_contracts import (
     ResearchExternalStrategiesCommand,ProposeExternalResearchStrategyCommand,
-    ExternalResearchPin,GoalCommandResult,ProposeSynthesizedStrategyCommand,
+    ExternalResearchPin,GoalCommandResult,ProposeSynthesizedStrategyCommand,ResearchGoalTaskCommand,
 )
 from .goal_state import _command,_publish,_read_selected
 from .goal_outcome import _locked_lineage,_goal_source_current
@@ -34,14 +34,21 @@ from .workflow_evidence import lock_scope
 
 def stage_external_research(connection,actor,command:ResearchExternalStrategiesCommand):
     """Stage exact approved query; no provider call or scheduler mutation."""
-    if type(command) is not ResearchExternalStrategiesCommand:
+    if type(command) not in (ResearchExternalStrategiesCommand,ResearchGoalTaskCommand):
         raise TypeError("validated external research command required")
     _require_actor(actor)
     if actor.application_session_id is not None:
         raise PermissionDenied("application session has no durable research admission grant")
 
     def apply(cur,who,cmd,receipt):
-        lineage=_locked_lineage(cur,who,cmd.instance_id,cmd.goal_id,write=False)
+        task_stage=None
+        if type(cmd) is ResearchGoalTaskCommand:
+            from .goal_research_task import lock_research_task
+            task_stage=lock_research_task(cur,who,cmd.instance_id,cmd.goal_id,cmd.task_id,
+                                         cmd.expected_task_version,cmd.query,staging=True)
+            lineage=task_stage[1]
+        else:
+            lineage=_locked_lineage(cur,who,cmd.instance_id,cmd.goal_id,write=False)
         if (lineage[0]["version"]!=cmd.expected_goal_version
                 or any(g["status"]!="ACTIVE" or g["creation_authority"]!="USER_APPROVED" for g in lineage)):
             raise VersionConflict("research requires a current directly approved active goal lineage")
@@ -53,6 +60,9 @@ def stage_external_research(connection,actor,command:ResearchExternalStrategiesC
             "goal_version":cmd.expected_goal_version,"provider":cmd.provider,
             "query_sha256":digest(cmd.query),"source_turn_id":str(cmd.evidence_turn_id),
             "approval_turn_id":str(cmd.approval_turn_id),"dispatch_authorized":False,
+            **({"task_id":str(cmd.task_id),"task_version":cmd.expected_task_version,
+                "context_review_sha256":digest(cmd.context_review)}
+               if task_stage is not None else {}),
         },receipt)
         cur.execute(
             """INSERT INTO external_strategy_research(
@@ -62,8 +72,18 @@ def stage_external_research(connection,actor,command:ResearchExternalStrategiesC
             (cmd.research_id,cmd.goal_id,who.user_id,cmd.instance_id,cmd.expected_goal_version,
              cmd.expected_generation,cmd.provider,cmd.query,cmd.conversation_id,
              cmd.evidence_turn_id,cmd.approval_turn_id,event))
+        if task_stage is not None:
+            cur.execute(
+                """INSERT INTO goal_research_task_grants(
+                       research_id,task_id,goal_id,user_id,instance_id,task_version,context_review)
+                   VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+                (cmd.research_id,cmd.task_id,cmd.goal_id,who.user_id,cmd.instance_id,
+                 cmd.expected_task_version,cmd.context_review))
         lock_scope(cur,who.user_id,cmd.instance_id)
         _current_approval(cur,who,cmd)
+        if task_stage is not None:
+            from .goal_research_task import require_task_evidence
+            require_task_evidence(cur,who,cmd.instance_id,task_stage)
         if any(not _goal_source_current(cur,g) for g in lineage):
             raise VersionConflict("external research goal evidence requires reassessment")
         return GoalCommandResult(goal_id=cmd.goal_id,goal_version=cmd.expected_goal_version,
@@ -73,11 +93,14 @@ def stage_external_research(connection,actor,command:ResearchExternalStrategiesC
 
 def research_operation(command:ResearchExternalStrategiesCommand):
     """Exact P0 admission shape; never inferred from provider content."""
+    task_fields=(dict(task_id=command.task_id,input_versions={"task":command.expected_task_version})
+                 if type(command) is ResearchGoalTaskCommand else {})
     return EnqueueOperation(operation_id=command.research_id,instance_id=command.instance_id,
         expected_generation=command.expected_generation,idempotency_key=f"external-research:{command.research_id}",
         operation_type=RESEARCH_OPERATION,effect_class=EffectClass.READ_ONLY,
         resources={RESEARCH_RESOURCE:1},capabilities=(RESEARCH_OPERATION,),
-        concurrency_group=f"external-research:{command.instance_id}",timeout_seconds=60,max_attempts=1)
+        concurrency_group=f"external-research:{command.instance_id}",timeout_seconds=60,max_attempts=1,
+        **task_fields)
 
 
 def request_external_research(connection,actor,command:ResearchExternalStrategiesCommand):
