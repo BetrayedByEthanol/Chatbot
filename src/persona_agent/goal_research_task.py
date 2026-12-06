@@ -91,6 +91,10 @@ def lock_research_task(cur,actor,instance_id,goal_id,task_id,version,query,*,sta
 def require_task_evidence(cur,actor,instance_id,stage):
     task,_,contexts=stage
     require_current(cur,actor.user_id,instance_id,"task_plan",task["task_id"])
+    cur.execute("SELECT research_task_reopened_version_current(%s,%s,%s,%s) AS eligible",
+                (actor.user_id,instance_id,task["task_id"],task["version"]))
+    if not cur.fetchone()["eligible"]:
+        raise VersionConflict("research Task reopening source requires reassessment")
     for context in contexts:
         require_dependency_admission(cur,actor,context)
 

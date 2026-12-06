@@ -124,6 +124,8 @@ class AgentTaskOutcomeAssessment(BaseModel):
             valid = self.proof is None and self.reason not in (
                 "CRITERION_MATCHED", "OUTPUT_MISMATCH",
             )
+        if isinstance(self.proof,ResearchTaskEvidencePin):
+            valid=valid and ((self.disposition=="MATCHED")==bool(self.proof.reference_count))
         if not valid:
             raise ValueError("outcome disposition, reason and evidence disagree")
         return self

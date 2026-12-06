@@ -59,6 +59,27 @@ ALTER TABLE task_agent_completion_reopenings
 ALTER TABLE goal_research_task_grants DROP CONSTRAINT goal_research_task_grants_task_id_key;
 ALTER TABLE goal_research_task_grants ADD CONSTRAINT research_task_version_unique UNIQUE(task_id,task_version);
 
+-- A renewed grant is valid only with the exact current correction of the
+-- preceding completed attempt. The first grant requires no correction.
+CREATE FUNCTION research_task_reopened_version_current(uid uuid,iid uuid,tid uuid,ver bigint)
+RETURNS boolean LANGUAGE sql AS $
+    WITH prior AS (
+        SELECT research_id FROM goal_research_task_grants
+        WHERE task_id=tid AND user_id=uid AND instance_id=iid AND task_version<ver
+        ORDER BY task_version DESC LIMIT 1
+    )
+    SELECT NOT EXISTS(SELECT 1 FROM prior)
+       OR EXISTS (
+           SELECT 1 FROM prior p
+           JOIN task_research_completions c ON c.operation_id=p.research_id
+             AND c.task_id=tid AND c.user_id=uid AND c.instance_id=iid
+           JOIN task_agent_completion_reopenings x ON x.completion_id=c.completion_id
+             AND x.task_id=c.task_id AND x.user_id=c.user_id AND x.instance_id=c.instance_id
+           WHERE x.task_version=ver
+             AND workflow_source_current(uid,iid,x.source_conversation_id,x.source_turn_id,x.approval_turn_id)
+       )
+$;
+
 -- Nonrecursive structural check. Used by the reference result predicate
 -- after a Task's status/version changes at acceptance. Do not call the
 -- external result predicate here: it calls this function in turn.
@@ -126,6 +147,7 @@ RETURNS boolean LANGUAGE sql AS $$
                    AND e.payload->>'task_id'=g.task_id::text AND e.payload->>'task_version'=g.task_version::text
                    AND e.payload->>'context_review_sha256'=encode(sha256(convert_to(g.context_review,'UTF8')),'hex')
                    AND NOT t.suspended
+                   AND research_task_reopened_version_current(uid,iid,t.task_id,g.task_version)
                    AND ((t.status='PLANNED' AND t.version=g.task_version)
                        OR EXISTS(SELECT 1 FROM task_research_completions c
                           WHERE c.operation_id=rid AND c.task_id=t.task_id AND c.user_id=uid AND c.instance_id=iid
