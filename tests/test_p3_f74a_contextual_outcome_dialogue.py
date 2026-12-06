@@ -201,8 +201,17 @@ def test_short_procedure_obstacle_and_long_dialogue_resume(dsn):
     fresh=uuid4()
     answer(dsn,user,instance,fresh,"I did it.",model=CasualModel())
     assert view(dsn,user,instance,run)==before
+    # Resume a blocked step through the existing diagnosis-first route.
+    # An explicit repeat, not a generic continuation, reissues its instruction.
+    from persona_agent.adaptive_procedure_guidance import diagnostic_prompt
     _,resumed=answer(dsn,user,instance,fresh,CONTINUE)
-    assert "Step 1" in resumed.text
+    assert resumed.text==diagnostic_prompt()
+    assert view(dsn,user,instance,run)==before
+    _,repeated=answer(dsn,user,instance,fresh,"Repeat this step.")
+    assert "Step 1 (BLOCKED)" in repeated.text
+    assert before.steps[0].step.instruction in repeated.text
+    assert before.steps[0].step.success_test in repeated.text
+    assert view(dsn,user,instance,run)==before
     answer(dsn,user,instance,fresh,"I did it.")
     assert view(dsn,user,instance,run).steps[0].status=="USER_REPORTED_DONE"
     answer(dsn,user,instance,fresh,"Yes.",model=CasualModel())
