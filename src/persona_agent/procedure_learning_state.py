@@ -40,7 +40,7 @@ def _latest_evaluation(cur, actor: TrustedActor, instance_id: UUID,
     return cur.fetchone()
 
 
-def _evaluate_apply(cur,actor,command,receipt):
+def _evaluate_apply(cur,actor,command,receipt,*,context_reference_response_id=None):
     """Procedure-owned evaluation body shared by typed and guided reports."""
     # Run row serialization prevents racing evaluations from inventing
     # independent revisions of the same evidence.
@@ -107,6 +107,8 @@ def _evaluate_apply(cur,actor,command,receipt):
         "reported_criteria":[{"position":p,"state":v} for p,v in sorted(reported.items())],
         "independently_verified":False,
         "task_or_goal_completed":False,
+        **({"context_reference_response_id":str(context_reference_response_id)}
+           if context_reference_response_id is not None else {}),
     },receipt)
     cur.execute(
         """INSERT INTO procedure_run_evaluations(

@@ -26,12 +26,14 @@ _ACTIONS={
     "confirm including the optional step":"CONFIRM_BRANCH_INCLUDE",
     "confirm skipping the optional step":"CONFIRM_BRANCH_SKIP",
     "help diagnose this step":"DIAGNOSE",
+    "confirm correcting this step":"CONFIRM_CORRECTION",
 }
 _OBSTACLE=re.compile(r"this step (?P<kind>failed|is blocked): (?P<detail>[^;\r\n\t]{10,250})",re.I)
 
 _BRANCH=re.compile(r"(?P<choice>include|skip) the optional step because (?P<detail>[^;?\r\n\t]{10,250})",re.I)
 _NATURAL_OBSTACLE=re.compile(r"(?P<kind>i couldn't complete this step because|i could not complete this step because|i am blocked on this step because|i'm blocked on this step because) (?P<detail>[^;?\r\n\t]{10,250})",re.I)
 _CAUSE=re.compile(r"the failure was caused by (?P<cause>incorrect input|the environment|an incomplete action|a method mismatch|an incorrect success check|an unknown cause): (?P<detail>[^;?\r\n\t]{10,250})",re.I)
+_CORRECTION=re.compile(r"correct this step: (?P<detail>[^;!?\r\n\t]{10,250})",re.I)
 _CAUSES={"incorrect input":"INCORRECT_INPUT","the environment":"ENVIRONMENT",
          "an incomplete action":"INCOMPLETE_USER_ACTION","a method mismatch":"METHOD_MISMATCH",
          "an incorrect success check":"INVALID_SUCCESS_CRITERIA","an unknown cause":"UNDETERMINED"}
@@ -63,6 +65,9 @@ def parse_guidance(text: str) -> GuidanceAction | None:
                                       cause=_CAUSES[match["cause"].casefold()])
             kind="BLOCKED" if "blocked" in match["kind"].casefold() else "FAILED"
             return GuidanceAction(kind,detail=detail)
+    correction=_CORRECTION.fullmatch(text)
+    if correction and len(correction["detail"].strip())>=10:
+        return GuidanceAction("CORRECTION",detail=correction["detail"].strip())
     obstacle=_OBSTACLE.fullmatch(text)
     if obstacle:
         detail=obstacle["detail"].strip()
@@ -89,6 +94,12 @@ _SHORT_OBSTACLE=re.compile(
     r"i couldn't do it because|i could not do it because|"
     r"i'm stuck because|i am stuck because) (?P<detail>[^;!?\r\n\t]{10,250})",re.I)
 
+# A diagnostic observation is not a classified cause. Only a current
+# delivered diagnostic question may give this generic statement meaning.
+_OBSERVATION=re.compile(
+    r"(?:i noticed|i observed|i'm not sure why it failed, but|i am not sure why it failed, but) "
+    r"(?P<detail>[^;!?\r\n\t]{10,250})",re.I)
+
 def parse_contextual_guidance(text: str) -> GuidanceAction | None:
     if not isinstance(text,str) or not 1<=len(text)<=300:
         return None
@@ -98,6 +109,10 @@ def parse_contextual_guidance(text: str) -> GuidanceAction | None:
     kind=_SHORT_REPORTS.get(text.casefold().rstrip(".!"))
     if kind:
         return GuidanceAction(kind,contextual=True)
+    observation=_OBSERVATION.fullmatch(text)
+    if observation and len(observation["detail"].strip())>=10:
+        return GuidanceAction("DIAGNOSIS_REPORT",detail=observation["detail"].strip(),
+                              cause="UNDETERMINED",contextual=True)
     match=_SHORT_OBSTACLE.fullmatch(text)
     if not match:
         return None

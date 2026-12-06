@@ -454,28 +454,31 @@ def acknowledge_procedure_instruction(connection: Connection, actor: TrustedActo
     )
 
 
+def _correct_step_apply(cur,actor,command,receipt):
+    # A corrected verified step can revoke a Task dependency. Acquire
+    # the graph writer fence before the run lock, as Task admission does.
+    _graph_lock(cur,actor,command.instance_id)
+    run,step=_step_admission(
+        cur,actor,command,allow_finished=True,
+        allow_inactive_correction=True,
+    )
+    if step["status"] in ("NOT_STARTED","NEEDS_REVIEW","AWAITING_DECISION","SKIPPED"):
+        raise VersionConflict("step has no current claim to correct")
+    if step["last_step_event_id"]!=command.superseded_step_event_id:
+        raise VersionConflict("step correction must cite the latest evidence")
+    return _evidence_step_event(
+        cur,actor,command,run,step,receipt,kind="CORRECTED",
+        after="NEEDS_REVIEW",detail=command.reason.strip(),
+        corrected_event_id=command.superseded_step_event_id,
+    )
+
+
 def correct_procedure_step(connection: Connection, actor: TrustedActor,
                            command: CorrectProcedureStepCommand) -> ProcedureRunResult:
     """Amend effective progress, preserving every old report/event."""
-    def apply(cur,receipt):
-        # A corrected verified step can revoke a Task dependency. Acquire
-        # the graph writer fence before the run lock, as Task admission does.
-        _graph_lock(cur,actor,command.instance_id)
-        run,step=_step_admission(
-            cur,actor,command,allow_finished=True,
-            allow_inactive_correction=True,
-        )
-        if step["status"] in ("NOT_STARTED","NEEDS_REVIEW","AWAITING_DECISION","SKIPPED"):
-            raise VersionConflict("step has no current claim to correct")
-        if step["last_step_event_id"]!=command.superseded_step_event_id:
-            raise VersionConflict("step correction must cite the latest evidence")
-        return _evidence_step_event(
-            cur,actor,command,run,step,receipt,kind="CORRECTED",
-            after="NEEDS_REVIEW",detail=command.reason.strip(),
-            corrected_event_id=command.superseded_step_event_id,
-        )
     return _command(
-        connection,actor,command,"procedure.run.step.correct.v1",apply,
+        connection,actor,command,"procedure.run.step.correct.v1",
+        lambda cur,receipt:_correct_step_apply(cur,actor,command,receipt),
         result_type=ProcedureRunResult,
     )
 

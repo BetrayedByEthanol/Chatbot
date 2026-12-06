@@ -27,7 +27,7 @@ class GoalDraft(BaseModel):
 class GoalDialogueAction:
     kind: Literal["PROPOSE","PROPOSE_GROUP","CONTEXTUAL_PROPOSE","COGNITIVE_PROPOSE","REFINE","CRITERION","APPROVE","REJECT",
                   "REPORT_PROGRESS","REPORT_OBSTACLE","REPORT_SUCCESS","LEARNING_RECALL",
-                  "STRATEGY_FEEDBACK","APPROVE_STRATEGY_FEEDBACK","LEARNING_SUPPORT"]
+                  "STRATEGY_FEEDBACK","APPROVE_STRATEGY_FEEDBACK","DECLINE_STRATEGY_FEEDBACK","LEARNING_SUPPORT"]
     outcome: str | None=None
     criterion: str | None=None
     drafts:tuple[GoalDraft,...]=()
@@ -144,12 +144,13 @@ _LEARNING=re.compile(
 # Named Goal and explicitly current approach, not generic conversational
 # praise/blame. A reported experience is not a reviewed outcome.
 _FEEDBACK=re.compile(
-    r"For my goal (?P<title>[^,;.!?\r\n\t]{1,120}), "
+    r"(?:Actually, )?For my goal (?P<title>[^,;.!?\r\n\t]{1,120}), "
     r"(?:my|the) current approach (?P<feedback>was helpful|was helpful but difficult|"
     r"was not helpful|made me uncomfortable)[.!]?",re.I)
 _FEEDBACK_KINDS={"was helpful":"HELPFUL","was helpful but difficult":"MIXED",
                  "was not helpful":"UNHELPFUL","made me uncomfortable":"DISCOMFORT"}
 APPROVE_FEEDBACK="Approve this strategy feedback."
+DECLINE_FEEDBACK="Don't attach this feedback to that window."
 _SUPPORT=re.compile(
     r"I(?:'m| am) struggling with my goal (?P<title>[^,;.!?\r\n\t]{1,120})[.!]?",re.I)
 
@@ -168,6 +169,8 @@ def parse_goal_dialogue(text: str) -> GoalDialogueAction | None:
         return GoalDialogueAction("LEARNING_SUPPORT",reference=support["title"].strip())
     if value.casefold().rstrip(".!")==APPROVE_FEEDBACK.casefold().rstrip(".!"):
         return GoalDialogueAction("APPROVE_STRATEGY_FEEDBACK")
+    if value.casefold().rstrip(".!")==DECLINE_FEEDBACK.casefold().rstrip(".!"):
+        return GoalDialogueAction("DECLINE_STRATEGY_FEEDBACK")
     report=_REPORT.fullmatch(value)
     if report:
         detail=report["detail"].strip().rstrip(".").strip()

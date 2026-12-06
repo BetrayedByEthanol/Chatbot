@@ -208,8 +208,9 @@ def test_feedback_without_reviewed_window_does_not_invent_outcome(dsn):
     assert _counts(dsn,goal)==(0,1,0)
     with psycopg.connect(dsn,autocommit=True) as conn:
         assert conn.execute(
-            "SELECT count(*) FROM goal_strategy_feedback_drafts WHERE source_turn_id=%s",
-            (source.turn_id,)).fetchone()==(0,)
+            """SELECT window_start_at,window_end_at,outcome_assessment_id,feedback
+               FROM goal_strategy_feedback_drafts WHERE source_turn_id=%s""",
+            (source.turn_id,)).fetchone()==(None,None,None,"DISCOMFORT")
 
 
 def test_leased_cognition_reflects_feedback_without_accepting_it(dsn):

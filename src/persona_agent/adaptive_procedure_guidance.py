@@ -198,11 +198,13 @@ def apply_diagnostic_dialogue(cur,actor,context,scoped,response_id,run,prior,cur
     try:
         with cur.connection.transaction():
             _command_in_transaction(cur,actor,cmd,"procedure.guidance.diagnosis.v1",
-                lambda c,receipt:_evaluate_apply(c,actor,cmd,receipt),
+                lambda c,receipt:_evaluate_apply(c,actor,cmd,receipt,
+                    context_reference_response_id=prior["response_id"] if action.contextual else None),
                 result_type=ProcedureLearningResult,requires_approval=False)
             _require_prior_response_current(cur,actor,context,prior)
     except (PermissionDenied,VersionConflict):
         return "The diagnostic evidence is no longer current. Review the obstacle again before recording a cause."
     _bind(cur,actor,context,response_id,run,"DIAGNOSIS",outstanding)
-    return ("Recorded your reported cause, not a verified diagnosis. "
-            +_REVIEW_TEXT[next_action]+" The step and method are unchanged.")
+    prefix=("Recorded your observation; the cause remains unclassified. " if action.contextual
+            else "Recorded your reported cause, not a verified diagnosis. ")
+    return (prefix+_REVIEW_TEXT[next_action]+" The step and method are unchanged.")
