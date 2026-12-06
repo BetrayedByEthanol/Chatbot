@@ -213,9 +213,10 @@ def validate_research_selection(cur,actor,command,record):
         lock_scope(cur,actor.user_id,command.instance_id)
         _current_approval(cur,actor,command)
         require_research_goal_evidence(cur,actor,command.instance_id,command.goal_id)
-        if not external_candidate_references(cur,record):
+        if not external_candidate_references(cur,record,for_suitability=True):
             raise VersionConflict("external research source unavailable; review strategy before selection")
-        return
+        from .research_suitability import require_suitability_for_selection
+        return require_suitability_for_selection(cur,actor,command,record)
     if _resolve_pins(cur,actor,command.instance_id,record["query"],
                      _pins(cur,record),lock=True) is None:
         raise VersionConflict("research source unavailable; review strategy before selection")
@@ -255,6 +256,8 @@ class StrategyComparisonItem:
     independently_verified_effectiveness:bool=False
     external_references:tuple[ResearchReference,...]=()
     synthesis_id:UUID|None=None
+    # Requirements, not a claim that the candidate has passed semantic review.
+    requires_contextual_suitability_review:bool=False
 
 
 @dataclass(frozen=True)
@@ -333,6 +336,8 @@ def compare_goal_strategies(connection,actor,instance_id,goal_id):
                 from .external_research import has_external_pins,external_candidate_references
                 external=bool(record and has_external_pins(cur,record))
                 references=external_candidate_references(cur,record) if external else ()
+                from .research_suitability import _task_bound
+                needs_context_review=bool(external and _task_bound(cur,record))
                 synthesis_id=None
                 if references:
                     # Keep comparisons bounded; source passages and claim
@@ -360,6 +365,6 @@ def compare_goal_strategies(connection,actor,instance_id,goal_id):
                                    "SOURCE_UNAVAILABLE" if record else "UNSOURCED"),
                     sources=sources or (),observations=observations,
                     observations_truncated=truncated,external_references=references,
-                    synthesis_id=synthesis_id))
+                    synthesis_id=synthesis_id,requires_contextual_suitability_review=needs_context_review))
             return StrategyComparison(goal_id,goal["version"],goal["desired_outcome"],
                 goal["success_criterion"],tuple(items),len(rows)>MAX_STRATEGIES)

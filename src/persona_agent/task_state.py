@@ -21,7 +21,7 @@ from .runtime import (
 from .task_contracts import (
     AddTaskDependencyCommand, CancelTaskCommand, ConfirmCancellationProvenanceCommand,
     ConfirmUserTaskCommand,
-    CorrectTaskOutcomeCommand, CreateTaskCommand, CreateRecurringTaskCommand, ReportTaskOutcomeCommand,
+    CorrectTaskOutcomeCommand, CreateTaskCommand, CreateRecurringTaskCommand, CreateGoalDrivenResearchTaskCommand, ReportTaskOutcomeCommand,
     SetTaskPriorityCommand, ReopenVerifiedAgentTaskCommand, TaskCommandResult, TaskUserCommand, TaskView,
     task_approval_phrase,
 )
@@ -383,6 +383,7 @@ def create_task(connection: Connection, actor: TrustedActor,
                 command: CreateTaskCommand) -> TaskCommandResult:
     def apply(cur, receipt):
         recurring=isinstance(command,CreateRecurringTaskCommand)
+        goal_research=isinstance(command,CreateGoalDrivenResearchTaskCommand)
         # Dependency achievement can consult Task evidence. Fence that
         # graph before the relationship graph and all Goal rows. Ordinary
         # task admissions share the graph fence; recurring allocation keeps
@@ -392,6 +393,9 @@ def create_task(connection: Connection, actor: TrustedActor,
             _graph_lock(cur,actor,command.instance_id)
         else:
             _graph_read_lock(cur,actor,command.instance_id)
+        if goal_research:
+            from .goal_research_proposal import lock_proposal_inputs,validate_proposal
+            research_inputs=lock_proposal_inputs(cur,actor,command.instance_id,command.goal_id)
         lineage,dependency_context=lock_dependency_admission(
             cur,actor,command.instance_id,command.goal_id)
         if any(g["status"]!="ACTIVE" for g in lineage):
@@ -399,6 +403,8 @@ def create_task(connection: Connection, actor: TrustedActor,
         goal=lineage[0]
         if goal["version"]!=command.expected_goal_version:
             raise VersionConflict("goal changed during task creation")
+        if goal_research:
+            research_proposal=validate_proposal(cur,actor,command,lineage,research_inputs)
         if recurring:
             from .goal_cycle import validate_recurring_task
             recurring_plan=validate_recurring_task(cur,actor,goal,command)
@@ -426,6 +432,10 @@ def create_task(connection: Connection, actor: TrustedActor,
             "task_id":str(command.task_id),"goal_id":str(command.goal_id),
             "executor":command.executor,
             "approval_turn_id":str(command.approval_turn_id),
+            **({"research_proposal_sha256":research_proposal.snapshot_sha256,
+                "research_reason":research_proposal.reason,
+                "learning_id":str(research_proposal.learning_id) if research_proposal.learning_id else None}
+               if goal_research else {}),
             **({"recurring_window_start":command.window_start.isoformat(),
                 "recurring_window_end":command.window_end.isoformat(),
                 "recurring_ordinal":command.ordinal} if recurring else {}),
@@ -472,6 +482,10 @@ def create_task(connection: Connection, actor: TrustedActor,
         # Goal version, event, outbox and receipt together.
         lock_scope(cur,actor.user_id,command.instance_id)
         require_dependency_admission(cur,actor,dependency_context)
+        if goal_research:
+            # Re-evaluate the exact pre-creation Goal and learning evidence,
+            # ignoring only the new Task in this transaction. No new locks.
+            validate_proposal(cur,actor,command,lineage,research_inputs,ignore_task_id=command.task_id)
         if recurring and local_calendar:
             # Recheck the approved draft/evidence at the late Memory fence,
             # excluding only the new slot in this uncommitted transaction.

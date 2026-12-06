@@ -27,7 +27,7 @@ class GoalDraft(BaseModel):
 class GoalDialogueAction:
     kind: Literal["PROPOSE","PROPOSE_GROUP","CONTEXTUAL_PROPOSE","COGNITIVE_PROPOSE","REFINE","CRITERION","APPROVE","REJECT",
                   "REPORT_PROGRESS","REPORT_OBSTACLE","REPORT_SUCCESS","LEARNING_RECALL",
-                  "STRATEGY_FEEDBACK","APPROVE_STRATEGY_FEEDBACK","DECLINE_STRATEGY_FEEDBACK","LEARNING_SUPPORT"]
+                  "STRATEGY_FEEDBACK","APPROVE_STRATEGY_FEEDBACK","DECLINE_STRATEGY_FEEDBACK","LEARNING_SUPPORT","RESEARCH_PROPOSAL"]
     outcome: str | None=None
     criterion: str | None=None
     drafts:tuple[GoalDraft,...]=()
@@ -160,6 +160,9 @@ def parse_goal_dialogue(text: str) -> GoalDialogueAction | None:
     value=text.strip().replace("’","'")
     if any(c in value for c in ("\r","\n","\t")):
         return None
+    research=re.fullmatch(r"Should we research alternatives for my goal (?P<title>[^.;!?\r\n\t]{1,120})\??",value,re.I)
+    if research and research["title"].strip():
+        return GoalDialogueAction("RESEARCH_PROPOSAL",reference=research["title"].strip())
     feedback=_FEEDBACK.fullmatch(value)
     if feedback and feedback["title"].strip():
         return GoalDialogueAction("STRATEGY_FEEDBACK",reference=feedback["title"].strip(),

@@ -138,6 +138,8 @@ def test_verified_research_completion_keeps_references_and_requires_separate_ado
     proposal=candidate(dsn,user,instance,conv,cmd,result.pins)
     call(dsn,propose_goal_strategy,actor(user),proposal)
     assert call(dsn,list_goals,actor(user),instance)[0].selected_strategy_id is None
+    from test_p3_f75c_goal_research_suitability import approve_suitability
+    approve_suitability(dsn,user,instance,conv,goal,proposal.strategy_id)
     call(dsn,select_goal_strategy,actor(user),select_command(
         dsn,user,instance,conv,goal,proposal.strategy_id,2))
     assert _views(dsn,user,instance,goal)[plan.task_id].effective_completion

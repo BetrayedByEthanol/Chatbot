@@ -307,8 +307,9 @@ def has_external_pins(cur,record):
     return cur.fetchone() is not None
 
 
-def external_candidate_references(cur,record):
-    cur.execute("SELECT strategy_research_usable(%s,%s,%s) AS eligible",
+def external_candidate_references(cur,record,*,for_suitability=False):
+    function=("strategy_research_source_only_usable" if for_suitability else "strategy_research_usable")
+    cur.execute(f"SELECT {function}(%s,%s,%s) AS eligible",
                 (record["user_id"],record["instance_id"],record["strategy_id"]))
     if not cur.fetchone()["eligible"]:
         return ()

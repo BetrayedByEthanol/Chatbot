@@ -57,6 +57,19 @@ class CreateTaskCommand(TaskUserCommand):
             raise ValueError("user task cannot declare an agent capability")
         return self
 
+class CreateGoalDrivenResearchTaskCommand(CreateTaskCommand):
+    """Explicit approval of an owner-derived research proposal, never disclosure."""
+    proposal_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    query: str = Field(min_length=2,max_length=100)
+
+    @field_validator("query")
+    @classmethod
+    def canonical_query(cls,value):
+        if not value.strip() or value!=value.strip() or any(ord(c)<32 or ord(c)==127 for c in value):
+            raise ValueError("research query must be canonical")
+        return value
+
+
 class CreateRecurringTaskCommand(CreateTaskCommand):
     """Explicit approval of one owner-derived occurrence in a UTC cycle."""
     window_start: date

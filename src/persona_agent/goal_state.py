@@ -29,7 +29,7 @@ from .goal_contracts import (
     SelectGoalStrategyCommand,SetGoalStatusCommand,StrategyView,ReviewGoalOutcomeCommand,
     DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
     SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
-    ReviewGoalLearningCommand,ReviewGoalContributionCommand,ReviewGoalPlanCommand,goal_action_approval_phrase,
+    ReviewGoalLearningCommand,ReviewGoalContributionCommand,ReviewGoalPlanCommand,ReviewResearchSuitabilityCommand,goal_action_approval_phrase,
 )
 from .operation_contracts import require_idle
 from .runtime import (
@@ -230,7 +230,7 @@ def _command_in_transaction(
         ResearchExternalStrategiesCommand,ResearchSynthesisCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
         SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
-        ReviewGoalLearningCommand,ReviewGoalContributionCommand,ReviewGoalPlanCommand,
+        ReviewGoalLearningCommand,ReviewGoalContributionCommand,ReviewGoalPlanCommand,ReviewResearchSuitabilityCommand,
     )):
         if conversational:
             from .goal_conversation import validate_conversational_approval
@@ -678,6 +678,9 @@ def propose_goal_strategy(
     def apply(cur,who,cmd,receipt):
         external=isinstance(cmd,ProposeExternalResearchStrategyCommand)
         researched=isinstance(cmd,ProposeResearchStrategyCommand)
+        if external:
+            from .task_state import _graph_read_lock
+            _graph_read_lock(cur,who,cmd.instance_id)
         if researched or external:
             goal=_locked_active_goal_ancestry(cur,who,cmd.instance_id,cmd.goal_id)
             if external:
@@ -738,13 +741,17 @@ def select_goal_strategy(
     def apply(cur,who,cmd,receipt):
         from .strategy_research import research_record,validate_research_selection
         research=research_record(cur,who,cmd.instance_id,cmd.goal_id,cmd.strategy_id)
+        if research:
+            from .task_state import _graph_read_lock
+            _graph_read_lock(cur,who,cmd.instance_id)
         goal=(_locked_active_goal_ancestry(cur,who,cmd.instance_id,cmd.goal_id)
               if research else _goal(cur,who,cmd.instance_id,cmd.goal_id))
         _version(goal,cmd.expected_goal_version)
         if goal["status"]!="ACTIVE":
             raise VersionConflict("goal not active for strategy selection")
+        suitability=None
         if research:
-            validate_research_selection(cur,who,cmd,research)
+            suitability=validate_research_selection(cur,who,cmd,research)
         elif research_record(cur,who,cmd.instance_id,cmd.goal_id,cmd.strategy_id):
             # A researched candidate committed while we waited for the
             # goal lock. Retry to acquire its full ancestry in stable order.
@@ -763,12 +770,22 @@ def select_goal_strategy(
         )
         current=cur.fetchone()
         if current is not None and current["strategy_id"]==cmd.strategy_id:
-            raise VersionConflict("candidate already selected for this goal")
+            # A stale pinned review requires a new exact review and explicit
+            # selection episode, not automatic resurrection of old advice.
+            if suitability is None:
+                raise VersionConflict("candidate already selected for this goal")
+            cur.execute("SELECT research_selection_review_current(%s,%s,%s) AS eligible",
+                        (who.user_id,cmd.instance_id,cmd.strategy_id))
+            if cur.fetchone()["eligible"]:
+                raise VersionConflict("candidate already selected for this goal")
         version=goal["version"]+1
         evt=_publish(cur,who,cmd.instance_id,"goal.strategy.selected.v1",{
             "goal_id":str(cmd.goal_id),"strategy_id":str(cmd.strategy_id),
             "goal_version":version,"source_turn_id":str(cmd.evidence_turn_id),
             "approval_turn_id":str(cmd.approval_turn_id),
+            **({"suitability_review_id":str(suitability["review_id"]),
+                "suitability_snapshot_sha256":suitability["snapshot_sha256"]}
+                if suitability is not None else {}),
         },receipt)
         cur.execute(
             """INSERT INTO goal_strategy_selections(

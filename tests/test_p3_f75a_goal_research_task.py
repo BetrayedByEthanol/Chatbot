@@ -154,6 +154,11 @@ def test_task_bound_research_uses_existing_worker_and_separate_candidate_approva
     selection=select_command(dsn,user,instance,conv,goal,proposal.strategy_id,2)
     with pytest.raises(PermissionDenied):
         call(dsn,select_goal_strategy,actor(user),selection.model_copy(update={"approval_turn_id":None}))
+    # F7.5c requires a current contextual review before Task-bound adoption.
+    with pytest.raises(VersionConflict,match="contextual suitability"):
+        call(dsn,select_goal_strategy,actor(user),selection)
+    from test_p3_f75c_goal_research_suitability import approve_suitability
+    approve_suitability(dsn,user,instance,conv,goal,proposal.strategy_id)
     call(dsn,select_goal_strategy,actor(user),selection)
     assert call(dsn,list_goals,actor(user),instance)[0].selected_strategy_id==proposal.strategy_id
     assert read(dsn,user,instance,cmd.research_id).references==(REFERENCE,)

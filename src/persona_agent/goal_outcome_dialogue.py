@@ -105,6 +105,17 @@ def apply_outcome_dialogue(cur,actor,context,scoped,action):
             else _adjacent_report(cur,actor,context))
     if target is None:
         return _UNBOUND,False
+    if action.kind=="RESEARCH_PROPOSAL":
+        from .goal_research_proposal import read_proposal_in_transaction,proposal_reply
+        try:
+            with cur.connection.transaction():
+                view=read_proposal_in_transaction(cur,actor,context.instance_id,target["goal_id"])
+                if (view.goal_version!=target["version"] or not source_current(cur,actor.user_id,
+                        context.instance_id,context.conversation_id,context.turn_id)):
+                    raise VersionConflict("research proposal source changed")
+                return proposal_reply(view),True
+        except VersionConflict:
+            return "The research proposal needs reassessment. No Task or external request was created.",False
     if action.kind in ("LEARNING_RECALL","LEARNING_SUPPORT"):
         support=action.kind=="LEARNING_SUPPORT"
         from .goal_learning import read_latest_dialogue_learning
