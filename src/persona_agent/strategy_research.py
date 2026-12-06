@@ -256,6 +256,8 @@ class StrategyComparisonItem:
     independently_verified_effectiveness:bool=False
     external_references:tuple[ResearchReference,...]=()
     synthesis_id:UUID|None=None
+    # Requirements, not a claim that the candidate has passed semantic review.
+    requires_contextual_suitability_review:bool=False
 
 
 @dataclass(frozen=True)
@@ -334,6 +336,8 @@ def compare_goal_strategies(connection,actor,instance_id,goal_id):
                 from .external_research import has_external_pins,external_candidate_references
                 external=bool(record and has_external_pins(cur,record))
                 references=external_candidate_references(cur,record) if external else ()
+                from .research_suitability import _task_bound
+                needs_context_review=bool(external and _task_bound(cur,record))
                 synthesis_id=None
                 if references:
                     # Keep comparisons bounded; source passages and claim
@@ -361,6 +365,6 @@ def compare_goal_strategies(connection,actor,instance_id,goal_id):
                                    "SOURCE_UNAVAILABLE" if record else "UNSOURCED"),
                     sources=sources or (),observations=observations,
                     observations_truncated=truncated,external_references=references,
-                    synthesis_id=synthesis_id))
+                    synthesis_id=synthesis_id,requires_contextual_suitability_review=needs_context_review))
             return StrategyComparison(goal_id,goal["version"],goal["desired_outcome"],
                 goal["success_criterion"],tuple(items),len(rows)>MAX_STRATEGIES)

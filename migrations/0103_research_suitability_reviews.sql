@@ -87,7 +87,8 @@ CREATE INDEX research_suitability_selection_idx
 CREATE FUNCTION research_selection_review_current(uid uuid,iid uuid,sid uuid)
 RETURNS boolean LANGUAGE sql AS $$
     WITH head AS (
-        SELECT s.goal_id,s.goal_version,e.payload,e.event_type,e.trust_level
+        SELECT s.goal_id,s.goal_version,s.source_conversation_id,s.source_turn_id,
+               e.payload,e.event_type,e.trust_level
         FROM goal_strategy_selections s JOIN events e ON e.event_id=s.event_id
             AND e.user_id=s.user_id AND e.instance_id=s.instance_id
         WHERE s.strategy_id=sid AND s.user_id=uid AND s.instance_id=iid
@@ -99,7 +100,16 @@ RETURNS boolean LANGUAGE sql AS $$
            JOIN goal_research_suitability_reviews r ON r.review_id::text=h.payload->>'suitability_review_id'
                AND r.strategy_id=sid AND r.goal_id=h.goal_id AND r.user_id=uid AND r.instance_id=iid
            JOIN events e ON e.event_id=r.event_id AND e.user_id=r.user_id AND e.instance_id=r.instance_id
+           JOIN conversation_turns approval ON approval.turn_id::text=h.payload->>'approval_turn_id'
+               AND approval.conversation_id=h.source_conversation_id
+               AND approval.user_id=uid AND approval.instance_id=iid
            WHERE h.event_type='goal.strategy.selected.v1' AND h.trust_level='AUTHENTICATED_USER'
+             AND h.payload->>'goal_id'=h.goal_id::text
+             AND h.payload->>'strategy_id'=sid::text
+             AND h.payload->>'goal_version'=h.goal_version::text
+             AND h.payload->>'source_turn_id'=h.source_turn_id::text
+             AND approval.turn_id<>h.source_turn_id
+             AND workflow_source_current(uid,iid,h.source_conversation_id,h.source_turn_id,approval.turn_id)
              AND r.decision='CONSIDER' AND r.goal_version=h.goal_version-1
              AND h.payload->>'suitability_snapshot_sha256'=r.snapshot_sha256
              AND e.event_type='goal.research.suitability_reviewed.v1' AND e.trust_level='AUTHENTICATED_USER'

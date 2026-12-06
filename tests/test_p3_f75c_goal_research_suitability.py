@@ -213,6 +213,9 @@ def test_suitability_is_separate_approved_context_and_selection(dsn,monkeypatch)
     assert view.state=="UNREVIEWED" and view.snapshot.evidence_scope=="METADATA_ONLY"
     assert view.snapshot.task_id==plan.task_id and view.snapshot.disclosure_context_review==cmd.context_review
     assert not view.independently_verified_suitability and not view.dispatch_authorized
+    from persona_agent.strategy_research import compare_goal_strategies
+    compared=call(dsn,compare_goal_strategies,actor(user),instance,goal).strategies[0]
+    assert compared.requires_contextual_suitability_review and not compared.selected
     selection=select_command(dsn,user,instance,conv,goal,strategy,2)
     with pytest.raises(VersionConflict,match="contextual suitability"):
         call(dsn,select_goal_strategy,actor(user),selection)
@@ -307,3 +310,34 @@ def test_live_synthetic_crossref_research_completion(dsn,monkeypatch):
     assert result.status=="REFERENCES_AVAILABLE" and 1<=len(result.references)<=4
     completed=_accept(dsn,user,_command(cmd))
     assert completed.status=="AGENT_VERIFIED" and not result.independently_verified
+
+
+@pytest.mark.skipif(not os.environ.get("P3F75C_LIVE_MODEL"),
+                    reason="Opt-in real Ollama synthesis with synthetic source; independent review still needed")
+def test_live_synthetic_suitability_model(capsys):
+    pytest.importorskip("psycopg")
+    from persona_agent.model_gateway import OllamaChatGateway
+    from persona_agent.research_synthesis import synthesize_source
+    from persona_agent.research_synthesis_contracts import SynthesisResult,encode_synthesis
+    from persona_agent.external_research_contracts import digest
+    from persona_agent.research_synthesis_contracts import canonical
+    from test_research_synthesis import source,OBJECTIVE,CRITERION,CONTEXT
+    model=os.environ["P3F75C_LIVE_MODEL"]
+    gateway=OllamaChatGateway(model=model,
+        base_url=os.environ.get("P3F75C_OLLAMA_URL","http://localhost:11434"),timeout_seconds=180)
+    article=source()
+    for objective,criterion,context in (
+        (OBJECTIVE,CRITERION,CONTEXT),
+        ("Improve sleep quality","Sleep eight hours each night","Only consider this unrelated objective."),
+    ):
+        approved=dict(objective=objective,success_criterion=criterion,context=context,model_id=model)
+        draft=synthesize_source(gateway,article,approved)
+        result=SynthesisResult(source=article,model_id=model,synthesis=draft,
+                               input_sha256=digest(canonical(approved)))
+        encode_synthesis(result)
+        # Transport, contract and exact quotes are technical checks only.
+        # Emit the bounded synthetic draft for independent relevance/risk
+        # review; never translate schema success into a semantic PASS.
+        with capsys.disabled():
+            print(canonical(dict(objective=objective,model_id=model,
+                result=draft.model_dump(mode="json"),semantic_acceptance="NOT_REVIEWED")))
