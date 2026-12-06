@@ -349,6 +349,23 @@ class ResearchExternalStrategiesCommand(ResearchGoalStrategiesCommand):
     provider:Literal["CROSSREF"]="CROSSREF"
 
 
+class ResearchGoalTaskCommand(ResearchExternalStrategiesCommand):
+    """Separate consent for one approved Goal-derived reference discovery Task.
+
+    Context stays local. The exact query is the only provider disclosure.
+    """
+    task_id:UUID
+    expected_task_version:int=Field(ge=1)
+    context_review:str=Field(min_length=10,max_length=600)
+
+    @field_validator("context_review")
+    @classmethod
+    def reviewed_context(cls,value):
+        if len(value.strip())<10 or any(ord(c)<32 or ord(c)==127 for c in value):
+            raise ValueError("research task needs a substantive local context review")
+        return value
+
+
 class ExternalResearchPin(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
     research_id:UUID
