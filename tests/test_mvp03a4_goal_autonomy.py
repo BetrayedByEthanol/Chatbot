@@ -637,8 +637,8 @@ def test_reviewed_gap_can_propose_one_distinct_branch_and_revalidate_adoption(ds
         assert conn.execute("SELECT count(*) FROM goal_tasks WHERE user_id=%s",(user,)).fetchone()==(0,)
 
 
-@pytest.mark.parametrize("mode",["sufficient","withdrawn","during_candidate","during_abstention",
-                                "before_semantic","branch_changed"])
+@pytest.mark.parametrize("mode",["sufficient","withdrawn","before_worker","during_candidate","during_abstention",
+                                "before_semantic","branch_changed","during_semantic"])
 def test_reviewed_gap_stops_without_current_coverage_and_never_falls_back(dsn,monkeypatch,mode):
     from persona_agent.lifecycle import record_primary_activity,PrimaryActivityCommand
     from persona_agent.runtime import VersionConflict
@@ -658,16 +658,20 @@ def test_reviewed_gap_stops_without_current_coverage_and_never_falls_back(dsn,mo
     assert staged.goal_id==root
     prioritize_goal_operation(dsn,staged.operation_id)
     draft=outcome(title="Daily reading",desired="Read 15 pages per day",criterion="Read 15 pages per day")
-    if mode.startswith("during_"):
+    if mode in ("before_worker","during_candidate","during_abstention"):
+        if mode=="before_worker":
+            invalidate(dsn,user,instance,saved,"EXPIRE")
         model=GapModel(None if mode=="during_abstention" else draft,
                        callback=lambda:invalidate(dsn,user,instance,saved,"EXPIRE"))
         with pytest.raises(VersionConflict,match="reviewed Goal gap"):
             call(dsn,run_one_goal_evaluation,model,worker_id="withdraw-reviewed-gap")
-        assert model.calls==1
+        assert model.calls==(0 if mode=="before_worker" else 1)
         with psycopg.connect(dsn,autocommit=True) as conn:
             assert conn.execute("SELECT status,proposal_id FROM goal_autonomy_jobs WHERE operation_id=%s",
                                 (staged.operation_id,)).fetchone()==("STAGED",None)
             assert conn.execute("SELECT count(*) FROM goal_records WHERE parent_goal_id=%s",(root,)).fetchone()==(1,)
+        call(dsn,record_primary_activity,user_actor(user),PrimaryActivityCommand(
+            instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex))
         return
     assert call(dsn,run_one_goal_evaluation,GapModel(draft),worker_id="stale-gap-candidate")=="PROPOSED"
     with psycopg.connect(dsn,autocommit=True) as conn:
@@ -677,7 +681,7 @@ def test_reviewed_gap_stops_without_current_coverage_and_never_falls_back(dsn,mo
         instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex))
     if mode=="before_semantic":
         invalidate(dsn,user,instance,saved,"EXPIRE")
-    else:
+    elif mode=="branch_changed":
         parent_before=version(dsn,user,instance,root)
         goals.outcome_report(dsn,user,instance,conv,existing,version(dsn,user,instance,existing),
                              "An obstacle changed the existing branch.","OBSTACLE")
@@ -685,9 +689,13 @@ def test_reviewed_gap_stops_without_current_coverage_and_never_falls_back(dsn,mo
     class NeverReview:
         def generate(self,messages):
             raise AssertionError("a stale reviewed gap must retire before inference")
+    gateway=(goals.FakeSemanticGateway(goals.semantic_finding(),
+              callback=lambda:invalidate(dsn,user,instance,saved,"EXPIRE"))
+              if mode=="during_semantic" else NeverReview())
     reviewed=call(dsn,review_pending_subgoal,goals.semantic_reviewer(user),
-                  goals.semantic_command(instance,proposal),NeverReview())
-    assert reviewed.decision=="SUPERSEDED" and reviewed.alignment is None
+                  goals.semantic_command(instance,proposal),gateway)
+    assert reviewed.decision=="SUPERSEDED"
+    assert reviewed.alignment==("ALIGNED" if mode=="during_semantic" else None)
     with psycopg.connect(dsn,autocommit=True) as conn:
         assert conn.execute("SELECT count(*) FROM goal_records WHERE parent_goal_id=%s",(root,)).fetchone()==(1,)
 

@@ -276,6 +276,10 @@ def require_reviewed_gap(cur,actor,prepared,review_id,*,ignore_proposal_id=None)
     Only exclude the very candidate being reviewed, not other pending work.
     """
     goal=prepared[0][0]
+    from .goal_cycle_contracts import calendar_count_measure
+    _,calendar_timezone=calendar_count_measure(goal["desired_outcome"],goal["success_criterion"])
+    if calendar_timezone!="UTC":
+        raise VersionConflict("reviewed Goal gap requires reassessment: local recurring planner owns occurrences")
     row=_latest(cur,goal)
     snapshot=_snapshot(cur,actor,*prepared,ignore_proposal_id=ignore_proposal_id)
     if (row is None or row["review_id"]!=review_id
