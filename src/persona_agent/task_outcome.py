@@ -82,6 +82,10 @@ def read_agent_task_outcome(
             op = cur.fetchone()
             if task is None or op is None or op["task_id"] != command.task_id:
                 raise PermissionDenied("Task and operation evidence do not share owner scope")
+            from .task_outcome_contracts import ResearchReferenceCriterion
+            if isinstance(criterion,ResearchReferenceCriterion):
+                from .research_task_completion import qualify_research
+                return qualify_research(cur,actor,command,task,op,selected)
             if (task["executor"] != "AGENT" or task["capability"] != SLOW_TOOL
                     or task["evidence_policy"] != "OPERATION_RESULT"
                     or task["status"] != "PLANNED"):
