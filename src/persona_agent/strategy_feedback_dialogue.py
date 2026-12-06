@@ -6,7 +6,7 @@ back from a stale one. User testimony is separate from outcome assessment.
 """
 from datetime import timezone
 from .goal_contracts import GoalOutcomeWindow,ReviewStrategyEffectivenessCommand
-from .goal_conversation_contracts import APPROVE_FEEDBACK,DECLINE_FEEDBACK,parse_goal_dialogue
+from .goal_conversation_contracts import APPROVE_FEEDBACK,parse_goal_dialogue
 from .goal_outcome_dialogue import _named
 from .goal_outcome import _locked_lineage,_goal_source_current
 from .goal_state import _command_in_transaction,_publish
@@ -20,8 +20,6 @@ from .workflow_evidence import lock_scope,source_current
 
 _UNBOUND="I can't identify one current goal and approach. Please name the goal and its selected approach."
 _STALE="The feedback or outcome window requires reassessment. No strategy review was accepted."
-_NO_WINDOW="I need a current reviewed outcome window for this approach before attaching feedback to it. Your experience is not a verified outcome."
-
 
 def _window(row):
     if row["window_start_at"] is None:
@@ -46,7 +44,7 @@ def _render(row):
            "DISCOMFORT":"uncomfortable"}[row["feedback"]]
     window=_window(row)
     if window is None:
-        return (f"Recorded your reported experience with '{row['strategy_title']}' for '{row['goal_title']}'. "
+        return (f"Recorded that you found '{row['strategy_title']}' for '{row['goal_title']}' {label}. "
                 "I still need a current reviewed outcome window before attaching feedback to it. "
                 "We can review your experience again when that window is available. No outcome or strategy was changed.")
     return (f"You reported that '{row['strategy_title']}' for '{row['goal_title']}' was {label}. "

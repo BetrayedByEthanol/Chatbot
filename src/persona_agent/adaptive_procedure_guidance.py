@@ -198,7 +198,8 @@ def apply_diagnostic_dialogue(cur,actor,context,scoped,response_id,run,prior,cur
     try:
         with cur.connection.transaction():
             _command_in_transaction(cur,actor,cmd,"procedure.guidance.diagnosis.v1",
-                lambda c,receipt:_evaluate_apply(c,actor,cmd,receipt),
+                lambda c,receipt:_evaluate_apply(c,actor,cmd,receipt,
+                    context_reference_response_id=prior["response_id"] if action.contextual else None),
                 result_type=ProcedureLearningResult,requires_approval=False)
             _require_prior_response_current(cur,actor,context,prior)
     except (PermissionDenied,VersionConflict):
