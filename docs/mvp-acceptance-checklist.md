@@ -3,7 +3,7 @@
 **Baseline:** 2 December 2026, `8452b83d455308d3934612d5cc3e43dc4e04a953` (merged PR #177). Prior scoped reconciliation: 28 November, #150. Historical initial checklist: PR #104, 24 November.  
 **Authority:** Architecture v2.5.1, §§14, 14.1, 14.2, 18, 24.1; reconciled master user-story backlog, 22 November 2026.  
 **Companions:** [Implementation matrix](user-story-implementation-matrix.md), initial runtime baseline `9c2ce5c47d7e6ba95192a45e146b1571fc591215`, scoped MVP-05 reassessment at PR #124; [Development roadmap](development-roadmap.md).  
-**Disposition:** [P3-F7 reconciliation](p3-f7-phase3-reconciliation.md) is the current scoped Phase 3 checkpoint; [§2M](#2m-current-reconciliation-and-continuation-checkpoint-2-december-2026) remains the 2 December prior-phase reconciliation. A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED and Phase 3 formal exit OPEN with unmet prerequisite. No release certification or architecture amendment.
+**Disposition:** [P3-F7.6 consolidated acceptance](p3-f76-consolidated-acceptance.md) is the current scoped Phase 3 checkpoint; [§2M](#2m-current-reconciliation-and-continuation-checkpoint-2-december-2026) remains the 2 December prior-phase reconciliation. A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED and Phase 3 formal exit OPEN with unmet prerequisite. No release certification or architecture amendment.
 
 ## 1. Scope and acceptance decisions
 
@@ -748,3 +748,20 @@ Reviewed merged #206 at `5da1923cae07af2b8495b6fc9713c5932d68c723`. Corrected te
 | Phase 3 formal exit / deployment | OPEN with unmet prerequisite; D blocked for applicable real-user or untrusted deployment |
 
 No new runtime authorization, phase pass, story acceptance checkbox, deployment approval or proposal adoption. F7 follow-up work remains proposed; preserve BASE regressions and explicit operator deferral. See [P3-F7 reconciliation](p3-f7-phase3-reconciliation.md) for exact criteria, source findings and exit worklist.
+
+
+## P3-F7.6 consolidated Phase 3 acceptance
+
+Merged baseline #217 (`a18e27f6421f6bdd749d959ae07b07beaea099ee`), tested PR head `4293a3dc351d7462307ba36176f65e22471547eb`: [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47683338112) SUCCESS, **3,649 passed / 12 skipped / 1 warning**; no-driver suite 1,491 passed / 575 skipped / 1 warning. [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47683338190) SUCCESS, real qwen2.5:0.5b transport/tool/restart and Phase 4 drills. No independent execution on merge SHA. The two opt-in research probes remain NOT RUN.
+
+| Acceptance item | Evidence disposition |
+|---|---|
+| F7.1–F7.5 scoped owner regressions | Bounded technical PASS in merged baseline |
+| §14 Phase 3 integrated approved outcome → research Task → Operation → suitability/selection → Procedure → evidence → learning/adaptation → corrected reuse | New [cross-domain scenario](../tests/test_p3_f76_consolidated_acceptance.py) NOT RUN until candidate CI |
+| Confirmed Phase 3 implementation | 12 I / 4 P; US-050 promoted for bounded core only; see [criterion ledger](p3-f76-consolidated-acceptance.md) |
+| C07/C09/C10/C11, R09/R15/R16, B15 | Bounded technical evidence, independent natural behavior/semantic quality and target-host acceptance NOT RUN |
+| Real Crossref/Europe PMC, independent model suitability | NOT RUN; no real user data or new provider approval |
+| Phase 2 exit | BLOCKED; prior deferral and dependent gates unchanged |
+| Phase 3 formal exit | OPEN, prerequisite BLOCKED; no acceptance checkbox closed by this report |
+
+No release certification, DEC-05 adoption, remote deployment or autonomy permission. After candidate CI, record its exact result and independent review, then resolve or explicitly defer applicable residual gaps under existing authority. No automatic transition to Phase 4 acceptance.
