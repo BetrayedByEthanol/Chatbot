@@ -81,7 +81,8 @@ def _pins_current(cur,parent,ids):
                   e.event_type,e.trust_level,e.payload
            FROM goal_evidence g JOIN events e ON e.event_id=g.event_id
              AND e.user_id=g.user_id AND e.instance_id=g.instance_id
-           WHERE g.goal_id=%s AND g.user_id=%s AND g.instance_id=%s AND g.evidence_id=ANY(%s)""",
+           WHERE g.goal_id=%s AND g.user_id=%s AND g.instance_id=%s AND g.evidence_id=ANY(%s)
+             AND goal_report_reference_current(g.user_id,g.instance_id,g.goal_id,g.evidence_id)""",
         (*_scope(parent),list(ids)))
     rows=cur.fetchall()
     return len(rows)==len(ids) and all(

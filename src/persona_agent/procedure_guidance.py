@@ -509,7 +509,9 @@ def _apply_guidance(cur,actor,context,scoped,response_id,action):
                 cmd=RecordProcedureStepCommand(**_base_command(context,scoped,run),
                     step_id=current["step_id"],expected_step_version=current["version"],
                     outcome=kind,detail=action.detail)
-                _owner_command(cur,actor,cmd,"report",_record_step_apply)
+                _owner_command(cur,actor,cmd,"report",
+                    lambda c,a,cmd,receipt:_record_step_apply(c,a,cmd,receipt,
+                        context_reference_response_id=prior["response_id"] if action.contextual else None))
                 run=_run(cur,actor,context.instance_id,run_id)
                 outstanding=_outstanding(_steps(cur,run))
             if kind=="USER_REPORTED_DONE":

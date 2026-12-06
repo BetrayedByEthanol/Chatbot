@@ -302,8 +302,7 @@ def _work(connection:Connection,lease:OperationLease)->dict:
             cur.execute(
                 """SELECT evidence_id,evidence_kind,source_quote FROM goal_evidence e
                    WHERE goal_id=%s AND user_id=%s AND instance_id=%s
-                     AND dialogue_turn_current(e.user_id,e.instance_id,
-                                               e.source_conversation_id,e.source_turn_id)
+                     AND goal_evidence_current(e.user_id,e.instance_id,e.goal_id,ARRAY[e.evidence_id])
                    ORDER BY recorded_at DESC,evidence_id DESC LIMIT 3""",
                 (job["goal_id"],lease.user_id,lease.instance_id),
             )

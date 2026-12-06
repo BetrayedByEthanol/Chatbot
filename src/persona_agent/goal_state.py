@@ -614,7 +614,7 @@ def set_goal_status(
     return _command(connection,actor,command,"goal.status.set.v1",apply)
 
 
-def _record_goal_evidence_apply(cur,who,cmd,receipt):
+def _record_goal_evidence_apply(cur,who,cmd,receipt,*,reference_evidence_id=None):
     goal=_goal(cur,who,cmd.instance_id,cmd.goal_id)
     _version(goal,cmd.expected_goal_version)
     # Historical corrections/new reports may challenge closed evidence;
@@ -636,6 +636,8 @@ def _record_goal_evidence_apply(cur,who,cmd,receipt):
         "classification_status":"UNREVIEWED",
         "source_turn_id":str(cmd.evidence_turn_id),
         "goal_version":version,
+        **({"context_reference_evidence_id":str(reference_evidence_id)}
+           if reference_evidence_id is not None else {}),
     },receipt)
     cur.execute(
         """INSERT INTO goal_evidence(
@@ -815,8 +817,7 @@ def list_goals(
                           (SELECT count(*) FROM goal_evidence e
                            WHERE e.goal_id=g.goal_id AND e.user_id=g.user_id
                              AND e.instance_id=g.instance_id
-                             AND dialogue_turn_current(e.user_id,e.instance_id,
-                                                       e.source_conversation_id,e.source_turn_id)) AS evidence_count
+                             AND goal_evidence_current(e.user_id,e.instance_id,e.goal_id,ARRAY[e.evidence_id])) AS evidence_count
                    FROM goal_records g
                    LEFT JOIN LATERAL (
                        SELECT p.related_group_id,p.related_position
@@ -881,8 +882,7 @@ def list_goal_evidence(
                           epistemic_status,classification_status,
                           source_turn_id,source_quote
                    FROM goal_evidence e WHERE goal_id=%s AND user_id=%s AND instance_id=%s
-                     AND dialogue_turn_current(e.user_id,e.instance_id,
-                                               e.source_conversation_id,e.source_turn_id)
+                     AND goal_evidence_current(e.user_id,e.instance_id,e.goal_id,ARRAY[e.evidence_id])
                    ORDER BY recorded_at DESC,evidence_id DESC LIMIT %s""",
                 (goal_id,actor.user_id,instance_id,limit),
             )

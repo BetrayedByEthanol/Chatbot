@@ -55,7 +55,7 @@ def _named(cur,actor,context,reference):
 
 def _adjacent_report(cur,actor,context):
     cur.execute(
-        """SELECT e.goal_id,e.goal_version AS version,e.source_turn_id,e.evidence_kind,
+        """SELECT e.goal_id,e.evidence_id,e.goal_version AS version,e.source_turn_id,e.evidence_kind,
                   g.title,r.response_id,r.response_text
            FROM conversation_turns t
            JOIN conversation_turns p ON p.conversation_id=t.conversation_id
@@ -72,6 +72,7 @@ def _adjacent_report(cur,actor,context):
              AND c.instance_id=ev.instance_id AND c.command_type=%s
            WHERE t.turn_id=%s AND t.user_id=%s AND t.instance_id=%s
              AND t.conversation_id=%s AND t.selection_generation=%s AND t.status='PENDING'
+             AND NOT (ev.payload ? 'context_reference_evidence_id')
              AND g.version=e.goal_version AND g.parent_goal_id IS NULL
              AND g.creation_authority='USER_APPROVED' AND g.status IN ('ACTIVE','ACHIEVED')
              AND r.delivery_status='DELIVERED' AND r.delivered_at<=t.created_at
@@ -135,10 +136,15 @@ def apply_outcome_dialogue(cur,actor,context,scoped,action):
                 evidence_quote=scoped["input_text"],goal_id=goal["goal_id"],
                 expected_goal_version=goal["version"],evidence_kind=kind,
                 evidence_id=uuid5(NAMESPACE_URL,f"persona-agent/goal-dialogue-report/{context.turn_id}"))
-            _command_in_transaction(cur,actor,command,_COMMAND,_record_goal_evidence_apply)
+            _command_in_transaction(cur,actor,command,_COMMAND,
+                lambda c,a,cmd,receipt:_record_goal_evidence_apply(c,a,cmd,receipt,
+                    reference_evidence_id=target.get("evidence_id")))
             # The Goal owner has taken its late Memory fence. Revalidate
             # origin and deictic referent without taking another owner lock.
-            if not _goal_source_current(cur,goal) or not _prior_current(cur,actor,context,target):
+            cur.execute("SELECT goal_evidence_current(%s,%s,%s,ARRAY[%s]::uuid[]) AS eligible",
+                        (actor.user_id,context.instance_id,goal["goal_id"],command.evidence_id))
+            if (not cur.fetchone()["eligible"] or not _goal_source_current(cur,goal)
+                    or not _prior_current(cur,actor,context,target)):
                 raise VersionConflict("goal report source changed")
             return _ack(goal,kind),True
     except VersionConflict:
