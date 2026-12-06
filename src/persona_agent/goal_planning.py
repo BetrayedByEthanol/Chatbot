@@ -1,0 +1,269 @@
+"""Goal-owned bounded planning review; no autonomous expansion or outcome roll-up."""
+import hashlib
+import json
+from uuid import uuid4
+
+from psycopg.rows import dict_row
+
+from .conversation import _require_actor
+from .goal_alignment import goal_alignment
+from .goal_contracts import ReviewGoalPlanCommand,GoalCommandResult
+from .goal_contribution import direct_contribution_state,_latest_evidence_id,_pins_current
+from .goal_dependency_readiness import _dependency_edges,_project_readiness
+from .goal_outcome import _read_lineage,_lock_lineage_with_goals
+from .goal_planning_contracts import GoalPlanBranch,GoalPlanSnapshot,GoalPlanView
+from .goal_relationships import _graph_lock
+from .goal_state import _MAX_CHILDREN,_MAX_SUBGOAL_DEPTH,_command,_publish,_read_selected,_version
+from .operation_contracts import require_idle
+from .runtime import PermissionDenied,VersionConflict
+from .task_state import _graph_read_lock
+from .workflow_evidence import lock_scope,require_command_source,source_current
+
+
+def _scope(goal):
+    return goal["goal_id"],goal["user_id"],goal["instance_id"]
+
+
+def _children(cur,actor,instance_id,goal_id):
+    cur.execute(
+        """SELECT goal_id FROM goal_records WHERE parent_goal_id=%s AND user_id=%s
+           AND instance_id=%s ORDER BY goal_id LIMIT %s""",
+        (goal_id,actor.user_id,instance_id,_MAX_CHILDREN+1))
+    ids=tuple(row["goal_id"] for row in cur.fetchall())
+    if len(ids)>_MAX_CHILDREN:
+        raise VersionConflict("Goal planning child budget exceeded")
+    return ids
+
+
+def _prepare(cur,actor,instance_id,goal_id,*,write):
+    # Shared Task/relationship graph, one sorted Goal union (ancestry,
+    # direct branches, transitive prerequisites), then Memory. Never hold
+    # a Goal row and acquire a second, unsorted branch or Operation lock.
+    _graph_read_lock(cur,actor,instance_id)
+    _graph_lock(cur,actor,instance_id,read=True)
+    chain=_read_lineage(cur,actor,instance_id,goal_id)
+    root=chain[-1]["goal_id"]
+    edges,prerequisites=_dependency_edges(cur,actor.user_id,instance_id,root)
+    children=_children(cur,actor,instance_id,goal_id)
+    lineage,goals=_lock_lineage_with_goals(cur,actor,instance_id,chain,write=write,
+        additional_ids=(*children,*prerequisites))
+    if _children(cur,actor,instance_id,goal_id)!=children:
+        raise VersionConflict("Goal planning branches changed; reread")
+    if any(goals[gid]["parent_goal_id"]!=goal_id for gid in children):
+        raise VersionConflict("Goal planning branch identity changed")
+    return lineage,goals,children,(root,edges,prerequisites)
+
+
+def _work(cur,goal):
+    # Structural stop reasons only, not claims about individual Task or
+    # Procedure actionability. Existing owners retain every admission gate.
+    scope=_scope(goal)
+    cur.execute(
+        """SELECT EXISTS(SELECT 1 FROM goal_records
+                   WHERE parent_goal_id=%s AND user_id=%s AND instance_id=%s) AS children,
+           (EXISTS(SELECT 1 FROM goal_tasks WHERE goal_id=%s AND user_id=%s AND instance_id=%s
+                   AND status<>'CANCELLED')
+            OR EXISTS(SELECT 1 FROM procedure_runs r JOIN personalized_procedures p
+                        ON p.variant_id=r.variant_id AND p.user_id=r.user_id AND p.instance_id=r.instance_id
+                        WHERE p.goal_id=%s AND p.user_id=%s AND p.instance_id=%s
+                          AND r.status<>'CANCELLED')) AS existing_work,
+           EXISTS(SELECT 1 FROM goal_subgoal_proposals WHERE parent_goal_id=%s
+                   AND user_id=%s AND instance_id=%s AND status='PENDING_REVIEW') AS pending_review""",
+        (*scope,*scope,*scope,*scope))
+    return cur.fetchone()
+
+
+def _within_window(goals,now):
+    return all((g["evaluation_start_at"] is None or g["evaluation_start_at"]<=now)
+               and (g["evaluation_end_at"] is None or now<g["evaluation_end_at"])
+               and (g["target_at"] is None or now<g["target_at"]) for g in goals)
+
+
+def _branch(cur,actor,lineage,child,dependency,now):
+    parent=lineage[0]
+    decision,reason,_=goal_alignment(cur,actor.user_id,child["instance_id"],child["goal_id"])
+    if child["creation_authority"]=="USER_APPROVED":
+        state,rid=direct_contribution_state(cur,child,parent)
+    else:
+        state,rid=("DELEGATED_CURRENT" if decision=="ELIGIBLE" else "DELEGATED_UNVERIFIED"),None
+    work=_work(cur,child)
+    if child["status"]!="ACTIVE" or any(g["status"]!="ACTIVE" for g in lineage):
+        next_review="INACTIVE"
+    elif state=="RETIRED":
+        next_review="RETIRED_CONTRIBUTION"
+    elif decision!="ELIGIBLE":
+        next_review="CONTRIBUTION_REVIEW"
+    elif dependency.state not in ("NO_PREREQUISITES","SATISFIED"):
+        next_review="PREREQUISITE_BLOCKED"
+    elif not _within_window((child,*lineage),now):
+        next_review="OUTSIDE_APPROVED_WINDOW"
+    elif work["pending_review"]:
+        next_review="PENDING_REVIEW"
+    elif work["existing_work"]:
+        next_review="EXISTING_WORK_REVIEW"
+    elif work["children"]:
+        next_review="REVIEW_SUBPLAN"
+    else:
+        # Even at maximum decomposition depth an approved leaf may need
+        # separate Task/Procedure planning, never automatic Task creation.
+        next_review="REVIEW_LEAF"
+    return GoalPlanBranch(goal_id=child["goal_id"],goal_version=child["version"],
+        desired_outcome=child["desired_outcome"],success_criterion=child["success_criterion"],
+        status=child["status"],contribution_state=state,contribution_review_id=rid,
+        alignment_reason=reason,planning_state=next_review,
+        existing_work=work["existing_work"],pending_review=work["pending_review"],
+        has_children=work["children"])
+
+
+def _snapshot(cur,actor,lineage,goals,children,dependency_context):
+    goal=lineage[0]
+    root,edges,prerequisites=dependency_context
+    dependency=_project_readiness(cur,actor,root,edges,prerequisites,goals)
+    alignment,reason,versions=goal_alignment(cur,actor.user_id,goal["instance_id"],goal["goal_id"])
+    cur.execute("SELECT clock_timestamp() AS now")
+    now=cur.fetchone()["now"]
+    branches=tuple(_branch(cur,actor,lineage,goals[gid],dependency,now) for gid in children)
+    work=_work(cur,goal)
+    slots=_MAX_CHILDREN-len(children)
+    report_id=_latest_evidence_id(cur,goal)
+    report_state=("NO_REPORT" if report_id is None else
+                  "CURRENT" if _pins_current(cur,goal,(report_id,)) else "REASSESSMENT_REQUIRED")
+    unresolved=any(b.status=="ACTIVE" and b.contribution_state!="RETIRED"
+                   and (b.contribution_state not in ("CURRENT","DELEGATED_CURRENT")
+                        or b.alignment_reason!="VALIDATED") for b in branches)
+    pending=work["pending_review"] or any(b.pending_review for b in branches)
+    if any(g["status"]!="ACTIVE" for g in lineage):
+        next_review="INACTIVE"
+    elif alignment!="ELIGIBLE":
+        next_review="ALIGNMENT_REVIEW"
+    elif dependency.state not in ("NO_PREREQUISITES","SATISFIED"):
+        next_review="PREREQUISITE_BLOCKED"
+    elif not _within_window(lineage,now):
+        next_review="OUTSIDE_APPROVED_WINDOW"
+    elif report_state=="REASSESSMENT_REQUIRED":
+        next_review="EVIDENCE_REVIEW"
+    elif pending:
+        next_review="PENDING_REVIEW"
+    elif unresolved:
+        next_review="CONTRIBUTION_REVIEW"
+    elif work["existing_work"]:
+        next_review="EXISTING_WORK_REVIEW"
+    elif goal["depth"]>=_MAX_SUBGOAL_DEPTH:
+        next_review="DEPTH_LIMIT"
+    elif slots==0:
+        next_review="BUDGET_EXHAUSTED"
+    elif branches:
+        next_review="REVIEW_REMAINING_OBJECTIVE"
+    else:
+        next_review="REVIEW_LEAF"
+    reviewable=next_review in ("EXISTING_WORK_REVIEW","DEPTH_LIMIT","BUDGET_EXHAUSTED",
+                              "REVIEW_REMAINING_OBJECTIVE","REVIEW_LEAF")
+    return GoalPlanSnapshot(goal_id=goal["goal_id"],goal_version=goal["version"],
+        desired_outcome=goal["desired_outcome"],success_criterion=goal["success_criterion"],
+        lineage=versions,alignment_reason=reason,dependency=dependency,branches=branches,
+        child_slots_remaining=slots,latest_parent_report_id=report_id,parent_report_state=report_state,
+        existing_work=work["existing_work"],
+        pending_review=pending,next_review=next_review,reviewable=reviewable,
+        additional_branch_candidate=next_review in ("REVIEW_REMAINING_OBJECTIVE","REVIEW_LEAF"))
+
+
+def _encode(snapshot):
+    return json.dumps(snapshot.model_dump(mode="json"),sort_keys=True,
+                      separators=(",",":"),ensure_ascii=False)
+
+
+def _digest(encoded):
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def _latest(cur,goal):
+    cur.execute(
+        """SELECT r.*,e.event_type,e.trust_level,e.payload FROM goal_plan_reviews r
+           JOIN events e ON e.event_id=r.event_id AND e.user_id=r.user_id AND e.instance_id=r.instance_id
+           WHERE r.goal_id=%s AND r.user_id=%s AND r.instance_id=%s
+           ORDER BY r.review_revision DESC LIMIT 1""",_scope(goal))
+    return cur.fetchone()
+
+
+def _payload(row):
+    return {**{k:str(row[k]) for k in ("review_id","goal_id","source_conversation_id",
+                    "source_turn_id","approval_turn_id")},
+        **{k:row[k] for k in ("goal_version","review_revision","decision","reason","snapshot_sha256")},
+        "previous_review_id":str(row["previous_review_id"]) if row["previous_review_id"] else None,
+        "parent_outcome_assessed":False,"goal_changed":False,"dispatch_authorized":False}
+
+
+def _current(cur,goal,row,snapshot,encoded):
+    return bool(row and snapshot.reviewable and row["snapshot"]==encoded
+        and row["snapshot_sha256"]==_digest(encoded)
+        and row["event_type"]=="goal.plan.reviewed.v1" and row["trust_level"]=="AUTHENTICATED_USER"
+        and row["payload"]==_payload(row)
+        and source_current(cur,goal["user_id"],goal["instance_id"],
+                           row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"]))
+
+
+def read_goal_plan(connection,actor,instance_id,goal_id):
+    """Read one bounded parent/direct-branch plan, never expand it implicitly."""
+    require_idle(connection)
+    _require_actor(actor)
+    with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
+        _read_selected(cur,actor,instance_id)
+        prepared=_prepare(cur,actor,instance_id,goal_id,write=False)
+        goal=prepared[0][0]
+        lock_scope(cur,actor.user_id,instance_id)
+        snapshot=_snapshot(cur,actor,*prepared)
+        encoded=_encode(snapshot)
+        row=_latest(cur,goal)
+        current=_current(cur,goal,row,snapshot,encoded)
+        return GoalPlanView(snapshot=snapshot,snapshot_sha256=_digest(encoded),
+            latest_review_id=row["review_id"] if row else None,
+            review_state="CURRENT" if current else "REASSESSMENT_REQUIRED" if row else "UNREVIEWED",
+            accepted_coverage_decision=row["decision"] if current else None,
+            accepted_reason=row["reason"] if current else None)
+
+
+def review_goal_plan(connection,actor,command:ReviewGoalPlanCommand):
+    """Record the user's current coverage judgment, not a proposal/Task grant."""
+    if type(command) is not ReviewGoalPlanCommand:
+        raise TypeError("expected validated Goal plan review")
+    def apply(cur,who,cmd,receipt):
+        prepared=_prepare(cur,who,cmd.instance_id,cmd.goal_id,write=True)
+        goal=prepared[0][0]
+        _version(goal,cmd.expected_goal_version)
+        prior=_latest(cur,goal)
+        if (prior["review_id"] if prior else None)!=cmd.expected_previous_review_id:
+            raise VersionConflict("Goal plan review head changed")
+        cur.execute(
+            """SELECT count(*) AS n FROM conversation_turns WHERE user_id=%s AND instance_id=%s
+               AND conversation_id=%s AND turn_id=ANY(%s) AND selection_generation=%s""",
+            (who.user_id,cmd.instance_id,cmd.conversation_id,
+             [cmd.evidence_turn_id,cmd.approval_turn_id],cmd.expected_generation))
+        if cur.fetchone()["n"]!=2:
+            raise PermissionDenied("Goal plan review approval generation changed")
+        snapshot=_snapshot(cur,who,*prepared)
+        encoded=_encode(snapshot)
+        if not snapshot.reviewable or _digest(encoded)!=cmd.snapshot_sha256:
+            raise VersionConflict("Goal plan evidence changed or requires reassessment")
+        if len(encoded)>48000:
+            raise VersionConflict("Goal plan review exceeds evidence budget")
+        row=dict(review_id=uuid4(),goal_id=cmd.goal_id,goal_version=goal["version"],
+            review_revision=prior["review_revision"]+1 if prior else 1,
+            previous_review_id=cmd.expected_previous_review_id,decision=cmd.decision,
+            reason=cmd.reason,snapshot_sha256=cmd.snapshot_sha256,source_conversation_id=cmd.conversation_id,
+            source_turn_id=cmd.evidence_turn_id,approval_turn_id=cmd.approval_turn_id)
+        event=_publish(cur,who,cmd.instance_id,"goal.plan.reviewed.v1",_payload(row),receipt)
+        cur.execute(
+            """INSERT INTO goal_plan_reviews(review_id,goal_id,user_id,instance_id,goal_version,
+                 review_revision,previous_review_id,decision,reason,snapshot,snapshot_sha256,
+                 source_conversation_id,source_turn_id,approval_turn_id,event_id)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (row["review_id"],cmd.goal_id,who.user_id,cmd.instance_id,goal["version"],
+             row["review_revision"],row["previous_review_id"],cmd.decision,cmd.reason,encoded,
+             cmd.snapshot_sha256,cmd.conversation_id,cmd.evidence_turn_id,cmd.approval_turn_id,event))
+        lock_scope(cur,who.user_id,cmd.instance_id)
+        require_command_source(cur,who,cmd)
+        if _children(cur,who,cmd.instance_id,cmd.goal_id)!=prepared[2] or _encode(_snapshot(cur,who,*prepared))!=encoded:
+            raise VersionConflict("Goal plan evidence changed before commit")
+        return GoalCommandResult(goal_id=cmd.goal_id,goal_version=goal["version"],
+            event_id=event,action="GOAL_PLAN_REVIEWED",entity_id=row["review_id"])
+    return _command(connection,actor,command,"goal.plan.review.v1",apply)

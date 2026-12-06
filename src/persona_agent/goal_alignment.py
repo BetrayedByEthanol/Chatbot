@@ -231,8 +231,8 @@ def goal_alignment(cur,user_id:UUID,instance_id:UUID,goal_id:UUID):
     """Return (decision, reason, exact current Goal version pins).
 
     At most six ancestors; each non-root edge uses its own stored proof.
-    A directly approved child has independent user authority but no accepted
-    contribution proof in this slice. Keep that relationship REVIEW.
+    A directly approved child needs a separate current Goal-owned
+    contribution review; creation approval alone does not establish it.
     """
     cur.execute(
         """WITH RECURSIVE chain AS (
@@ -281,7 +281,10 @@ def goal_alignment(cur,user_id:UUID,instance_id:UUID,goal_id:UUID):
                         goal["goal_id"],goal["source_turn_id"],approval)):
                 return "REVIEW","SOURCE_UNVERIFIED",versions
             if parent:
-                unresolved=True
+                from .goal_contribution import direct_contribution_state
+                state,_=direct_contribution_state(cur,goal,parent)
+                if state!="CURRENT":
+                    unresolved=True
         elif parent is None:
             return "BLOCKED","GOAL_LINEAGE_INVALID",versions
         else:
