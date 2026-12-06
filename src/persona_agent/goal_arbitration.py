@@ -39,6 +39,33 @@ def _open_rows(cur,uid,iid):
     return rows
 
 
+def _ordering_rows(cur,uid,iid,rows,*,pairs=()):
+    """Include exact resolved non-resource heads for ordering-relevant pairs.
+
+    Pair/kind uniqueness bounds extra history to three heads per pair.
+    The open-record budget remains structural; caller holds graph fence.
+    """
+    pairs=sorted({tuple(sorted(pair)) for pair in pairs if pair[0]!=pair[1]}
+                 |{(row["goal_id"],row["other_goal_id"]) for row in rows})
+    if not pairs:
+        return list(rows)
+    left,right=zip(*pairs)
+    cur.execute(
+        """SELECT a.* FROM unnest(%s::uuid[],%s::uuid[]) AS pair(left_id,right_id)
+           JOIN goal_arbitrations a ON a.goal_id=pair.left_id
+             AND a.other_goal_id=pair.right_id
+           WHERE a.user_id=%s AND a.instance_id=%s
+             AND a.decision='RESOLVED' AND a.conflict_kind<>'RESOURCE'
+           ORDER BY a.arbitration_id""",
+        (list(left),list(right),uid,iid))
+    return list(rows)+cur.fetchall()
+
+
+def _blocks_pair_preference(view):
+    # Recorded resolution is historical, not proof of current resolution.
+    return view.conflict_kind!="RESOURCE" and view.clarification_required
+
+
 def _edge(row):
     preferred=row["preferred_goal_id"]
     other=row["other_goal_id"] if preferred==row["goal_id"] else row["goal_id"]
@@ -240,8 +267,7 @@ def _project_rows(cur,actor,instance_id,rows,*,locked_goals=None):
     # An explicit unresolved outcome/deadline/authority issue on the same
     # pair takes precedence over a resource-only ranking recommendation.
     unresolved={(v.goal_id,v.other_goal_id) for v in projected
-        if v.conflict_kind!="RESOURCE" and v.recorded_decision!="RESOLVED"
-        and v.clarification_required}
+        if _blocks_pair_preference(v)}
     return tuple(v.model_copy(update={"state":"CONFLICT_REVIEW","preferred_goal_id":None,
                  "clarification_required":True})
         if v.state=="PREFERENCE_CURRENT" and (v.goal_id,v.other_goal_id) in unresolved else v
@@ -264,8 +290,15 @@ def read_goal_arbitrations(connection:Connection,actor:TrustedActor,instance_id:
                AND decision='RESOLVED' ORDER BY updated_at DESC,arbitration_id LIMIT %s""",
             (actor.user_id,instance_id,resolved_limit+1))
         resolved=cur.fetchall()
-        return GoalArbitrationList(entries=_project_rows(cur,actor,instance_id,
-            list(rows)+resolved[:resolved_limit]),truncated=len(resolved)>resolved_limit)
+        # History pagination controls display, never effective ordering.
+        visible=list(rows)+resolved[:resolved_limit]
+        effective={row["arbitration_id"]:row for row in
+            _ordering_rows(cur,actor.user_id,instance_id,rows)+visible}
+        views={v.arbitration_id:v for v in
+            _project_rows(cur,actor,instance_id,list(effective.values()))}
+        return GoalArbitrationList(
+            entries=tuple(views[row["arbitration_id"]] for row in visible),
+            truncated=len(resolved)>resolved_limit)
 
 
 def background_resource_preferences(cur,user_id,instance_id):
@@ -285,6 +318,7 @@ def background_resource_preferences(cur,user_id,instance_id):
     _graph_read_lock(cur,actor,instance_id)
     _graph_lock(cur,actor,instance_id,read=True)
     rows=_open_rows(cur,user_id,instance_id)
+    rows=_ordering_rows(cur,user_id,instance_id,rows)
     views=_project_rows(cur,actor,instance_id,rows)
     preferred,other=[],[]
     for v in views:

@@ -251,3 +251,50 @@ def test_late_arbitration_source_withdrawal_rolls_back_owner_and_receipt(dsn,mon
         ]:
             assert conn.execute("SELECT count(*) FROM "+table+
                 " WHERE user_id=%s AND instance_id=%s"+extra,(user,instance)).fetchone()==(0,)
+
+
+@pytest.mark.parametrize("kind",["OUTCOME","DEADLINE","AUTHORIZATION"])
+@pytest.mark.parametrize("withdrawal",["source","approval"])
+def test_resolved_conflict_revalidation_is_independent_of_history_page(dsn,kind,withdrawal):
+    from psycopg.rows import dict_row
+    from persona_agent.goal_arbitration import background_resource_preferences
+    user,instance,conv,(a,b,c,d)=setup(dsn,4)
+    record(dsn,user,instance,arbitration_command(dsn,user,instance,conv,a,b,
+        decision="PREFER",preferred=b))
+    record(dsn,user,instance,arbitration_command(dsn,user,instance,conv,c,d,
+        decision="PREFER",preferred=d))
+    record(dsn,user,instance,arbitration_command(dsn,user,instance,conv,a,b,kind=kind))
+    resolution=authorize(dsn,user,instance,arbitration_command(dsn,user,instance,conv,a,b,
+        kind=kind,decision="RESOLVED",revision=1))
+    result=call(dsn,set_goal_arbitration,actor(user),resolution)
+    def advisory():
+        with psycopg.connect(dsn,row_factory=dict_row) as conn:
+            with conn.transaction(),conn.cursor() as cur:
+                return background_resource_preferences(cur,user,instance)
+    def resource(page):
+        return next(v for v in page.entries
+                    if v.conflict_kind=="RESOURCE" and {v.goal_id,v.other_goal_id}=={a,b})
+    assert resource(projection(dsn,user,instance,resolved_limit=0)).state=="PREFERENCE_CURRENT"
+    preferred,other=advisory()
+    assert set(zip(preferred,other))=={(b,a),(d,c)}
+    turn_id=resolution.evidence_turn_id if withdrawal=="source" else resolution.approval_turn_id
+    saved=link_memory(dsn,user,instance,conv,turn_id)
+    invalidate(dsn,user,instance,saved,"EXPIRE" if withdrawal=="source" else "CORRECT")
+    before=call(dsn,list_goals,actor(user),instance)
+    page=projection(dsn,user,instance,resolved_limit=0)
+    assert page.truncated and len(page.entries)==2
+    assert resource(page).state=="CONFLICT_REVIEW"
+    assert resource(page).clarification_required and resource(page).preferred_goal_id is None
+    full=projection(dsn,user,instance)
+    stale=next(v for v in full.entries if v.arbitration_id==result.entity_id)
+    assert stale.recorded_decision=="RESOLVED" and stale.revision==2
+    assert stale.event_id==result.event_id and stale.state=="REASSESSMENT_REQUIRED"
+    assert stale.clarification_required and not stale.dispatch_authorized
+    preferred,other=advisory()
+    assert list(zip(preferred,other))==[(d,c)]
+    assert call(dsn,list_goals,actor(user),instance)==before
+    record(dsn,user,instance,arbitration_command(dsn,user,instance,conv,a,b,
+        kind=kind,decision="RESOLVED",revision=2))
+    assert resource(projection(dsn,user,instance,resolved_limit=0)).state=="PREFERENCE_CURRENT"
+    preferred,other=advisory()
+    assert set(zip(preferred,other))=={(b,a),(d,c)}

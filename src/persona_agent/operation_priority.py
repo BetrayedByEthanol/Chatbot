@@ -8,7 +8,7 @@ No lock is retained from the displaced candidate, no preemption, no global
 priority-class change. A failed promotion falls back to FIFO.
 """
 from .contracts import TrustedActor
-from .goal_arbitration import _open_rows,_project_rows
+from .goal_arbitration import _blocks_pair_preference,_open_rows,_ordering_rows,_project_rows
 from .goal_outcome import _read_lineage
 from .goal_relationships import _graph_lock
 from .procedure_agent_gate import require_agent_evidence_current
@@ -41,17 +41,27 @@ def prepare_claim_priority(cur,actor,instance_id,task):
     root=_read_lineage(cur,actor,instance_id,task["goal_id"])[-1]["goal_id"]
     rows=[row for row in _open_rows(cur,actor.user_id,instance_id)
           if root in (row["goal_id"],row["other_goal_id"])]
+    # Task-only ordering can encounter a resolved root conflict even with
+    # no open Goal preference. Bound peer discovery before Goal row locks.
     cur.execute(
-        """SELECT 1 FROM goal_tasks
-           WHERE user_id=%s AND instance_id=%s AND preferred_over_task_id=%s
-             AND status='PLANNED' AND NOT suspended LIMIT 1""",
-        (actor.user_id,instance_id,task["task_id"]))
-    incoming=cur.fetchone() is not None
-    if not rows and not incoming and task["preferred_over_task_id"] is None:
+        """SELECT DISTINCT goal_id FROM goal_tasks
+           WHERE user_id=%s AND instance_id=%s
+             AND (preferred_over_task_id=%s OR task_id=%s)
+             AND status='PLANNED' AND NOT suspended
+           ORDER BY goal_id LIMIT %s""",
+        (actor.user_id,instance_id,task["task_id"],
+         task["preferred_over_task_id"],MAX_PROMOTION_PEERS))
+    peer_goal_ids=[row["goal_id"] for row in cur.fetchall()]
+    if not rows and not peer_goal_ids:
         return None
+    peer_roots={_read_lineage(cur,actor,instance_id,gid)[-1]["goal_id"]
+                for gid in peer_goal_ids}
+    rows=_ordering_rows(cur,actor.user_id,instance_id,rows,
+                        pairs=[(root,peer) for peer in peer_roots])
+    extra_roots={gid for row in rows for gid in (row["goal_id"],row["other_goal_id"])}
     return dict(root=root,rows=rows,task=task,
-        extra_roots=tuple(sorted({gid for row in rows
-                                  for gid in (row["goal_id"],row["other_goal_id"])})))
+        covered_roots=extra_roots|peer_roots|{root},
+        extra_roots=tuple(sorted(extra_roots)))
 
 
 def _live_views(cur,operation,stage):
@@ -98,14 +108,15 @@ def _task_rule(cur,preferred,other):
     return str(row["event_id"])
 
 
-def _rule(cur,preferred,other,views):
+def _rule(cur,preferred,other,views,covered_roots):
     # Explicit Task deadlines/exclusivity are not overridden by a preference.
     if (preferred["deadline"] is not None or other["deadline"] is not None
         or preferred["exclusive_only"] or other["exclusive_only"]):
         return None
     pair={preferred["root_id"],other["root_id"]}
-    if any(v.conflict_kind!="RESOURCE" and v.recorded_decision!="RESOLVED"
-           and v.clarification_required and {v.goal_id,v.other_goal_id}==pair for v in views):
+    if not pair.issubset(covered_roots):
+        return None  # bounded peer proof incomplete; ordinary FIFO remains
+    if any(_blocks_pair_preference(v) and {v.goal_id,v.other_goal_id}==pair for v in views):
         return None
     event=_task_rule(cur,preferred,other)
     if event:
@@ -211,7 +222,7 @@ def preferred_peers(cur,operation,stage):
     # Direct Task preference outranks Goal tie-break, within each FIFO set.
     task_peers,goal_peers=[],[]
     for peer in peers:
-        rule=_rule(cur,peer,other,views)
+        rule=_rule(cur,peer,other,views,context["covered_roots"])
         if rule is not None:
             (task_peers if rule["kind"]=="TASK_PREFER_OVER" else goal_peers).append(peer["operation_id"])
     return tuple(task_peers+goal_peers)
@@ -225,7 +236,7 @@ def revalidate_promotion(cur,operation,stage,displaced):
     rows=_queued_peers(cur,operation,only_id=displaced["operation_id"])
     if len(rows)!=1 or rows[0]["operation_version"]!=displaced["version"]:
         return None
-    rule=_rule(cur,_candidate(context),rows[0],views)
+    rule=_rule(cur,_candidate(context),rows[0],views,context["covered_roots"])
     if rule is None:
         return None
     return {**rule,"displaced_operation_id":str(displaced["operation_id"]),
