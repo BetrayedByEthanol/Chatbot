@@ -330,7 +330,8 @@ def _messages(work:CognitiveWork, *, span_wire:bool=False) -> tuple[ModelMessage
             "Distinguish reported strategy experience from Goal outcome or causal effectiveness. "
             "For discomfort or difficulty, consider a tentative observation or a focused question "
             "about barriers or alternatives, only if useful and supported by that user's exact words. "
-            "Do not infer that the strategy review was accepted or change a strategy, task, or procedure. "
+            "Do not infer an exact strategy identity, evaluation window, or accepted review from the report. "
+            "Never change a strategy, task, or procedure. "
             "Acknowledge uncertainty; abstain if there is no useful reflection."
         )
     if span_wire:

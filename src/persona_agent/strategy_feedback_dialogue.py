@@ -5,8 +5,6 @@ draft. Use the latest recorded closed outcome window, never silently fall
 back from a stale one. User testimony is separate from outcome assessment.
 """
 from datetime import timezone
-from uuid import UUID
-
 from .goal_contracts import GoalOutcomeWindow,ReviewStrategyEffectivenessCommand
 from .goal_conversation_contracts import APPROVE_FEEDBACK,parse_goal_dialogue
 from .goal_outcome_dialogue import _named
@@ -14,7 +12,7 @@ from .goal_outcome import _locked_lineage,_goal_source_current
 from .goal_state import _command_in_transaction,_publish
 from .strategy_effectiveness import (
     _scope,_selection,_selection_current,_current_assessment,_latest_review,
-    _review_strategy_effectiveness_apply,
+    _review_strategy_effectiveness_apply,_overlapping_review,
 )
 from .task_state import _graph_read_lock
 from .runtime import PermissionDenied,VersionConflict
@@ -48,6 +46,7 @@ def _render(row):
     return (f"You reported that '{row['strategy_title']}' for '{row['goal_title']}' was {label}. "
             f"Attach this feedback to the reviewed outcome window "
             f"{window.start_at.isoformat()} to {window.end_at.isoformat()} (end exclusive)? "
+            "This will become the current feedback review for that exact window; earlier feedback remains in history. "
             f"Say '{APPROVE_FEEDBACK}' to accept the review. "
             "No strategy or procedure has been changed.")
 
@@ -61,18 +60,39 @@ def _head(cur,goal):
     return _selection(cur,goal,head["selection_id"]) if head else None
 
 
-def _latest_window(cur,goal,selection,source_at):
-    # Latest recorded head within the selected episode and before the report.
-    # Do not silently use older valid evidence if this head is stale.
+def _latest_window(cur,goal,selection):
+    # Inspect the latest recorded head of the selected episode first.
+    # A head corrected after the user report, or a stale latest head, must
+    # not cause fallback to an earlier otherwise-current window.
     cur.execute(
         """SELECT a.* FROM goal_outcome_assessments a
            WHERE a.goal_id=%s AND a.user_id=%s AND a.instance_id=%s
-             AND a.window_start_at>=%s AND a.window_end_at<=%s AND a.recorded_at<=%s
+             AND a.window_start_at>=%s
              AND NOT EXISTS(SELECT 1 FROM goal_outcome_assessments n
                             WHERE n.previous_assessment_id=a.assessment_id)
            ORDER BY a.window_end_at DESC,a.goal_version DESC LIMIT 1""",
-        (*_scope(goal),selection["recorded_at"],source_at,source_at))
+        (*_scope(goal),selection["recorded_at"]))
     return cur.fetchone()
+
+
+def _event_payload(row):
+    window=_window(row)
+    return {
+        "goal_id":str(row["goal_id"]),"goal_version":row["goal_version"],
+        "selection_id":str(row["selection_id"]),"strategy_id":str(row["strategy_id"]),
+        "outcome_assessment_id":str(row["outcome_assessment_id"]),
+        "window_start_at":window.start_at.isoformat(),"window_end_at":window.end_at.isoformat(),
+        "previous_review_id":str(row["previous_review_id"]) if row["previous_review_id"] else None,
+        "source_turn_id":str(row["source_turn_id"]),"proposal_response_id":str(row["proposal_response_id"]),
+        "feedback":row["feedback"],"barrier":row["barrier"],
+        "epistemic_status":"USER_REPORTED","classification_status":"UNREVIEWED",
+        "dispatch_authorized":False,
+    }
+
+
+def _event_current(row):
+    return (row["event_type"]=="goal.strategy.feedback.reported.v1"
+        and row["trust_level"]=="AUTHENTICATED_USER" and row["payload"]==_event_payload(row))
 
 
 def _capture(cur,actor,context,scoped,response_id,action):
@@ -91,11 +111,13 @@ def _capture(cur,actor,context,scoped,response_id,action):
             if (selection is None or selection["recorded_at"]>scoped["turn_at"]
                     or not _selection_current(cur,goal,selection)):
                 return _UNBOUND,False
-            assessment=_latest_window(cur,goal,selection,scoped["turn_at"])
-            if assessment is None:
+            assessment=_latest_window(cur,goal,selection)
+            if (assessment is None or assessment["recorded_at"]>scoped["turn_at"]
+                    or assessment["window_end_at"]>scoped["turn_at"]):
                 return _NO_WINDOW,False
             window=_window(assessment)
-            if _current_assessment(cur,actor,lineage,selection,window,assessment["assessment_id"]) is None:
+            if (_current_assessment(cur,actor,lineage,selection,window,assessment["assessment_id"]) is None
+                    or _overlapping_review(cur,goal,selection["selection_id"],window)):
                 return _NO_WINDOW,False
             previous=_latest_review(cur,goal,selection["selection_id"],window)
             cur.execute(
@@ -113,15 +135,8 @@ def _capture(cur,actor,context,scoped,response_id,action):
                 previous_review_id=previous["review_id"] if previous else None,feedback=action.feedback,
                 barrier="ADVERSE_EXPERIENCE" if action.feedback=="DISCOMFORT" else "UNKNOWN",
                 source_text=scoped["input_text"],goal_title=goal["title"],strategy_title=strategy["title"])
-            event=_publish(cur,actor,context.instance_id,"goal.strategy.feedback.reported.v1",{
-                "goal_id":str(row["goal_id"]),"goal_version":row["goal_version"],
-                "selection_id":str(row["selection_id"]),"strategy_id":str(row["strategy_id"]),
-                "outcome_assessment_id":str(row["outcome_assessment_id"]),
-                "window_start_at":window.start_at.isoformat(),"window_end_at":window.end_at.isoformat(),
-                "source_turn_id":str(context.turn_id),"feedback":row["feedback"],"barrier":row["barrier"],
-                "epistemic_status":"USER_REPORTED","classification_status":"UNREVIEWED",
-                "dispatch_authorized":False,
-            },scoped["source_input_event_id"])
+            event=_publish(cur,actor,context.instance_id,"goal.strategy.feedback.reported.v1",
+                           _event_payload(row),scoped["source_input_event_id"])
             cur.execute(
                 """INSERT INTO goal_strategy_feedback_drafts(
                    source_turn_id,source_conversation_id,user_id,instance_id,selection_generation,
@@ -145,8 +160,10 @@ def _capture(cur,actor,context,scoped,response_id,action):
 def _adjacent(cur,actor,*,instance_id,conversation_id,turn_id,generation):
     cur.execute(
         """SELECT d.*,p.input_text AS source_text,t.input_text AS approval_text,
-                  g.title AS goal_title,s.title AS strategy_title,r.response_text
+                  g.title AS goal_title,s.title AS strategy_title,r.response_text,
+                  ev.event_type,ev.trust_level,ev.payload
            FROM goal_strategy_feedback_drafts d
+           JOIN events ev ON ev.event_id=d.event_id AND ev.user_id=d.user_id AND ev.instance_id=d.instance_id
            JOIN conversation_turns p ON p.turn_id=d.source_turn_id
              AND p.conversation_id=d.source_conversation_id AND p.user_id=d.user_id AND p.instance_id=d.instance_id
            JOIN conversation_turns t ON t.turn_id=%s AND t.conversation_id=p.conversation_id
@@ -172,7 +189,7 @@ def _adjacent(cur,actor,*,instance_id,conversation_id,turn_id,generation):
                   AND f.delivered_at>r.delivered_at AND f.delivered_at<=t.created_at)""",
         (turn_id,actor.user_id,instance_id,conversation_id,generation))
     row=cur.fetchone()
-    if row is None or row["response_text"]!=_render(row):
+    if row is None or not _event_current(row) or row["response_text"]!=_render(row):
         return None
     action=parse_goal_dialogue(row["approval_text"])
     return row if action and action.kind=="APPROVE_STRATEGY_FEEDBACK" else None
@@ -191,7 +208,9 @@ def validate_feedback_approval(cur,actor,command,source):
 def require_captured_feedback_match(cur,actor,command):
     """The typed API cannot reclassify a captured report or move its window."""
     cur.execute(
-        """SELECT d.*,t.input_text AS source_text FROM goal_strategy_feedback_drafts d
+        """SELECT d.*,t.input_text AS source_text,ev.event_type,ev.trust_level,ev.payload
+           FROM goal_strategy_feedback_drafts d
+           JOIN events ev ON ev.event_id=d.event_id AND ev.user_id=d.user_id AND ev.instance_id=d.instance_id
            JOIN conversation_turns t ON t.turn_id=d.source_turn_id AND t.conversation_id=d.source_conversation_id
              AND t.user_id=d.user_id AND t.instance_id=d.instance_id
            WHERE d.source_turn_id=%s AND d.user_id=%s AND d.instance_id=%s""",
@@ -200,7 +219,8 @@ def require_captured_feedback_match(cur,actor,command):
     if row is None:
         return
     expected=_command_for(row,command.approval_turn_id)
-    if expected.model_dump(exclude={"idempotency_key"})!=command.model_dump(exclude={"idempotency_key"}):
+    if (not _event_current(row)
+            or expected.model_dump(exclude={"idempotency_key"})!=command.model_dump(exclude={"idempotency_key"})):
         raise PermissionDenied("captured strategy feedback must retain its exact classification and window")
 
 

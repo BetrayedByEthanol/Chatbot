@@ -162,6 +162,18 @@ def _latest_review(cur,goal,selection_id,window):
     return cur.fetchone()
 
 
+def _overlapping_review(cur,goal,selection_id,window):
+    # Corrections replace an exact prior window instead of double-counting.
+    cur.execute(
+        """SELECT 1 FROM goal_strategy_effectiveness_reviews
+           WHERE goal_id=%s AND user_id=%s AND instance_id=%s AND selection_id=%s
+             AND window_start_at<%s AND window_end_at>%s
+             AND NOT(window_start_at=%s AND window_end_at=%s) LIMIT 1""",
+        (*_scope(goal),selection_id,window.end_at,window.start_at,window.start_at,window.end_at),
+    )
+    return cur.fetchone() is not None
+
+
 def _review_strategy_effectiveness_apply(cur,who,cmd,receipt):
     _graph_read_lock(cur,who,cmd.instance_id)
     lineage=_locked_lineage(cur,who,cmd.instance_id,cmd.goal_id,write=True)
@@ -194,17 +206,7 @@ def _review_strategy_effectiveness_apply(cur,who,cmd,receipt):
     previous=_latest_review(cur,goal,cmd.selection_id,cmd.window)
     if (previous["review_id"] if previous else None)!=cmd.expected_previous_review_id:
         raise VersionConflict("strategy review must supersede the latest window review")
-    # No overlapping independent observations within an episode.
-    # Corrections replace the exact prior window instead of double-counting.
-    cur.execute(
-        """SELECT 1 FROM goal_strategy_effectiveness_reviews
-           WHERE goal_id=%s AND user_id=%s AND instance_id=%s AND selection_id=%s
-             AND window_start_at<%s AND window_end_at>%s
-             AND NOT(window_start_at=%s AND window_end_at=%s) LIMIT 1""",
-        (*_scope(goal),cmd.selection_id,cmd.window.end_at,cmd.window.start_at,
-         cmd.window.start_at,cmd.window.end_at),
-    )
-    if cur.fetchone() is not None:
+    if _overlapping_review(cur,goal,cmd.selection_id,cmd.window):
         raise VersionConflict("overlapping strategy observation window")
     if _current_assessment(cur,who,lineage,selection,cmd.window,cmd.outcome_assessment_id) is None:
         raise VersionConflict("strategy selection or Goal outcome requires reassessment")
