@@ -392,9 +392,12 @@ def review_pending_subgoal(
                 return result
 
             _selected(cur,actor,command)
-            parent=_locked_active_goal_ancestry(
-                cur,actor,command.instance_id,proposal["parent_goal_id"],
-            )
+            from .goal_reviewed_gap import proposal_pin,prepare_gap
+            gap_review_id=proposal_pin(cur,actor.user_id,command.instance_id,command.proposal_id)
+            gap_prepared=prepare_gap(cur,actor,command.instance_id,proposal["parent_goal_id"],
+                                     gap_review_id,write=True)
+            parent=(gap_prepared[0][0] if gap_prepared is not None else
+                    _locked_active_goal_ancestry(cur,actor,command.instance_id,proposal["parent_goal_id"]))
             _authorized_lineage(cur,actor,command.instance_id,parent)
             cur.execute(
                 """SELECT * FROM goal_subgoal_proposals
@@ -421,6 +424,13 @@ def review_pending_subgoal(
                     "proposal_digest","created_event_id",
                 ))
             )
+            if gap_review_id is not None and not stale:
+                from .goal_planning import require_reviewed_gap
+                try:
+                    require_reviewed_gap(cur,actor,gap_prepared,gap_review_id,
+                                         ignore_proposal_id=command.proposal_id)
+                except VersionConflict:
+                    stale=True
             final_decision="SUPERSEDED" if stale else decision
             accepted_event=None
             if final_decision=="ACCEPTED":

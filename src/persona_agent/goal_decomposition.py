@@ -191,9 +191,15 @@ def propose_derived_subgoal(
                     raise PermissionDenied("Goal job lacks current READY authorization")
             else:
                 _selected(cur,actor,command)
-            parent=_locked_active_goal_ancestry(
-                cur,actor,command.instance_id,command.parent_goal_id,
-            )
+            from .goal_reviewed_gap import job_pin,prepare_gap
+            gap_review_id=(job_pin(cur,actor.user_id,command.instance_id,lease.operation_id)
+                           if background else None)
+            gap_prepared=prepare_gap(cur,actor,command.instance_id,command.parent_goal_id,
+                                     gap_review_id,write=True)
+            parent=(gap_prepared[0][0] if gap_prepared is not None else
+                    _locked_active_goal_ancestry(cur,actor,command.instance_id,command.parent_goal_id))
+            if gap_review_id is not None and parent["status"]!="ACTIVE":
+                raise VersionConflict("reviewed Goal gap parent inactive")
             if parent["version"]!=command.expected_parent_version:
                 raise VersionConflict("parent version changed")
             if parent["depth"]>=_MAX_SUBGOAL_DEPTH:
@@ -226,7 +232,7 @@ def propose_derived_subgoal(
             if cur.fetchone() is not None:
                 raise VersionConflict("equivalent subgoal already exists")
 
-            checked=(len(command.desired_outcome.strip())<=120
+            checked=(gap_review_id is None and len(command.desired_outcome.strip())<=120
                      and proven_count_milestone(
                          parent["desired_outcome"],parent["success_criterion"],
                          command.desired_outcome,command.success_criterion,
@@ -296,6 +302,7 @@ def propose_derived_subgoal(
                     "decision_method":method,
                     "status":status,
                     "authorizes_execution":False,
+                    **({"plan_review_id":str(gap_review_id)} if gap_review_id else {}),
                 },receipt_id,
             )
             goal_event=None
@@ -375,6 +382,7 @@ def propose_derived_subgoal(
                     proposal_id=command.proposal_id,
                     proposed_goal_id=command.proposed_goal_id,
                     evidence_ids=evidence_ids,evidence_goal_id=command.parent_goal_id,
+                    gap_prepared=gap_prepared,gap_review_id=gap_review_id,
                 )
             return result
 
