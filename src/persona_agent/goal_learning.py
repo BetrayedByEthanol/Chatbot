@@ -430,6 +430,27 @@ def _current_decision(cur,goal,snapshot,encoded,row):
             row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"]))
 
 
+def _read_goal_learning_view(cur,actor,instance_id,goal_id,review_window):
+    """Existing bounded projection, also used within the response transaction."""
+    lineage,selection,ids=_prepare(cur,actor,instance_id,goal_id,write=False,window=review_window)
+    goal=lineage[0]
+    lock_scope(cur,actor.user_id,instance_id)
+    snapshot=_snapshot(cur,actor,lineage,selection,ids,review_window)
+    if _run_sample(cur,actor,instance_id,goal_id,selection,review_window)!=ids:
+        raise VersionConflict("learning run sample changed; reread")
+    encoded=_canonical(snapshot)
+    row=_latest(cur,goal)
+    if row is None:
+        state="UNREVIEWED"
+    elif not _current_decision(cur,goal,snapshot,encoded,row):
+        state="REASSESSMENT_REQUIRED"
+    else:
+        state="ACCEPTED" if row["decision"]=="ACCEPT" else "REJECTED"
+    return GoalLearningView(snapshot=snapshot,snapshot_sha256=_digest(encoded),
+        latest_learning_id=row["learning_id"] if row else None,review_state=state,
+        accepted_recommendation=snapshot.recommendation if state=="ACCEPTED" else None)
+
+
 def read_goal_learning(connection,actor,instance_id,goal_id,*,review_window=None):
     """Recompute a bounded recommendation for future use; never reuse stale advice."""
     require_idle(connection)
@@ -438,23 +459,29 @@ def read_goal_learning(connection,actor,instance_id,goal_id,*,review_window=None
         _read_selected(cur,actor,instance_id)
         if review_window is not None and type(review_window) is not GoalOutcomeWindow:
             raise TypeError("expected validated learning review window")
-        lineage,selection,ids=_prepare(cur,actor,instance_id,goal_id,write=False,window=review_window)
-        goal=lineage[0]
-        lock_scope(cur,actor.user_id,instance_id)
-        snapshot=_snapshot(cur,actor,lineage,selection,ids,review_window)
-        if _run_sample(cur,actor,instance_id,goal_id,selection,review_window)!=ids:
-            raise VersionConflict("learning run sample changed; reread")
-        encoded=_canonical(snapshot)
-        row=_latest(cur,goal)
-        if row is None:
-            state="UNREVIEWED"
-        elif not _current_decision(cur,goal,snapshot,encoded,row):
-            state="REASSESSMENT_REQUIRED"
-        else:
-            state="ACCEPTED" if row["decision"]=="ACCEPT" else "REJECTED"
-        return GoalLearningView(snapshot=snapshot,snapshot_sha256=_digest(encoded),
-            latest_learning_id=row["learning_id"] if row else None,review_state=state,
-            accepted_recommendation=snapshot.recommendation if state=="ACCEPTED" else None)
+        return _read_goal_learning_view(cur,actor,instance_id,goal_id,review_window)
+
+
+def read_latest_dialogue_learning(cur,actor,instance_id,goal_id):
+    """Only reuse the latest accepted review, including its original window.
+
+    Never silently downgrade a scoped review into an unbounded favorable
+    projection. The caller owns Conversation's selected-generation fence.
+    """
+    goal={"goal_id":goal_id,"user_id":actor.user_id,"instance_id":instance_id}
+    head=_latest(cur,goal)
+    if head is None or head["decision"]!="ACCEPT":
+        return None
+    try:
+        stored=json.loads(head["snapshot"])
+        coverage=stored.get("coverage")
+        window=GoalOutcomeWindow.model_validate(coverage["window"]) if coverage else None
+        view=_read_goal_learning_view(cur,actor,instance_id,goal_id,window)
+    except (ValueError,TypeError,KeyError) as exc:
+        raise VersionConflict("learning review requires reassessment") from exc
+    if view.latest_learning_id!=head["learning_id"] or view.review_state!="ACCEPTED":
+        raise VersionConflict("learning review requires reassessment")
+    return view
 
 
 def review_goal_learning(connection,actor,command:ReviewGoalLearningCommand):

@@ -1315,8 +1315,8 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             if goal_dialogue_direct and (goal_action is None or not context.goal_dialogue_action):
                 raise ValueError("goal dialogue requires a prepared authenticated input")
             writes_goal=goal_action is not None and (goal_dialogue_direct or model_generated)
-            from .procedure_guidance_contracts import parse_guidance
-            guidance_action=parse_guidance(scoped["input_text"]) if context.procedure_guidance_action else None
+            from .procedure_guidance_contracts import parse_guidance,parse_contextual_guidance
+            guidance_action=(parse_guidance(scoped["input_text"]) or parse_contextual_guidance(scoped["input_text"])) if context.procedure_guidance_action else None
             if procedure_guidance_direct and guidance_action is None:
                 raise ValueError("procedure guidance requires a prepared authenticated input")
             writes_guidance=guidance_action is not None and (procedure_guidance_direct or model_generated)
@@ -1661,7 +1661,16 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                 text=entity_answer.text
             response_id=uuid4()
             goal_raw_fence=None
-            if writes_goal:
+            if writes_goal and goal_action.kind in ("REPORT_PROGRESS","REPORT_OBSTACLE","REPORT_SUCCESS","LEARNING_RECALL"):
+                from .goal_outcome_dialogue import apply_outcome_dialogue
+                text,guarded=apply_outcome_dialogue(cursor,actor,context,scoped,goal_action)
+                if guarded:
+                    # Do not replay owner-derived advice as ordinary model
+                    # context. Re-read the current review on each request.
+                    historical=capture_historical_read_fence(cursor,actor.user_id,context.instance_id)
+                    from .conversation_contracts import RawContextFence
+                    goal_raw_fence=RawContextFence((context.turn_id,),reusable=False)
+            elif writes_goal:
                 from .goal_conversation import apply_goal_dialogue
                 text=apply_goal_dialogue(cursor,actor,context,scoped,response_id,goal_action,
                                          generated=generated if goal_dialogue_direct else None)

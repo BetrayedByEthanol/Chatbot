@@ -8,6 +8,7 @@ class GuidanceAction:
     title: str | None=None
     detail: str | None=None
     cause: str | None=None
+    contextual: bool=False
 
 _NAMED=re.compile(r"(?P<action>guide me through|continue|resume|pause|cancel) procedure:\s*(?P<title>[^.!?;\r\n\t]{1,120})[.!]?",re.I)
 _ACTIONS={
@@ -75,3 +76,33 @@ def parse_guidance(text: str) -> GuidanceAction | None:
 CONFIRMATION={"PAUSE":"Confirm procedure pause.","RESUME":"Confirm procedure resume.",
               "CANCEL":"Confirm procedure cancellation."}
 STEP_REPORTS=frozenset({"ATTEMPTED","USER_REPORTED_DONE","USER_CONFIRMED","FAILED","BLOCKED"})
+
+
+# Deictic statements are never standalone owner commands. Only an adjacent,
+# current delivered USER instruction can give them an unambiguous referent.
+_SHORT_REPORTS={
+    "i did it":"USER_REPORTED_DONE","i finished it":"USER_REPORTED_DONE",
+    "i tried it":"ATTEMPTED",
+}
+_SHORT_OBSTACLE=re.compile(
+    r"(?P<kind>it didn't work because|it did not work because|"
+    r"i couldn't do it because|i could not do it because|"
+    r"i'm stuck because|i am stuck because) (?P<detail>[^;!?\r\n\t]{10,250})",re.I)
+
+def parse_contextual_guidance(text: str) -> GuidanceAction | None:
+    if not isinstance(text,str) or not 1<=len(text)<=300:
+        return None
+    text=text.strip().replace("’","'")
+    if any(c in text for c in ("\r","\n","\t")):
+        return None
+    kind=_SHORT_REPORTS.get(text.casefold().rstrip(".!"))
+    if kind:
+        return GuidanceAction(kind,contextual=True)
+    match=_SHORT_OBSTACLE.fullmatch(text)
+    if not match:
+        return None
+    detail=match["detail"].strip()
+    if len(detail)<10:
+        return None
+    return GuidanceAction("BLOCKED" if "stuck" in match["kind"].casefold() else "FAILED",
+                          detail=detail,contextual=True)
