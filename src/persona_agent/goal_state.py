@@ -29,7 +29,7 @@ from .goal_contracts import (
     SelectGoalStrategyCommand,SetGoalStatusCommand,StrategyView,ReviewGoalOutcomeCommand,
     DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
     SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
-    ReviewGoalLearningCommand,ReviewGoalContributionCommand,ReviewGoalPlanCommand,goal_action_approval_phrase,
+    ReviewGoalLearningCommand,ReviewGoalContributionCommand,ReviewGoalPlanCommand,ReviewResearchSuitabilityCommand,goal_action_approval_phrase,
 )
 from .operation_contracts import require_idle
 from .runtime import (
@@ -230,7 +230,7 @@ def _command_in_transaction(
         ResearchExternalStrategiesCommand,ResearchSynthesisCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
         SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
-        ReviewGoalLearningCommand,ReviewGoalContributionCommand,ReviewGoalPlanCommand,
+        ReviewGoalLearningCommand,ReviewGoalContributionCommand,ReviewGoalPlanCommand,ReviewResearchSuitabilityCommand,
     )):
         if conversational:
             from .goal_conversation import validate_conversational_approval
@@ -678,6 +678,9 @@ def propose_goal_strategy(
     def apply(cur,who,cmd,receipt):
         external=isinstance(cmd,ProposeExternalResearchStrategyCommand)
         researched=isinstance(cmd,ProposeResearchStrategyCommand)
+        if external:
+            from .task_state import _graph_read_lock
+            _graph_read_lock(cur,who,cmd.instance_id)
         if researched or external:
             goal=_locked_active_goal_ancestry(cur,who,cmd.instance_id,cmd.goal_id)
             if external:
@@ -738,6 +741,9 @@ def select_goal_strategy(
     def apply(cur,who,cmd,receipt):
         from .strategy_research import research_record,validate_research_selection
         research=research_record(cur,who,cmd.instance_id,cmd.goal_id,cmd.strategy_id)
+        if research:
+            from .task_state import _graph_read_lock
+            _graph_read_lock(cur,who,cmd.instance_id)
         goal=(_locked_active_goal_ancestry(cur,who,cmd.instance_id,cmd.goal_id)
               if research else _goal(cur,who,cmd.instance_id,cmd.goal_id))
         _version(goal,cmd.expected_goal_version)

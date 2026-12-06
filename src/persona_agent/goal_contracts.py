@@ -437,6 +437,29 @@ class SelectGoalStrategyCommand(GoalUserCommand):
     expected_goal_version:int=Field(ge=1)
 
 
+class ReviewResearchSuitabilityCommand(GoalUserCommand):
+    """Authenticated contextual judgment, not verified safety or effectiveness."""
+    goal_id:UUID
+    strategy_id:UUID
+    expected_goal_version:int=Field(ge=1)
+    snapshot_sha256:str=Field(pattern=r"^[0-9a-f]{64}$")
+    expected_previous_review_id:UUID|None=None
+    decision:Literal["CONSIDER","DEFER","REJECT"]
+    context:str=Field(min_length=10,max_length=400)
+    relevance:str=Field(min_length=10,max_length=400)
+    evidence_limits:str=Field(min_length=10,max_length=400)
+    risks:str=Field(min_length=10,max_length=400)
+    feasibility:str=Field(min_length=10,max_length=400)
+    alternatives:str=Field(min_length=10,max_length=400)
+
+    @field_validator("context","relevance","evidence_limits","risks","feasibility","alternatives")
+    @classmethod
+    def substantive(cls,value):
+        if len(value.strip())<10 or any(ord(c)<32 or ord(c)==127 for c in value):
+            raise ValueError("suitability review requires substantive single-line notes")
+        return value
+
+
 StrategyFeedback=Literal["NOT_REPORTED","HELPFUL","MIXED","UNHELPFUL","DISCOMFORT"]
 StrategyBarrier=Literal["UNKNOWN","NONE","IMPLEMENTATION_BARRIER","CONTEXT_CONSTRAINT",
                         "PREFERENCE_MISMATCH","METHOD_LIMITATION","ADVERSE_EXPERIENCE"]
@@ -647,7 +670,7 @@ class GoalCommandResult(BaseModel):
         "STRATEGY_PROPOSED","STRATEGY_SELECTED","OUTCOME_REVIEWED","EXTERNAL_RESEARCH_STAGED","RESEARCH_SYNTHESIS_STAGED",
         "ONE_TIME_DECLARED","GOAL_ACHIEVED","GOAL_REOPENED",
         "RELATIONSHIP_ADDED","RELATIONSHIP_REMOVED","STRATEGY_EFFECTIVENESS_REVIEWED","GOAL_ARBITRATION_RECORDED","GOAL_LEARNING_REVIEWED",
-        "GOAL_CONTRIBUTION_REVIEWED","GOAL_PLAN_REVIEWED",
+        "GOAL_CONTRIBUTION_REVIEWED","GOAL_PLAN_REVIEWED","RESEARCH_SUITABILITY_REVIEWED",
     ]
     entity_id:UUID
     replayed:bool=False
@@ -703,7 +726,7 @@ def goal_action_approval_phrase(command:GoalUserCommand)->str:
         ResearchGoalStrategiesCommand,ResearchSynthesisCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
         SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
-        ReviewGoalLearningCommand,ReviewGoalContributionCommand,ReviewGoalPlanCommand,
+        ReviewGoalLearningCommand,ReviewGoalContributionCommand,ReviewGoalPlanCommand,ReviewResearchSuitabilityCommand,
     )):
         raise ValueError("action does not require approval")
     payload=command.model_dump(

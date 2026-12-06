@@ -215,6 +215,8 @@ def validate_research_selection(cur,actor,command,record):
         require_research_goal_evidence(cur,actor,command.instance_id,command.goal_id)
         if not external_candidate_references(cur,record):
             raise VersionConflict("external research source unavailable; review strategy before selection")
+        from .research_suitability import require_suitability_for_selection
+        require_suitability_for_selection(cur,actor,command,record)
         return
     if _resolve_pins(cur,actor,command.instance_id,record["query"],
                      _pins(cur,record),lock=True) is None:
