@@ -278,3 +278,25 @@ def test_leaf_plan_pins_latest_report_and_never_treats_withdrawn_evidence_as_cur
     assert stale.review_state=="REASSESSMENT_REQUIRED" and stale.accepted_coverage_decision is None
     assert stale.snapshot.parent_report_state=="REASSESSMENT_REQUIRED"
     assert stale.snapshot.next_review=="EVIDENCE_REVIEW" and not stale.snapshot.reviewable
+
+
+def test_workflow_evidence_fixture_links_distinct_turns_without_cross_withdrawal(dsn):
+    # Identical text/value in separate authenticated turns still needs
+    # independent Memory evidence identities. Re-linking the same turn
+    # may reuse its record, but never a different turn's record.
+    user,instance,conv,_=setup(dsn,1)
+    first=goals.turn(dsn,user,instance,conv,"I reviewed this evidence.")
+    second=goals.turn(dsn,user,instance,conv,"I reviewed this evidence.")
+    a=link_memory(dsn,user,instance,conv,first.turn_id)
+    b=link_memory(dsn,user,instance,conv,second.turn_id)
+    assert a.memory_id!=b.memory_id
+    assert link_memory(dsn,user,instance,conv,second.turn_id).memory_id==b.memory_id
+    def current(turn_id):
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            return conn.execute("SELECT workflow_source_current(%s,%s,%s,%s,NULL)",
+                                (user,instance,conv,turn_id)).fetchone()[0]
+    assert current(first.turn_id) and current(second.turn_id)
+    invalidate(dsn,user,instance,a,"EXPIRE")
+    assert not current(first.turn_id) and current(second.turn_id)
+    invalidate(dsn,user,instance,b,"EXPIRE")
+    assert not current(second.turn_id)

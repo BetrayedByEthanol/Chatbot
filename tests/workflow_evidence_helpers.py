@@ -10,12 +10,25 @@ def link_memory(dsn,user,instance,conversation,turn_id):
     # Deliberately attach a record to the exact workflow evidence turn;
     # whole-turn invalidation must not depend on textual similarity.
     with psycopg.connect(dsn,autocommit=True) as conn:
-        quote=conn.execute("SELECT input_text FROM conversation_turns WHERE turn_id=%s",
-                           (turn_id,)).fetchone()[0]
-    return call(dsn,admit_memory,actor(user),candidate(
+        quote=conn.execute(
+            """SELECT input_text FROM conversation_turns
+               WHERE turn_id=%s AND user_id=%s AND instance_id=%s AND conversation_id=%s""",
+            (turn_id,user,instance,conversation)).fetchone()[0]
+    # Admission deduplicates by semantic slot, not by source turn. A
+    # fixture-wide constant slot silently returns the first record when
+    # several turns are linked in the same persona. Give each exact turn
+    # its own slot, preserving repeat admission of the SAME turn.
+    saved=call(dsn,admit_memory,actor(user),candidate(
         instance,conversation,SimpleNamespace(turn_id=turn_id),
-        kind="FACT",predicate="workflow_evidence",value="reported",quote=quote,
+        kind="FACT",predicate=f"workflow_evidence_{turn_id.hex}",value="reported",quote=quote,
     ))
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        actual=conn.execute(
+            """SELECT source_conversation_id,source_turn_id FROM memory_records
+               WHERE memory_id=%s AND user_id=%s AND instance_id=%s""",
+            (saved.memory_id,user,instance)).fetchone()
+        assert actual==(conversation,turn_id), "fixture Memory linked to the wrong evidence turn"
+    return saved
 
 
 def invalidate(dsn,user,instance,saved,change="CORRECT"):
