@@ -22,7 +22,7 @@ After the 2 December traceability reconciliation, with the 28 November implement
 | 0 — Contracts & safety | 25 | 9 / 12 / 4 | Durable contracts and PostgreSQL tests exist; complete deployed identity/authorization and operational evidence. |
 | 1 — Responsive core | 18 | 5 / 13 / 0 | Local integrated transport and model/tool paths exist; real-model quality, intent and time grounding require verification. |
 | 2 — Persistent cognitive state | 25 | 12 / 13 / 0 | Scoped entities and distinct memory categories implemented; natural use, correction lineage and cognitive integration remain open. |
-| 3 — Goals & procedures | 20 | 11 / 6 / 3 | F1–F6 bounded owner contracts and natural Goal approval implemented; five confirmed partial stories and formal acceptance remain open. See [F7](p3-f7-phase3-reconciliation.md). |
+| 3 — Goals & procedures | 20 | 12 / 5 / 3 | F1–F7.5 bounded owner contracts and natural Goal approval implemented; four confirmed partial stories and formal acceptance remain open. See [F7.6](p3-f76-consolidated-acceptance.md). |
 | 4 — Background autonomy | 15 | 9 / 5 / 1 | Preparation, ALIGN-01, preemption, checkpoint and in-app notification contracts exist; real workload and reactivation coverage need completion. |
 | 5 — Multimodal & social | 11 | 2 / 5 / 4 | Local audio contracts and adapters exist; host/hardware, channels, participant isolation and avatar remain open. |
 | 6 — Evaluation & hardening | 10 | 1 / 6 / 3 | Evaluation and recovery tooling exists; regeneration, privacy propagation, drift and measured acceptance incomplete. |
@@ -311,7 +311,7 @@ I/P/M counts below were recomputed from the current matrix during the 2 December
 | BASE — Foundation regression | 9 | 9 / 0 / 0 | 001, 002, 003, 005, 006, 007, 008, 011, 111 |
 | MVP-04 — Conversational quality | 14 | 4 / 10 / 0 | 012, 104, 016, 017, 018, 019, 020, 021, 022, 023, 024, 090, 105, 088 |
 | MVP-05 — Time, recall and entities | 12 | 7 / 5 / 0 | 091, 113, 029, 030, 031, 034, 093, 027, 028, 032, 033, 092 |
-| MVP-06 — Goal and procedure dialogue | 16 | 11 / 5 / 0 | 046, 047, 048, 051, 100, 049, 050, 052, 053, 054, 055, 056, 057, 058, 098, 099 |
+| MVP-06 — Goal and procedure dialogue | 16 | 12 / 4 / 0 | 046, 047, 048, 051, 100, 049, 050, 052, 053, 054, 055, 056, 057, 058, 098, 099 |
 | MVP-07A — Authenticated application | 3 | 0 / 3 / 0 | 004, 009, 010 |
 | MVP-07B — Data lifecycle and provenance | 3 | 0 / 3 / 0 | 117, 118, 085 |
 | P2-F — Remaining cognitive state | 9 | 4 / 5 / 0 | 036, 106, 035, 037, 038, 039, 040, 041, 094 |

@@ -26,8 +26,8 @@ from persona_agent.procedure_learning_state import (
 from persona_agent.task_state import create_task
 from persona_agent.runtime import PermissionDenied,VersionConflict
 
-from test_phase3_procedures import actor,call,seed,turn,definition,publication,variant_command
-from test_phase3_goals import authorize,outcome_review
+from test_phase3_procedures import actor,seed,turn,definition,publication,variant_command
+from test_phase3_goals import call,authorize,outcome_review
 from test_phase3_tasks import approve,edge
 from test_phase3_runs import start_command
 from test_phase3_learning import evaluation_command,proposal_command,decide_command
