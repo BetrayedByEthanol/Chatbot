@@ -62,7 +62,7 @@ ALTER TABLE goal_research_task_grants ADD CONSTRAINT research_task_version_uniqu
 -- A renewed grant is valid only with the exact current correction of the
 -- preceding completed attempt. The first grant requires no correction.
 CREATE FUNCTION research_task_reopened_version_current(uid uuid,iid uuid,tid uuid,ver bigint)
-RETURNS boolean LANGUAGE sql AS $
+RETURNS boolean LANGUAGE sql AS $$
     WITH prior AS (
         SELECT research_id FROM goal_research_task_grants
         WHERE task_id=tid AND user_id=uid AND instance_id=iid AND task_version<ver
@@ -78,7 +78,7 @@ RETURNS boolean LANGUAGE sql AS $
            WHERE x.task_version=ver
              AND workflow_source_current(uid,iid,x.source_conversation_id,x.source_turn_id,x.approval_turn_id)
        )
-$;
+$$;
 
 -- Nonrecursive structural check. Used by the reference result predicate
 -- after a Task's status/version changes at acceptance. Do not call the
@@ -230,4 +230,4 @@ RETURNS boolean LANGUAGE sql AS $$
           AND NOT EXISTS (SELECT 1 FROM task_agent_completion_reopenings x
                           WHERE x.completion_id=c.completion_id)
     ) OR workflow_research_task_completion_current(uid,iid,cid)
-$;
+$$;
