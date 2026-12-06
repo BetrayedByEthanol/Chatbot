@@ -32,7 +32,7 @@ Cross-domain tests intentionally use public typed state/command APIs and existin
 
 - **Required:** all `tests/test_phase3_*.py`, Phase 0 contracts, prior-phase regressions, and Phase 1 live Ollama/PostgreSQL workflow pass at the same PR head. No new assertion may equate a generated instruction, user report or step outcome with independently verified goal attainment.
 - **Durability:** the same command replay produces no duplicate event/outbox entry; a subsequent connection reads the committed version and append-only history. Superseding data never erases historical evidence.
-- **Authorization:** the only enabled AGENT execution capability is the previously registered read-only `text.statistics.v1`; all other tool operations still require separately designed admission. No automatic shared procedure update, unauthorized strategy change, or task/goal completion is introduced.
+- **Authorization:** the original AGENT Procedure capability remains registered read-only `text.statistics.v1`; the later F7.5 registered Crossref research Task and separate licensed-source synthesis retain their own P0 and evidence gates. All other tool operations still require separately designed admission. No automatic shared procedure update, unauthorized strategy change, or task/goal completion is introduced.
 - **Failure handling:** stale versions, changed prerequisites, cancelled operations and generation mismatches must reject *before* mutating protected state. Race regressions from P3-02/P3-04/P3-05 remain mandatory; P3-06 reuses them rather than reimplementing a scheduler.
 - **Review:** PR must pass CI and independent Codex review. No merge before explicit user approval.
 
@@ -41,3 +41,8 @@ Cross-domain tests intentionally use public typed state/command APIs and existin
 Phase 3 guarantees the **implemented** contract boundary, not complete general-purpose AGENT autonomy: browser/repository edits and external side effects still need per-capability permission, effect reconciliation and cancellation. Phase 4 adds Background scheduling and alignment admission, Phase 5 extends multimodal response/delivery semantics, and Phase 6 extends longitudinal evaluation and confidence calibration. Do not infer those capabilities from this acceptance gate.
 
 **Milestone exit condition:** P3-01 through P3-05 code is demonstrably consistent under normal, corrected, interrupted and unauthorized cross-domain workflows, with no open acceptance-blocking bugs and a reviewable P3-06 test + evidence report.
+
+
+## F7.6 extension (6 December 2026)
+
+[Consolidated acceptance](p3-f76-consolidated-acceptance.md) reconciles merged F7.1–F7.5 with the original four scenarios. [New integrated scenario](../tests/test_p3_f76_consolidated_acceptance.py) uses a single conversationally approved Goal, exact Goal-derived research Task/disclosure, actual registered worker (synthetic provider), separate Task acceptance, suitability and selection, dependent USER Task and pinned private run, interruption/resume, attributed failure, Goal and strategy review, separately accepted learning, approved adaptation, fresh run and later suitability-source withdrawal. Fresh DB connections are not a full service-crash drill. Candidate NOT RUN; existing scenarios retained. Live research, independent semantic and behavior evaluation, target host, and earlier-phase gate prerequisites remain outstanding; original milestone exit condition is not declared met.
