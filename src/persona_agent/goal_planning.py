@@ -54,7 +54,7 @@ def _prepare(cur,actor,instance_id,goal_id,*,write):
     return lineage,goals,children,(root,edges,prerequisites)
 
 
-def _work(cur,goal):
+def _work(cur,goal,*,ignore_proposal_id=None):
     # Structural stop reasons only, not claims about individual Task or
     # Procedure actionability. Existing owners retain every admission gate.
     scope=_scope(goal)
@@ -68,8 +68,9 @@ def _work(cur,goal):
                         WHERE p.goal_id=%s AND p.user_id=%s AND p.instance_id=%s
                           AND r.status<>'CANCELLED')) AS existing_work,
            EXISTS(SELECT 1 FROM goal_subgoal_proposals WHERE parent_goal_id=%s
-                   AND user_id=%s AND instance_id=%s AND status='PENDING_REVIEW') AS pending_review""",
-        (*scope,*scope,*scope,*scope))
+                   AND user_id=%s AND instance_id=%s AND status='PENDING_REVIEW'
+                   AND (%s::uuid IS NULL OR proposal_id<>%s::uuid)) AS pending_review""",
+        (*scope,*scope,*scope,*scope,ignore_proposal_id,ignore_proposal_id))
     return cur.fetchone()
 
 
@@ -115,7 +116,7 @@ def _branch(cur,actor,lineage,child,dependency,now):
         has_children=work["children"])
 
 
-def _snapshot(cur,actor,lineage,goals,children,dependency_context):
+def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_proposal_id=None):
     goal=lineage[0]
     root,edges,prerequisites=dependency_context
     dependency=_project_readiness(cur,actor,root,edges,prerequisites,goals)
@@ -123,7 +124,7 @@ def _snapshot(cur,actor,lineage,goals,children,dependency_context):
     cur.execute("SELECT clock_timestamp() AS now")
     now=cur.fetchone()["now"]
     branches=tuple(_branch(cur,actor,lineage,goals[gid],dependency,now) for gid in children)
-    work=_work(cur,goal)
+    work=_work(cur,goal,ignore_proposal_id=ignore_proposal_id)
     slots=_MAX_CHILDREN-len(children)
     report_id=_latest_evidence_id(cur,goal)
     report_state=("NO_REPORT" if report_id is None else
@@ -267,3 +268,23 @@ def review_goal_plan(connection,actor,command:ReviewGoalPlanCommand):
         return GoalCommandResult(goal_id=cmd.goal_id,goal_version=goal["version"],
             event_id=event,action="GOAL_PLAN_REVIEWED",entity_id=row["review_id"])
     return _command(connection,actor,command,"goal.plan.review.v1",apply)
+
+
+def require_reviewed_gap(cur,actor,prepared,review_id,*,ignore_proposal_id=None):
+    """Exact latest, current gap under caller's graph/Goal and Memory fences.
+
+    Only exclude the very candidate being reviewed, not other pending work.
+    """
+    goal=prepared[0][0]
+    row=_latest(cur,goal)
+    snapshot=_snapshot(cur,actor,*prepared,ignore_proposal_id=ignore_proposal_id)
+    if (row is None or row["review_id"]!=review_id
+        or row["decision"]!="ADDITIONAL_BRANCH_NEEDED"
+        or not snapshot.additional_branch_candidate
+        or not _current(cur,goal,row,snapshot,_encode(snapshot))):
+        raise VersionConflict("reviewed Goal gap requires reassessment")
+    return {"reason":row["reason"],
+            "branches":[{"desired_outcome":b.desired_outcome,
+                         "success_criterion":b.success_criterion,
+                         "status":b.status,"contribution_state":b.contribution_state,
+                         "planning_state":b.planning_state} for b in snapshot.branches]}
