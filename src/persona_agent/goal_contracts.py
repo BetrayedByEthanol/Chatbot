@@ -575,6 +575,50 @@ class GoalArbitrationList(BaseModel):
     truncated:bool=False
 
 
+class ReviewGoalContributionCommand(GoalUserCommand):
+    """Explicit direct-child contribution review, not new Goal authority."""
+    parent_goal_id:UUID
+    child_goal_id:UUID
+    expected_parent_version:int=Field(ge=1)
+    expected_child_version:int=Field(ge=1)
+    expected_previous_review_id:UUID|None=None
+    decision:Literal["ACCEPT","RETIRE"]
+    reason:str=Field(min_length=1,max_length=400)
+    parent_quote:str|None=Field(default=None,min_length=1,max_length=600)
+    child_quote:str|None=Field(default=None,min_length=1,max_length=600)
+    parent_evidence_ids:tuple[UUID,...]=Field(default=(),max_length=3)
+
+    @model_validator(mode="after")
+    def contribution_shape(self):
+        if self.parent_goal_id==self.child_goal_id or not self.reason.strip():
+            raise ValueError("contribution requires distinct Goals and reason")
+        if len(set(self.parent_evidence_ids))!=len(self.parent_evidence_ids):
+            raise ValueError("duplicate contribution evidence")
+        if self.decision=="ACCEPT":
+            if not self.parent_quote or not self.parent_quote.strip() or not self.child_quote or not self.child_quote.strip():
+                raise ValueError("accepted contribution requires exact objective quotes")
+        elif self.expected_previous_review_id is None or self.parent_quote is not None or self.child_quote is not None or self.parent_evidence_ids:
+            raise ValueError("retirement requires an existing review and no positive proof")
+        return self
+
+
+class ReviewGoalPlanCommand(GoalUserCommand):
+    """Accept an exact bounded planning assessment, not an execution grant."""
+    goal_id:UUID
+    expected_goal_version:int=Field(ge=1)
+    expected_previous_review_id:UUID|None=None
+    snapshot_sha256:str=Field(pattern=r"^[0-9a-f]{64}$")
+    decision:Literal["SUFFICIENT_FOR_NOW","ADDITIONAL_BRANCH_NEEDED"]
+    reason:str=Field(min_length=1,max_length=400)
+
+    @field_validator("reason")
+    @classmethod
+    def reason_not_blank(cls,value):
+        if not value.strip():
+            raise ValueError("planning review requires a reason")
+        return value
+
+
 class GoalCommandResult(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
     goal_id:UUID
@@ -585,6 +629,7 @@ class GoalCommandResult(BaseModel):
         "STRATEGY_PROPOSED","STRATEGY_SELECTED","OUTCOME_REVIEWED","EXTERNAL_RESEARCH_STAGED","RESEARCH_SYNTHESIS_STAGED",
         "ONE_TIME_DECLARED","GOAL_ACHIEVED","GOAL_REOPENED",
         "RELATIONSHIP_ADDED","RELATIONSHIP_REMOVED","STRATEGY_EFFECTIVENESS_REVIEWED","GOAL_ARBITRATION_RECORDED","GOAL_LEARNING_REVIEWED",
+        "GOAL_CONTRIBUTION_REVIEWED","GOAL_PLAN_REVIEWED",
     ]
     entity_id:UUID
     replayed:bool=False
@@ -640,7 +685,7 @@ def goal_action_approval_phrase(command:GoalUserCommand)->str:
         ResearchGoalStrategiesCommand,ResearchSynthesisCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
         SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
-        ReviewGoalLearningCommand,
+        ReviewGoalLearningCommand,ReviewGoalContributionCommand,ReviewGoalPlanCommand,
     )):
         raise ValueError("action does not require approval")
     payload=command.model_dump(
