@@ -204,5 +204,6 @@ def apply_diagnostic_dialogue(cur,actor,context,scoped,response_id,run,prior,cur
     except (PermissionDenied,VersionConflict):
         return "The diagnostic evidence is no longer current. Review the obstacle again before recording a cause."
     _bind(cur,actor,context,response_id,run,"DIAGNOSIS",outstanding)
-    return ("Recorded your reported cause, not a verified diagnosis. "
-            +_REVIEW_TEXT[next_action]+" The step and method are unchanged.")
+    prefix=("Recorded your observation; the cause remains unclassified. " if action.contextual
+            else "Recorded your reported cause, not a verified diagnosis. ")
+    return (prefix+_REVIEW_TEXT[next_action]+" The step and method are unchanged.")

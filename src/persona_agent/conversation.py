@@ -1663,8 +1663,8 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             goal_raw_fence=None
             if writes_goal and goal_action.kind in (
                     "REPORT_PROGRESS","REPORT_OBSTACLE","REPORT_SUCCESS","LEARNING_RECALL",
-                    "LEARNING_SUPPORT","STRATEGY_FEEDBACK","APPROVE_STRATEGY_FEEDBACK"):
-                if goal_action.kind in ("STRATEGY_FEEDBACK","APPROVE_STRATEGY_FEEDBACK"):
+                    "LEARNING_SUPPORT","STRATEGY_FEEDBACK","APPROVE_STRATEGY_FEEDBACK","DECLINE_STRATEGY_FEEDBACK"):
+                if goal_action.kind in ("STRATEGY_FEEDBACK","APPROVE_STRATEGY_FEEDBACK","DECLINE_STRATEGY_FEEDBACK"):
                     from .strategy_feedback_dialogue import apply_feedback_dialogue
                     text,guarded=apply_feedback_dialogue(cursor,actor,context,scoped,response_id,goal_action)
                 else:

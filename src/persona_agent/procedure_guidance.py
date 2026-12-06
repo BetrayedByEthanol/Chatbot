@@ -13,6 +13,7 @@ from .procedure_guidance_contracts import (
 from .procedure_run_contracts import (
     RecordProcedureStepCommand,AcknowledgeProcedureInstructionCommand,
     SetProcedureRunStatusCommand,ProcedureRunResult,DecideRuntimeBranchCommand,
+    CorrectProcedureStepCommand,
 )
 from .adaptive_procedure_guidance import (
     BRANCH_ACTIONS,BRANCH_BINDINGS,DIAGNOSTIC_ACTIONS,
@@ -84,13 +85,14 @@ def _focused_run(cur,*,user_id,instance_id,conversation_id):
 def should_route_guidance(cur,*,user_id,instance_id,conversation_id,turn_id,generation,text):
     action=parse_guidance(text) or parse_contextual_guidance(text)
     if action is not None and action.contextual:
-        return _previous(cur,user_id=user_id,instance_id=instance_id,
-            conversation_id=conversation_id,turn_id=turn_id,generation=generation) is not None
+        prior=_previous(cur,user_id=user_id,instance_id=instance_id,
+            conversation_id=conversation_id,turn_id=turn_id,generation=generation)
+        return prior is not None and (action.kind!="DIAGNOSIS_REPORT" or prior["kind"]=="DIAGNOSIS")
     if action is None:
         return False
     if action.title is not None or action.kind.startswith("CONFIRM_"):
         return True
-    if action.kind in BRANCH_ACTIONS or action.kind in DIAGNOSTIC_ACTIONS:
+    if action.kind in BRANCH_ACTIONS or action.kind in DIAGNOSTIC_ACTIONS or action.kind=="CORRECTION":
         return True  # explicit procedure-specific requests; unbound requests abstain
     if action.kind in STEP_REPORTS or action.kind in ("PAUSE","RESUME","CANCEL"):
         # Bare pause/resume/cancel may refer to other conversational work;
@@ -226,7 +228,19 @@ def _validate_guidance_approval(cur,actor,cmd,source):
     run=_run(cur,actor,cmd.instance_id,cmd.run_id)
     if run["version"]!=cmd.expected_run_version:
         raise PermissionDenied("guided approval is stale")
-    if isinstance(cmd,DecideRuntimeBranchCommand):
+    if isinstance(cmd,CorrectProcedureStepCommand):
+        step=_step(cur,cmd.run_id,cmd.step_id)
+        proposal=parse_guidance(prior["prior_input"])
+        if (action.kind!="CONFIRM_CORRECTION" or prior["kind"]!="CORRECTION"
+                or prior["step_id"]!=cmd.step_id or prior["step_version"]!=step["version"]
+                or cmd.expected_step_version!=step["version"] or step["executor"]!="USER"
+                or step["status"]!="USER_REPORTED_DONE"
+                or step["last_step_event_id"]!=cmd.superseded_step_event_id
+                or proposal is None or proposal.kind!="CORRECTION" or proposal.detail!=cmd.reason
+                or cmd.evidence_turn_id!=prior["turn_id"] or cmd.evidence_quote!=prior["prior_input"]
+                or prior["response_text"]!=_correction_challenge(step,cmd.reason)):
+            raise PermissionDenied("guided correction approval mismatch")
+    elif isinstance(cmd,DecideRuntimeBranchCommand):
         validate_branch_approval(cur,run,cmd,prior,action)
     elif isinstance(cmd,SetProcedureRunStatusCommand):
         if (cmd.action not in CONFIRMATION or action.kind!="CONFIRM_"+cmd.action
@@ -284,6 +298,55 @@ def _owner_command(cur,actor,cmd,kind,apply,*,approval=False):
         approval_validator=_validate_guidance_approval if approval else None)
 
 
+def _correction_challenge(step,reason):
+    return (f"Correct the completion report for step {step['position']}? Reason: {reason} "
+            "Say 'Confirm correcting this step.' to mark it as needing review. "
+            "No progress has changed yet.")
+
+
+def _correct_dialogue(cur,actor,context,scoped,response_id,run,prior,current,outstanding,action):
+    from .procedure_run_state import _correct_step_apply,_run
+    from .workflow_evidence import lock_scope,require_command_source
+    if (run["status"] not in ("ACTIVE","NEEDS_REVIEW") or prior is None
+            or prior["run_version"]!=run["version"] or current is None or outstanding is None
+            or current["step_id"]!=outstanding["step_id"] or prior["step_version"]!=current["version"]
+            or current["executor"]!="USER" or current["status"]!="USER_REPORTED_DONE"
+            or current["last_step_event_id"] is None
+            or scoped["turn_at"]>prior["prior_at"]+timedelta(days=1)):
+        return "I need the current delivered completion report before correcting it. Continue the named procedure."
+    if action.kind=="CORRECTION":
+        if prior["kind"]!="REPORT":
+            return "Request the current completion report before proposing a correction."
+        lock_scope(cur,actor.user_id,context.instance_id)
+        cur.execute("SELECT response_lineage_current(%s,%s,%s) AS eligible",
+                    (prior["response_id"],actor.user_id,context.instance_id))
+        if not cur.fetchone()["eligible"]:
+            return _STALE
+        _bind(cur,actor,context,response_id,run,"CORRECTION",current)
+        return _correction_challenge(current,action.detail)
+    proposal=parse_guidance(prior["prior_input"])
+    if prior["kind"]!="CORRECTION" or proposal is None or proposal.kind!="CORRECTION":
+        return _STALE
+    cmd=CorrectProcedureStepCommand(**_base_command(context,scoped,run,
+        source_turn=prior["turn_id"],source_quote=prior["prior_input"],approval=context.turn_id),
+        step_id=current["step_id"],expected_step_version=current["version"],
+        superseded_step_event_id=current["last_step_event_id"],reason=proposal.detail)
+    try:
+        with cur.connection.transaction():
+            _owner_command(cur,actor,cmd,"correct",_correct_step_apply,approval=True)
+            lock_scope(cur,actor.user_id,context.instance_id)
+            require_command_source(cur,actor,cmd)
+            cur.execute("SELECT response_lineage_current(%s,%s,%s) AS eligible",
+                        (prior["response_id"],actor.user_id,context.instance_id))
+            if not cur.fetchone()["eligible"]:
+                raise VersionConflict("correction challenge withdrawn")
+    except (PermissionDenied,VersionConflict):
+        return _STALE
+    run=_run(cur,actor,context.instance_id,run["run_id"])
+    _bind(cur,actor,context,response_id,run,"STATUS")
+    return "Completion report corrected. The step needs review; earlier evidence remains in history. Say 'Next step.' to review the pinned instruction."
+
+
 def apply_guidance(cur,actor,context,scoped,response_id,action):
     if not action.contextual:
         return _apply_guidance(cur,actor,context,scoped,response_id,action)
@@ -292,7 +355,8 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
             conversation_id=context.conversation_id,turn_id=context.turn_id,
             generation=context.selection_generation)
     prior=previous()
-    if (prior is None or prior["kind"] not in ("GUIDE","DIAGNOSIS")
+    allowed=("DIAGNOSIS",) if action.kind=="DIAGNOSIS_REPORT" else ("GUIDE","DIAGNOSIS")
+    if (prior is None or prior["kind"] not in allowed
             or prior["step_id"] is None
             or prior["current_at"]>prior["prior_delivered_at"]+timedelta(days=1)):
         return "I'm not sure which step you mean. Continue the named procedure and report the current step."
@@ -334,7 +398,7 @@ def _apply_guidance(cur,actor,context,scoped,response_id,action):
     if run_id is None:
         return _UNBOUND
     # Graph before run: match the existing Task/AGENT lock order.
-    if action.kind=="CONFIRM_CANCEL":
+    if action.kind in ("CONFIRM_CANCEL","CONFIRM_CORRECTION"):
         _graph_lock(cur,actor,context.instance_id)
     else:
         _graph_read_lock(cur,actor,context.instance_id)
@@ -391,6 +455,8 @@ def _apply_guidance(cur,actor,context,scoped,response_id,action):
             return "Resume the paused procedure before reviewing its optional step."
         return apply_branch_dialogue(cur,actor,context,scoped,response_id,run,prior,action,
                                      dependency_contexts)
+    if kind in ("CORRECTION","CONFIRM_CORRECTION"):
+        return _correct_dialogue(cur,actor,context,scoped,response_id,run,prior,current,outstanding,action)
     if kind.startswith("CONFIRM_"):
         requested=kind.removeprefix("CONFIRM_")
         eligible={"PAUSE":("ACTIVE","NEEDS_REVIEW"),"RESUME":("PAUSED",),

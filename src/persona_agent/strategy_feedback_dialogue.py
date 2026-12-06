@@ -6,7 +6,7 @@ back from a stale one. User testimony is separate from outcome assessment.
 """
 from datetime import timezone
 from .goal_contracts import GoalOutcomeWindow,ReviewStrategyEffectivenessCommand
-from .goal_conversation_contracts import APPROVE_FEEDBACK,parse_goal_dialogue
+from .goal_conversation_contracts import APPROVE_FEEDBACK,DECLINE_FEEDBACK,parse_goal_dialogue
 from .goal_outcome_dialogue import _named
 from .goal_outcome import _locked_lineage,_goal_source_current
 from .goal_state import _command_in_transaction,_publish
@@ -24,6 +24,8 @@ _NO_WINDOW="I need a current reviewed outcome window for this approach before at
 
 
 def _window(row):
+    if row["window_start_at"] is None:
+        return None
     return GoalOutcomeWindow(start_at=row["window_start_at"].astimezone(timezone.utc),
                              end_at=row["window_end_at"].astimezone(timezone.utc))
 
@@ -43,6 +45,10 @@ def _render(row):
     label={"HELPFUL":"helpful","MIXED":"helpful but difficult","UNHELPFUL":"not helpful",
            "DISCOMFORT":"uncomfortable"}[row["feedback"]]
     window=_window(row)
+    if window is None:
+        return (f"Recorded your reported experience with '{row['strategy_title']}' for '{row['goal_title']}'. "
+                "I still need a current reviewed outcome window before attaching feedback to it. "
+                "We can review your experience again when that window is available. No outcome or strategy was changed.")
     return (f"You reported that '{row['strategy_title']}' for '{row['goal_title']}' was {label}. "
             f"Attach this feedback to the reviewed outcome window "
             f"{window.start_at.isoformat()} to {window.end_at.isoformat()} (end exclusive)? "
@@ -80,8 +86,9 @@ def _event_payload(row):
     return {
         "goal_id":str(row["goal_id"]),"goal_version":row["goal_version"],
         "selection_id":str(row["selection_id"]),"strategy_id":str(row["strategy_id"]),
-        "outcome_assessment_id":str(row["outcome_assessment_id"]),
-        "window_start_at":window.start_at.isoformat(),"window_end_at":window.end_at.isoformat(),
+        "outcome_assessment_id":str(row["outcome_assessment_id"]) if window else None,
+        "window_start_at":window.start_at.isoformat() if window else None,
+        "window_end_at":window.end_at.isoformat() if window else None,
         "previous_review_id":str(row["previous_review_id"]) if row["previous_review_id"] else None,
         "source_turn_id":str(row["source_turn_id"]),"proposal_response_id":str(row["proposal_response_id"]),
         "feedback":row["feedback"],"barrier":row["barrier"],
@@ -112,14 +119,15 @@ def _capture(cur,actor,context,scoped,response_id,action):
                     or not _selection_current(cur,goal,selection)):
                 return _UNBOUND,False
             assessment=_latest_window(cur,goal,selection)
-            if (assessment is None or assessment["recorded_at"]>scoped["turn_at"]
-                    or assessment["window_end_at"]>scoped["turn_at"]):
-                return _NO_WINDOW,False
-            window=_window(assessment)
-            if (_current_assessment(cur,actor,lineage,selection,window,assessment["assessment_id"]) is None
-                    or _overlapping_review(cur,goal,selection["selection_id"],window)):
-                return _NO_WINDOW,False
-            previous=_latest_review(cur,goal,selection["selection_id"],window)
+            window=None
+            previous=None
+            if (assessment is not None and assessment["recorded_at"]<=scoped["turn_at"]
+                    and assessment["window_end_at"]<=scoped["turn_at"]):
+                candidate=_window(assessment)
+                if (_current_assessment(cur,actor,lineage,selection,candidate,assessment["assessment_id"]) is not None
+                        and not _overlapping_review(cur,goal,selection["selection_id"],candidate)):
+                    window=candidate
+                    previous=_latest_review(cur,goal,selection["selection_id"],window)
             cur.execute(
                 """SELECT title FROM goal_strategies WHERE strategy_id=%s
                    AND goal_id=%s AND user_id=%s AND instance_id=%s""",
@@ -131,7 +139,9 @@ def _capture(cur,actor,context,scoped,response_id,action):
                 user_id=actor.user_id,instance_id=context.instance_id,selection_generation=context.selection_generation,
                 proposal_response_id=response_id,source_at=scoped["turn_at"],goal_id=goal["goal_id"],
                 goal_version=goal["version"],selection_id=selection["selection_id"],strategy_id=selection["strategy_id"],
-                window_start_at=window.start_at,window_end_at=window.end_at,outcome_assessment_id=assessment["assessment_id"],
+                window_start_at=window.start_at if window else None,
+                window_end_at=window.end_at if window else None,
+                outcome_assessment_id=assessment["assessment_id"] if window else None,
                 previous_review_id=previous["review_id"] if previous else None,feedback=action.feedback,
                 barrier="ADVERSE_EXPERIENCE" if action.feedback=="DISCOMFORT" else "UNKNOWN",
                 source_text=scoped["input_text"],goal_title=goal["title"],strategy_title=strategy["title"])
@@ -150,14 +160,17 @@ def _capture(cur,actor,context,scoped,response_id,action):
                 {**row,"event_id":event})
             lock_scope(cur,actor.user_id,context.instance_id)
             if (not source_current(cur,actor.user_id,context.instance_id,context.conversation_id,context.turn_id)
-                    or _current_assessment(cur,actor,lineage,selection,window,assessment["assessment_id"]) is None):
+                    or not _goal_source_current(cur,goal) or not _selection_current(cur,goal,selection)
+                    or (window is not None and
+                        _current_assessment(cur,actor,lineage,selection,window,assessment["assessment_id"]) is None)):
                 raise VersionConflict("feedback source or window changed")
             return _render(row),True
     except VersionConflict:
         return _STALE,False
 
 
-def _adjacent(cur,actor,*,instance_id,conversation_id,turn_id,generation):
+def _adjacent(cur,actor,*,instance_id,conversation_id,turn_id,generation,
+              expected_kind="APPROVE_STRATEGY_FEEDBACK"):
     cur.execute(
         """SELECT d.*,p.input_text AS source_text,t.input_text AS approval_text,
                   g.title AS goal_title,s.title AS strategy_title,r.response_text,
@@ -179,6 +192,7 @@ def _adjacent(cur,actor,*,instance_id,conversation_id,turn_id,generation):
              AND d.selection_generation=%s AND p.selection_generation=d.selection_generation
              AND t.selection_generation=d.selection_generation AND r.selection_generation=d.selection_generation
              AND t.status='PENDING' AND g.status='ACTIVE' AND g.version=d.goal_version
+             AND d.outcome_assessment_id IS NOT NULL
              AND r.delivery_status='DELIVERED' AND r.delivered_at<=t.created_at
              AND d.source_at<t.created_at AND t.created_at<=d.source_at+interval '1 day'
              AND clock_timestamp()<=d.source_at+interval '1 day'
@@ -192,7 +206,7 @@ def _adjacent(cur,actor,*,instance_id,conversation_id,turn_id,generation):
     if row is None or not _event_current(row) or row["response_text"]!=_render(row):
         return None
     action=parse_goal_dialogue(row["approval_text"])
-    return row if action and action.kind=="APPROVE_STRATEGY_FEEDBACK" else None
+    return row if action and action.kind==expected_kind else None
 
 
 def validate_feedback_approval(cur,actor,command,source):
@@ -218,6 +232,8 @@ def require_captured_feedback_match(cur,actor,command):
     row=cur.fetchone()
     if row is None:
         return
+    if row["outcome_assessment_id"] is None:
+        raise PermissionDenied("unwindowed feedback needs a fresh report after a reviewed outcome window")
     expected=_command_for(row,command.approval_turn_id)
     if (not _event_current(row)
             or expected.model_dump(exclude={"idempotency_key"})!=command.model_dump(exclude={"idempotency_key"})):
@@ -250,4 +266,14 @@ def _approve(cur,actor,context,scoped):
 def apply_feedback_dialogue(cur,actor,context,scoped,response_id,action):
     if action.kind=="STRATEGY_FEEDBACK":
         return _capture(cur,actor,context,scoped,response_id,action)
+    if action.kind=="DECLINE_STRATEGY_FEEDBACK":
+        # Decline the proposed attribution, not the user's experience.
+        # The next turn breaks adjacency; no review or new permission.
+        row=_adjacent(cur,actor,instance_id=context.instance_id,conversation_id=context.conversation_id,
+            turn_id=context.turn_id,generation=context.selection_generation,
+            expected_kind="DECLINE_STRATEGY_FEEDBACK")
+        if row is None:
+            return "There is no current delivered feedback window to decline.",False
+        return ("I won't attach that feedback to the proposed window. Your earlier report remains unreviewed. "
+                "Please restate your feedback with the goal name when ready; no strategy review was accepted."),False
     return _approve(cur,actor,context,scoped)

@@ -313,8 +313,11 @@ def pending_strategy_feedback(cur,goal,selection_id):
                        AND t.conversation_id=r.source_conversation_id
                        AND t.user_id=r.user_id AND t.instance_id=r.instance_id
                      WHERE r.goal_id=d.goal_id AND r.user_id=d.user_id AND r.instance_id=d.instance_id
-                       AND r.selection_id=d.selection_id AND r.window_start_at=d.window_start_at
-                       AND r.window_end_at=d.window_end_at AND r.feedback<>'NOT_REPORTED'
+                       AND r.selection_id=d.selection_id AND r.feedback<>'NOT_REPORTED'
+                       AND ((d.window_start_at IS NOT NULL AND r.window_start_at=d.window_start_at
+                             AND r.window_end_at=d.window_end_at)
+                            OR (d.window_start_at IS NULL AND r.window_start_at<=d.source_at
+                                AND d.source_at<r.window_end_at))
                        AND t.created_at>=d.source_at
                        AND NOT EXISTS(SELECT 1 FROM goal_strategy_effectiveness_reviews n
                                       WHERE n.previous_review_id=r.review_id)
