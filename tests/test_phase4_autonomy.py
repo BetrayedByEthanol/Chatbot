@@ -1113,6 +1113,28 @@ def test_revised_private_method_needs_exact_contribution_and_live_p2_review(dsn,
 
     assert issue(old.run_id)=="PROCEDURE_REVISION_CHANGED"
     assert issue(fresh.run_id)=="PROCEDURE_CONTRIBUTION_REVIEW"
+    # Separate initial variant and Task under the SAME selected strategy:
+    # review debt is attached to one method, not the whole Goal.
+    other_variant=procedure_fixtures.variant_command(dsn,user,instance,conv,template,2,
+                                                      goal=goal,strategy=strategy)
+    call(dsn,create_personalized_approach,user_actor(user),other_variant)
+    other_task,_,_=make_task(dsn,user,instance,conv,goal,version(dsn,user,instance,goal),
+                             executor="AGENT",capability=SLOW_TOOL,title="Inspect independent input")
+    other_run=start_command(dsn,user,instance,conv,template,version=2,
+                             variant=other_variant.variant_id,revision=1,task=other_task)
+    call(dsn,start_procedure_run,user_actor(user),other_run)
+
+    def alignment(task_id):
+        # Exercise the actual owner projection; the production batch owns
+        # its locks, this isolated test uses a read transaction.
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            with conn.transaction(),conn.cursor(row_factory=dict_row) as cur:
+                cur.execute("SELECT * FROM goal_tasks WHERE task_id=%s",(task_id,))
+                return validate_task_alignment(cur,user,instance,cur.fetchone(),dependency=None)
+
+    blocked=alignment(task)
+    assert (blocked["decision"],blocked["reason"])==("REVIEW","PROCEDURE_CONTRIBUTION_REVIEW")
+    assert alignment(other_task)["decision"]=="ELIGIBLE"
     view=call(dsn,read_procedure_contribution,user_actor(user),instance,variant.variant_id)
     assert view.state=="UNREVIEWED" and not view.dispatch_authorized
     def command(previous=None,quote=revised_step.success_test):
@@ -1136,6 +1158,7 @@ def test_revised_private_method_needs_exact_contribution_and_live_p2_review(dsn,
     saved=link_memory(dsn,user,instance,conv,first.approval_turn_id)
     invalidate(dsn,user,instance,saved,"EXPIRE")
     assert issue(fresh.run_id)=="PROCEDURE_CONTRIBUTION_REVIEW"
+    assert alignment(other_task)["decision"]=="ELIGIBLE"
     second=procedure_fixtures.approve(dsn,user,instance,command(result.entity_id))
     call(dsn,review_procedure_contribution,user_actor(user),second)
     saved=link_memory(dsn,user,instance,conv,second.approval_turn_id)

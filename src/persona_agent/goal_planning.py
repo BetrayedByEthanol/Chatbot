@@ -163,6 +163,8 @@ def _branch(cur,actor,lineage,child,dependency,now,projections):
         state,rid=contribution_review_state(cur,child,parent)
         if rid is None:
             state="DELEGATED_CURRENT" if decision=="ELIGIBLE" else "DELEGATED_UNVERIFIED"
+        elif state=="CURRENT" and decision!="ELIGIBLE":
+            state="REASSESSMENT_REQUIRED"
     work=_work(cur,child)
     task_readiness=_task_readiness(cur,actor,(child,*lineage),dependency,now,work,projections)
     if child["status"]!="ACTIVE" or any(g["status"]!="ACTIVE" for g in lineage):

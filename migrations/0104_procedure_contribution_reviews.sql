@@ -26,8 +26,8 @@ CREATE TABLE procedure_contribution_reviews (
     CHECK(source_turn_id<>approval_turn_id),
     FOREIGN KEY(variant_id,user_id,instance_id)
         REFERENCES personalized_procedures(variant_id,user_id,instance_id),
-    FOREIGN KEY(variant_id,variant_revision)
-        REFERENCES personalized_procedure_revisions(variant_id,revision),
+    FOREIGN KEY(variant_id,variant_revision,user_id,instance_id)
+        REFERENCES personalized_procedure_revisions(variant_id,revision,user_id,instance_id),
     FOREIGN KEY(goal_id,user_id,instance_id)
         REFERENCES goal_records(goal_id,user_id,instance_id),
     FOREIGN KEY(previous_review_id,variant_id,variant_revision,user_id,instance_id)

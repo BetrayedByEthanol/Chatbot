@@ -774,3 +774,40 @@ def test_explicit_local_calendar_is_not_admitted_to_background_decomposition(dsn
                             (local.goal_id,)).fetchone()==(0,)
     call(dsn,record_primary_activity,user_actor(user),PrimaryActivityCommand(
         instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex))
+
+
+def test_legacy_leaf_goal_evaluation_rejects_materially_stale_delegated_ancestry(dsn,monkeypatch):
+    from persona_agent.goal_semantic_review import review_pending_subgoal
+    from persona_agent.lifecycle import record_primary_activity,PrimaryActivityCommand
+    from persona_agent.runtime import VersionConflict
+    from test_goal_dependency_readiness import version
+    user,instance,root=closed_goal(dsn,monkeypatch)
+    proposal=goals.generalized_command(dsn,instance,root,outcome="Read 15 pages per day",
+                                        criterion="Read 15 pages per day")
+    assert call(dsn,propose_derived_subgoal,goals.goal_evaluator(user),proposal).status=="PENDING_REVIEW"
+    assert call(dsn,review_pending_subgoal,goals.semantic_reviewer(user),
+                goals.semantic_command(instance,proposal.proposal_id),
+                goals.FakeSemanticGateway(goals.semantic_finding())).decision=="ACCEPTED"
+    child=proposal.proposed_goal_id
+    conv=uuid4()
+    goals.outcome_report(dsn,user,instance,conv,root,version(dsn,user,instance,root),
+                         "The original daily schedule no longer works.","OBSTACLE")
+    assert goals.alignment_projection(dsn,user,instance,child)[0]=="REVIEW"
+    ready(dsn,user,instance)
+    staged=call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1)
+    assert staged.goal_id==child
+    prioritize_goal_operation(dsn,staged.operation_id)
+
+    class NeverInfer:
+        def generate(self,messages):
+            raise AssertionError("stale delegated ancestry must gate inference")
+
+    with pytest.raises(VersionConflict,match="Goal evaluation contribution requires reassessment"):
+        call(dsn,run_one_goal_evaluation,NeverInfer(),worker_id="stale-delegated-ancestry")
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT status,proposal_id FROM goal_autonomy_jobs WHERE operation_id=%s",
+                            (staged.operation_id,)).fetchone()==("STAGED",None)
+        assert conn.execute("SELECT count(*) FROM goal_records WHERE parent_goal_id=%s",
+                            (child,)).fetchone()==(0,)
+    call(dsn,record_primary_activity,user_actor(user),PrimaryActivityCommand(
+        instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex))

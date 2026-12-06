@@ -549,7 +549,6 @@ def test_delegated_count_child_strategy_change_is_affected_only(dsn):
     from persona_agent.goal_state import select_goal_strategy
     user,instance,conv,parent=goals.approved_book_goal(dsn)
     first=goals.generalized_command(dsn,instance,parent,count=1)
-    second=goals.generalized_command(dsn,instance,parent,count=2)
     assert call(dsn,propose_derived_subgoal,goals.goal_evaluator(user),first).status=="ACCEPTED"
     # Prepare the second command again after the first parent CAS.
     second=goals.generalized_command(dsn,instance,parent,count=2)
