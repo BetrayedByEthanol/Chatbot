@@ -1910,3 +1910,51 @@ def test_composed_agent_step_requires_selected_path_and_separate_grant(dsn,isola
     assert after.path==view.path and after.steps[1].status=="VERIFIED"
     assert after.steps[0].status=="NOT_STARTED"
     assert call(dsn,list_tasks,actor(user),instance,goal)[0].status=="PLANNED"
+
+
+@pytest.mark.parametrize("task_preference",[False,True])
+@pytest.mark.parametrize("withdrawal",["none","before","after_probe"])
+def test_resolved_conflict_evidence_at_contested_claim(dsn,isolated_contested_pool,monkeypatch,
+                                                      task_preference,withdrawal):
+    import persona_agent.operation_scheduler as scheduler
+    from persona_agent.goal_arbitration import set_goal_arbitration
+    from test_goal_arbitration import arbitration_command,record
+    from test_phase3_goals import authorize
+    from workflow_evidence_helpers import link_memory,invalidate
+    user,instance,conv,a,b,first,second,_,_,_=_priority_pair(dsn,task_preference=task_preference)
+    record(dsn,user,instance,arbitration_command(dsn,user,instance,conv,a,b,kind="OUTCOME"))
+    resolution=authorize(dsn,user,instance,arbitration_command(dsn,user,instance,conv,a,b,
+        kind="OUTCOME",decision="RESOLVED",revision=1))
+    call(dsn,set_goal_arbitration,actor(user),resolution)
+    saved=link_memory(dsn,user,instance,conv,resolution.approval_turn_id)
+    observed=[]
+    if withdrawal=="before":
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+    elif withdrawal=="after_probe":
+        original=scheduler.require_procedure_agent_gate
+        def withdraw_resolution(cur,op,**kwargs):
+            if op["operation_id"]==second.operation_id and not observed:
+                invalidate(dsn,user,instance,saved,"EXPIRE")
+                observed.append(op["operation_id"])
+            return original(cur,op,**kwargs)
+        monkeypatch.setattr(scheduler,"require_procedure_agent_gate",withdraw_resolution)
+    _priority_pool(dsn)
+    try:
+        lease=_claim_priority(dsn)
+        wanted,skipped=(second,first) if withdrawal=="none" else (first,second)
+        assert lease.operation_id==wanted.operation_id and lease.attempt_count==1
+        if withdrawal=="after_probe":
+            assert observed==[second.operation_id]
+        _assert_unclaimed_priority(dsn,skipped.operation_id)
+        proof=_claim_event(dsn,wanted.operation_id).get("priority_arbitration")
+        if withdrawal=="none":
+            assert proof["kind"]==("TASK_PREFER_OVER" if task_preference else "GOAL_RESOURCE_PREFERENCE")
+        else:
+            assert proof is None
+        _cancel_dependency_claim(dsn,user,lease)
+        remaining=_claim_priority(dsn,"remaining-after-resolution")
+        assert remaining.operation_id==skipped.operation_id
+        assert "priority_arbitration" not in _claim_event(dsn,skipped.operation_id)
+        _cancel_dependency_claim(dsn,user,remaining)
+    finally:
+        _priority_pool(dsn,8)
