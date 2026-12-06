@@ -60,6 +60,9 @@ class ResearchSuitabilityView(BaseModel):
     latest_review_id:UUID|None=None
     state:Literal["UNREVIEWED","CONSIDER","DEFER","REJECT","REASSESSMENT_REQUIRED"]
     review_notes:dict[str,str]|None=None
+    # Current selected-use eligibility is distinct from a new selection
+    # review, whose snapshot may be stale after the Goal version advances.
+    selected_review_current:bool|None=None
     strategy_changed:Literal[False]=False
     dispatch_authorized:Literal[False]=False
     independently_verified_suitability:Literal[False]=False
@@ -186,7 +189,13 @@ def read_research_suitability(connection,actor,instance_id,goal_id,strategy_id):
         row=_latest(cur,record)
         eligible=_current(cur,record,snapshot,row)
         import json
+        cur.execute(
+            """SELECT strategy_id,research_selection_review_current(user_id,instance_id,strategy_id) AS eligible
+               FROM goal_strategy_selections WHERE goal_id=%s AND user_id=%s AND instance_id=%s
+               ORDER BY goal_version DESC LIMIT 1""",(goal_id,actor.user_id,instance_id))
+        selection=cur.fetchone()
         return ResearchSuitabilityView(snapshot=snapshot,snapshot_sha256=digest(_encoded(snapshot)),
+            selected_review_current=selection["eligible"] if selection and selection["strategy_id"]==strategy_id else None,
             latest_review_id=row["review_id"] if row else None,
             state=row["decision"] if eligible else "REASSESSMENT_REQUIRED" if row else "UNREVIEWED",
             review_notes=json.loads(row["notes"]) if eligible else None)

@@ -81,6 +81,9 @@ RETURNS boolean LANGUAGE sql AS $$
     ))))
 $$;
 
+CREATE INDEX research_suitability_selection_idx
+    ON goal_strategy_selections(user_id,instance_id,strategy_id,goal_version DESC);
+
 CREATE FUNCTION research_selection_review_current(uid uuid,iid uuid,sid uuid)
 RETURNS boolean LANGUAGE sql AS $$
     WITH head AS (

@@ -155,6 +155,14 @@ def plan_goal_driven_research(proposal,*,instance_id,expected_generation,idempot
 
 def validate_proposal(cur,actor,command,lineage,inputs,*,ignore_task_id=None):
     from .goal_research_task import matches_research_plan
+    cur.execute(
+        """SELECT count(*) AS matching FROM conversation_turns
+           WHERE conversation_id=%s AND user_id=%s AND instance_id=%s
+             AND turn_id=ANY(%s) AND selection_generation=%s""",
+        (command.conversation_id,actor.user_id,command.instance_id,
+         [command.evidence_turn_id,command.approval_turn_id],command.expected_generation))
+    if cur.fetchone()["matching"]!=2:
+        raise PermissionDenied("research proposal Task needs current-generation source and approval")
     view=_projection(cur,actor,lineage,inputs,ignore_task_id=ignore_task_id)
     if view.reason not in OFFER_REASONS or view.snapshot_sha256!=command.proposal_sha256:
         raise VersionConflict("Goal-derived research proposal changed or needs reassessment")
