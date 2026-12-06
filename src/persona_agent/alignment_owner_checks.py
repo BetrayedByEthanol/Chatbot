@@ -164,6 +164,10 @@ def validate_task_alignment(cur,user_id:UUID,instance_id:UUID,task:dict,*,depend
             selected=cur.fetchone()
             if selected is None or selected["strategy_id"]!=variant["strategy_id"]:
                 return _outcome("BLOCKED","STRATEGY_CHANGED",task,versions,run,priority)
+    from .procedure_contribution import procedure_revision_issue
+    issue=procedure_revision_issue(cur,user_id,instance_id,run["run_id"],task["goal_id"])
+    if issue is not None:
+        return _outcome("REVIEW",issue,task,versions,run,priority)
     cur.execute(
         """SELECT 1 FROM procedure_run_steps
            WHERE run_id=%s AND user_id=%s AND instance_id=%s

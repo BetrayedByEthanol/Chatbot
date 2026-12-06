@@ -598,7 +598,8 @@ def reconcile_agent_step(connection: Connection, actor: TrustedPlatformActor,
             )
             # If Memory invalidates the grant during these writes, roll back
             # progress; a subsequent reconciliation records INVALIDATED.
-            require_agent_evidence_current(cur,stage,serialize=True)
+            require_agent_evidence_current(cur,stage,serialize=True,
+                                           check_method_alignment=after!="VERIFIED")
             return AgentStepReconcileResult(
                 operation_id=operation_id,run_id=stage["run_id"],
                 resolution=after,step_event_id=step_event_id,

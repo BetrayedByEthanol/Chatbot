@@ -266,12 +266,44 @@ class RevisePersonalizedApproachCommand(ProcedureUserCommand):
     adaptation_reason: str | None = Field(default=None, min_length=10, max_length=800)
 
 
+class ReviewProcedureContributionCommand(ProcedureUserCommand):
+    """Exact approval of a revised Goal-linked method, not tool permission."""
+    variant_id:UUID
+    expected_revision:int=Field(ge=2)
+    goal_id:UUID
+    expected_goal_version:int=Field(ge=1)
+    selection_id:UUID
+    expected_previous_review_id:UUID|None=None
+    goal_quote:str=Field(min_length=1,max_length=600)
+    method_quote:str=Field(min_length=1,max_length=800)
+    reason:str=Field(min_length=10,max_length=800)
+
+    @model_validator(mode="after")
+    def review_shape(self):
+        if not all(v.strip() for v in (self.goal_quote,self.method_quote,self.reason)):
+            raise ValueError("procedure contribution review requires exact quotes and reason")
+        return self
+
+
+class ProcedureContributionView(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    variant_id:UUID
+    revision:int=Field(ge=1)
+    goal_id:UUID|None
+    goal_version:int|None
+    selection_id:UUID|None
+    latest_review_id:UUID|None=None
+    state:Literal["NOT_REQUIRED","UNREVIEWED","CURRENT","REASSESSMENT_REQUIRED"]
+    dispatch_authorized:Literal[False]=False
+
+
 class ProcedureChangeResult(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     entity_id: UUID
     revision: int = Field(ge=1)
     event_id: UUID
-    action: Literal["SHARED_VERSION_PUBLISHED", "PERSONAL_VARIANT_CREATED", "PERSONAL_VARIANT_REVISED"]
+    action: Literal["SHARED_VERSION_PUBLISHED", "PERSONAL_VARIANT_CREATED", "PERSONAL_VARIANT_REVISED",
+                    "PROCEDURE_CONTRIBUTION_REVIEWED"]
     replayed: bool = False
 
 

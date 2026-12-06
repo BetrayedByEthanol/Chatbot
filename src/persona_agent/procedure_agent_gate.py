@@ -23,7 +23,8 @@ def prerequisite_snapshot(cur,actor,instance_id,task_id):
     return {str(t):str(confirmations[t]) for t in sorted(predecessors,key=str)}
 
 
-def require_agent_evidence_current(cur,stage,*,serialize=False,check_goal_alignment=True):
+def require_agent_evidence_current(cur,stage,*,serialize=False,check_goal_alignment=True,
+                                   check_method_alignment=True):
     """Recheck exact approval, pinned procedure and the approved DAG heads.
 
     Stage/graph/run/task locks are already held by the caller. Claim scans
@@ -59,6 +60,11 @@ def require_agent_evidence_current(cur,stage,*,serialize=False,check_goal_alignm
         decision,reason,versions=goal_alignment(cur,uid,iid,task["goal_id"])
         if decision!="ELIGIBLE":
             raise VersionConflict("Background Goal contribution requires reassessment: "+reason)
+        if check_method_alignment:
+            from .procedure_contribution import procedure_revision_issue
+            issue=procedure_revision_issue(cur,uid,iid,stage["run_id"],task["goal_id"])
+            if issue is not None:
+                raise VersionConflict("Background Procedure contribution requires reassessment: "+issue)
         return versions
     return None
 
@@ -121,6 +127,7 @@ def require_procedure_agent_gate(cur, operation: dict, *,
     stage=cur.fetchone()
     if stage is None:
         raise PermissionDenied("procedure operation missing current approved authorization")
+    historical_result=False
     if not stage_only:
         background=(operation.get("execution_policy")=="BACKGROUND_RESUMABLE")
         if background:
@@ -229,7 +236,8 @@ def require_procedure_agent_gate(cur, operation: dict, *,
     )
     if cur.fetchone() is not None:
         raise VersionConflict("another task has exclusive priority")
-    versions=require_agent_evidence_current(cur,stage,check_goal_alignment=not stage_only)
+    versions=require_agent_evidence_current(cur,stage,check_goal_alignment=not stage_only,
+                                            check_method_alignment=not historical_result)
     if not stage_only and operation.get("execution_policy")=="BACKGROUND_RESUMABLE":
         if not historical_result:
             # The cheap policy prefilter ran before Goal row locks. Now
