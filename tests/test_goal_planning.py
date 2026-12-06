@@ -177,8 +177,12 @@ def test_parent_material_evidence_and_withdrawal_invalidate_edges_without_fallba
     branch=plan(dsn,user,instance,parent).snapshot.branches[0]
     assert branch.contribution_state=="RETIRED" and branch.contribution_review_id==result.entity_id
     invalidate(dsn,user,instance,link_memory(dsn,user,instance,conv,retired.approval_turn_id),"EXPIRE")
-    assert plan(dsn,user,instance,parent).snapshot.branches[0].contribution_state=="RETIRED"
+    assert plan(dsn,user,instance,parent).snapshot.branches[0].contribution_state=="REASSESSMENT_REQUIRED"
     assert alignment_projection(dsn,user,instance,child)[0]=="REVIEW"
+    refreshed_retirement=contribution_command(dsn,user,instance,conv,parent,child,
+        decision="RETIRE",previous=result.entity_id)
+    accept_contribution(dsn,user,instance,refreshed_retirement)
+    assert plan(dsn,user,instance,parent).snapshot.branches[0].contribution_state=="RETIRED"
 
 
 def test_bounded_planning_stops_at_budget_existing_work_and_unfinished_prerequisite(dsn,monkeypatch):
@@ -259,3 +263,18 @@ def test_late_contribution_and_plan_source_withdrawal_roll_back_and_plan_cas(dsn
         assert conn.execute("SELECT count(*) FROM goal_plan_reviews WHERE goal_id=%s",(parent,)).fetchone()==(1,)
         assert conn.execute("SELECT count(*) FROM command_receipts WHERE user_id=%s AND idempotency_key=ANY(%s)",
                             (user,[cmd.idempotency_key,plan_cmd.idempotency_key])).fetchone()==(0,)
+
+
+def test_leaf_plan_pins_latest_report_and_never_treats_withdrawn_evidence_as_current(dsn):
+    user,instance,conv,(parent,)=setup(dsn,1)
+    report,_=outcome_report(dsn,user,instance,conv,parent,1,"Another obstacle remains.","OBSTACLE")
+    saved=link_memory(dsn,user,instance,conv,report.evidence_turn_id)
+    initial=plan(dsn,user,instance,parent)
+    assert initial.snapshot.latest_parent_report_id==report.evidence_id
+    assert initial.snapshot.parent_report_state=="CURRENT"
+    accept_plan(dsn,user,instance,plan_command(dsn,user,instance,conv,initial,"ADDITIONAL_BRANCH_NEEDED"))
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    stale=plan(dsn,user,instance,parent)
+    assert stale.review_state=="REASSESSMENT_REQUIRED" and stale.accepted_coverage_decision is None
+    assert stale.snapshot.parent_report_state=="REASSESSMENT_REQUIRED"
+    assert stale.snapshot.next_review=="EVIDENCE_REVIEW" and not stale.snapshot.reviewable

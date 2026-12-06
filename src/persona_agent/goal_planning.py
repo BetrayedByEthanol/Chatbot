@@ -8,7 +8,7 @@ from psycopg.rows import dict_row
 from .conversation import _require_actor
 from .goal_alignment import goal_alignment
 from .goal_contracts import ReviewGoalPlanCommand,GoalCommandResult
-from .goal_contribution import direct_contribution_state
+from .goal_contribution import direct_contribution_state,_latest_evidence_id,_pins_current
 from .goal_dependency_readiness import _dependency_edges,_project_readiness
 from .goal_outcome import _read_lineage,_lock_lineage_with_goals
 from .goal_planning_contracts import GoalPlanBranch,GoalPlanSnapshot,GoalPlanView
@@ -125,6 +125,9 @@ def _snapshot(cur,actor,lineage,goals,children,dependency_context):
     branches=tuple(_branch(cur,actor,lineage,goals[gid],dependency,now) for gid in children)
     work=_work(cur,goal)
     slots=_MAX_CHILDREN-len(children)
+    report_id=_latest_evidence_id(cur,goal)
+    report_state=("NO_REPORT" if report_id is None else
+                  "CURRENT" if _pins_current(cur,goal,(report_id,)) else "REASSESSMENT_REQUIRED")
     unresolved=any(b.status=="ACTIVE" and b.contribution_state!="RETIRED"
                    and (b.contribution_state not in ("CURRENT","DELEGATED_CURRENT")
                         or b.alignment_reason!="VALIDATED") for b in branches)
@@ -137,6 +140,8 @@ def _snapshot(cur,actor,lineage,goals,children,dependency_context):
         next_review="PREREQUISITE_BLOCKED"
     elif not _within_window(lineage,now):
         next_review="OUTSIDE_APPROVED_WINDOW"
+    elif report_state=="REASSESSMENT_REQUIRED":
+        next_review="EVIDENCE_REVIEW"
     elif pending:
         next_review="PENDING_REVIEW"
     elif unresolved:
@@ -156,7 +161,8 @@ def _snapshot(cur,actor,lineage,goals,children,dependency_context):
     return GoalPlanSnapshot(goal_id=goal["goal_id"],goal_version=goal["version"],
         desired_outcome=goal["desired_outcome"],success_criterion=goal["success_criterion"],
         lineage=versions,alignment_reason=reason,dependency=dependency,branches=branches,
-        child_slots_remaining=slots,existing_work=work["existing_work"],
+        child_slots_remaining=slots,latest_parent_report_id=report_id,parent_report_state=report_state,
+        existing_work=work["existing_work"],
         pending_review=pending,next_review=next_review,reviewable=reviewable,
         additional_branch_candidate=next_review in ("REVIEW_REMAINING_OBJECTIVE","REVIEW_LEAF"))
 

@@ -130,15 +130,8 @@ def direct_contribution_state(cur,child,parent):
     if row is None:
         return "UNREVIEWED",None
     rid=row["review_id"]
-    if row["decision"]=="RETIRE":
-        return "RETIRED",rid
-    if (row["decision"]!="ACCEPT"
-        or child["version"]<=row["reviewed_child_version"]
-        or parent["version"]<row["reviewed_parent_version"]
-        or row["parent_signature"]!=_signature(parent)
-        or row["child_signature"]!=_signature(child)
-        or not _quotes_match(row,child,parent)
-        or _material_changed(cur,row,child,parent)):
+    if (child["version"]<=row["reviewed_child_version"]
+        or parent["version"]<row["reviewed_parent_version"]):
         return "REASSESSMENT_REQUIRED",rid
     cur.execute(
         """SELECT event_type,trust_level,payload FROM events
@@ -148,7 +141,17 @@ def direct_contribution_state(cur,child,parent):
     if (event is None or event["event_type"]!="goal.contribution.reviewed.v1"
         or event["trust_level"]!="AUTHENTICATED_USER" or event["payload"]!=_payload(row)
         or not source_current(cur,child["user_id"],child["instance_id"],
-                              row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"])
+                              row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"])):
+        return "REASSESSMENT_REQUIRED",rid
+    # A withdrawn retirement is not a current negative coverage decision,
+    # but must NEVER restore a historical positive contribution.
+    if row["decision"]=="RETIRE":
+        return "RETIRED",rid
+    if (row["decision"]!="ACCEPT"
+        or row["parent_signature"]!=_signature(parent)
+        or row["child_signature"]!=_signature(child)
+        or not _quotes_match(row,child,parent)
+        or _material_changed(cur,row,child,parent)
         or not _pins_current(cur,parent,row["parent_evidence_ids"])):
         return "REASSESSMENT_REQUIRED",rid
     return "CURRENT",rid
@@ -172,8 +175,12 @@ def review_goal_contribution(connection,actor,command:ReviewGoalContributionComm
         prior=_latest(cur,child,parent)
         if (prior["review_id"] if prior else None)!=cmd.expected_previous_review_id:
             raise VersionConflict("contribution review head changed")
-        if cmd.decision=="RETIRE" and (prior is None or prior["decision"]!="ACCEPT"):
-            raise VersionConflict("no accepted contribution to retire")
+        if cmd.decision=="RETIRE" and prior is None:
+            raise VersionConflict("no contribution review to retire")
+        if cmd.decision=="RETIRE" and prior["decision"]=="RETIRE":
+            state,_=direct_contribution_state(cur,child,parent)
+            if state=="RETIRED":
+                raise VersionConflict("contribution already has a current retirement")
         cur.execute(
             """SELECT count(*) AS n FROM conversation_turns
                WHERE user_id=%s AND instance_id=%s AND conversation_id=%s
@@ -223,6 +230,10 @@ def review_goal_contribution(connection,actor,command:ReviewGoalContributionComm
             state,_=direct_contribution_state(cur,{**child,"version":version},parent)
             if state!="CURRENT":
                 raise VersionConflict("contribution proof changed before commit")
+        else:
+            state,_=direct_contribution_state(cur,{**child,"version":version},parent)
+            if state!="RETIRED":
+                raise VersionConflict("contribution retirement proof changed before commit")
         return GoalCommandResult(goal_id=cmd.child_goal_id,goal_version=version,
             event_id=event,action="GOAL_CONTRIBUTION_REVIEWED",entity_id=row["review_id"])
     return _command(connection,actor,command,"goal.contribution.review.v1",apply)

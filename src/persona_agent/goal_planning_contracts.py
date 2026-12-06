@@ -9,7 +9,7 @@ from .goal_contracts import GoalDependencyReadinessView,GoalStatus
 ContributionState=Literal["UNREVIEWED","CURRENT","RETIRED","REASSESSMENT_REQUIRED",
                           "DELEGATED_CURRENT","DELEGATED_UNVERIFIED"]
 PlanningState=Literal["INACTIVE","ALIGNMENT_REVIEW","PREREQUISITE_BLOCKED",
-    "OUTSIDE_APPROVED_WINDOW","PENDING_REVIEW","EXISTING_WORK_REVIEW",
+    "OUTSIDE_APPROVED_WINDOW","EVIDENCE_REVIEW","PENDING_REVIEW","EXISTING_WORK_REVIEW",
     "DEPTH_LIMIT","BUDGET_EXHAUSTED","CONTRIBUTION_REVIEW",
     "REVIEW_SUBPLAN","REVIEW_REMAINING_OBJECTIVE","REVIEW_LEAF","RETIRED_CONTRIBUTION"]
 CoverageDecision=Literal["SUFFICIENT_FOR_NOW","ADDITIONAL_BRANCH_NEEDED"]
@@ -42,6 +42,8 @@ class GoalPlanSnapshot(BaseModel):
     dependency:GoalDependencyReadinessView
     branches:tuple[GoalPlanBranch,...]=Field(max_length=12)
     child_slots_remaining:int=Field(ge=0,le=12)
+    latest_parent_report_id:UUID|None=None
+    parent_report_state:Literal["NO_REPORT","CURRENT","REASSESSMENT_REQUIRED"]
     existing_work:bool
     pending_review:bool
     next_review:PlanningState
