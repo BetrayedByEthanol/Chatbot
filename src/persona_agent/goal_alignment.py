@@ -228,6 +228,21 @@ def _edge_valid(cur,uid,iid,child,parent):
     return None
 
 
+def delegated_original_issue(cur,child,parent):
+    """Check original delegated proof without consulting a later review."""
+    uid,iid=child["user_id"],child["instance_id"]
+    event=_event(cur,uid,iid,child["created_event_id"])
+    if not _is_event(event,"goal.created.v1","TRUSTED_PLATFORM"):
+        return "GOAL_LINEAGE_INVALID"
+    p=event["payload"]
+    if (p.get("goal_id")!=str(child["goal_id"])
+        or p.get("source_turn_id")!=str(child["source_turn_id"])
+        or p.get("depth")!=child["depth"]
+        or child["parent_goal_id"]!=parent["goal_id"]):
+        return "GOAL_LINEAGE_INVALID"
+    return _edge_valid(cur,uid,iid,{**child,**event},parent)
+
+
 def goal_alignment(cur,user_id:UUID,instance_id:UUID,goal_id:UUID):
     """Return (decision, reason, exact current Goal version pins).
 
@@ -282,8 +297,8 @@ def goal_alignment(cur,user_id:UUID,instance_id:UUID,goal_id:UUID):
                         goal["goal_id"],goal["source_turn_id"],approval)):
                 return "REVIEW","SOURCE_UNVERIFIED",versions
             if parent:
-                from .goal_contribution import direct_contribution_state
-                state,_=direct_contribution_state(cur,goal,parent)
+                from .goal_contribution import contribution_review_state
+                state,_=contribution_review_state(cur,goal,parent)
                 if state!="CURRENT":
                     unresolved=True
         elif parent is None:
@@ -292,6 +307,10 @@ def goal_alignment(cur,user_id:UUID,instance_id:UUID,goal_id:UUID):
             issue=_edge_valid(cur,user_id,instance_id,goal,parent)
             if issue:
                 return ("BLOCKED" if issue=="GOAL_LINEAGE_INVALID" else "REVIEW"),issue,versions
+            from .goal_contribution import delegated_contribution_state
+            state,_=delegated_contribution_state(cur,goal,parent,p)
+            if state not in ("CURRENT","DELEGATED_CURRENT"):
+                unresolved=True
     if unresolved:
         return "REVIEW","GOAL_LINEAGE_UNVERIFIED",versions
     return "ELIGIBLE","VALIDATED",versions

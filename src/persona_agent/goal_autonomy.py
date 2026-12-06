@@ -298,6 +298,17 @@ def _work(connection:Connection,lease:OperationLease)->dict:
             actor=TrustedPlatformActor(user_id=lease.user_id,source_id=GOAL_EVALUATION_SOURCE)
             prepared=prepare_gap(cur,actor,lease.instance_id,job["goal_id"],job["plan_review_id"],write=False)
             gap=check_gap(cur,actor,lease.instance_id,prepared,job["plan_review_id"])
+            if prepared is None:
+                from .goal_outcome import _locked_lineage
+                from .goal_alignment import goal_alignment
+                from .workflow_evidence import lock_scope
+                lineage=_locked_lineage(cur,actor,lease.instance_id,job["goal_id"],write=False)
+                if lineage[0]["version"]!=job["parent_version"]:
+                    raise VersionConflict("goal opportunity became stale")
+                lock_scope(cur,lease.user_id,lease.instance_id)
+                decision,reason,_=goal_alignment(cur,lease.user_id,lease.instance_id,job["goal_id"])
+                if decision!="ELIGIBLE":
+                    raise VersionConflict("Goal evaluation contribution requires reassessment: "+reason)
             # Evidence stays bounded and user-reported, not model-as-fact.
             cur.execute(
                 """SELECT evidence_id,evidence_kind,source_quote FROM goal_evidence e
@@ -397,6 +408,11 @@ def _finalize_goal_evaluation_locked(
             from .goal_planning import require_reviewed_gap
             actor=TrustedPlatformActor(user_id=lease.user_id,source_id=GOAL_EVALUATION_SOURCE)
             require_reviewed_gap(cur,actor,gap_prepared,gap_review_id,ignore_proposal_id=proposal_id)
+        else:
+            from .goal_alignment import goal_alignment
+            decision,reason,_=goal_alignment(cur,lease.user_id,lease.instance_id,evidence_goal_id)
+            if decision!="ELIGIBLE":
+                raise VersionConflict("Goal evaluation contribution requires reassessment: "+reason)
     # A blocking Goal/selection/pool lock may have consumed the lease.
     # The P0 completion UPDATE repeats the live-clock fence after all locks.
     require_claim(cur,lease)
@@ -437,13 +453,10 @@ def _commit_job(connection:Connection,lease:OperationLease,*,status:str,
             actor=TrustedPlatformActor(user_id=lease.user_id,source_id=GOAL_EVALUATION_SOURCE)
             gap_prepared=prepare_gap(cur,actor,lease.instance_id,goal_id,gap_review_id,write=False)
             if goal_id is not None:
-                cur.execute(
-                    """SELECT version,status FROM goal_records
-                       WHERE goal_id=%s AND user_id=%s AND instance_id=%s FOR SHARE""",
-                    (goal_id,lease.user_id,lease.instance_id),
-                )
-                goal=cur.fetchone()
-                if goal is None or goal["version"]!=parent_version or goal["status"]!="ACTIVE":
+                from .goal_outcome import _locked_lineage
+                goal=(gap_prepared[0][0] if gap_prepared is not None else
+                      _locked_lineage(cur,actor,lease.instance_id,goal_id,write=False)[0])
+                if goal["version"]!=parent_version or goal["status"]!="ACTIVE":
                     raise VersionConflict("Goal evaluation parent changed")
             _finalize_goal_evaluation_locked(
                 cur,lease,status=status,model_id=model_id,
