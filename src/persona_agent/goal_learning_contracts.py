@@ -67,6 +67,19 @@ class MethodExperienceReview(BaseModel):
     next_review:MethodReviewAction
     independently_verified_effectiveness:Literal[False]=False
 
+class LearningWindowCoverage(BaseModel):
+    """Explicit local coverage, never a selection-wide effectiveness claim."""
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    window:GoalOutcomeWindow
+    earlier_interval_unassessed:bool
+    later_interval_unassessed:Literal[True]=True
+    # Historical pointer only; currentness is not asserted.
+    outside_adverse_review_id:UUID|None=None
+    outside_adverse_window:GoalOutcomeWindow|None=None
+    memory_revision:int=Field(ge=0)
+    selection_history_complete:Literal[False]=False
+
+
 class GoalLearningSnapshot(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
     goal_id:UUID
@@ -83,6 +96,7 @@ class GoalLearningSnapshot(BaseModel):
     stale_evidence:bool=False
     adverse_feedback_present:bool=False
     recommendation:LearningAction
+    coverage:LearningWindowCoverage|None=None
     reviewable:bool=False
     independently_verified_effectiveness:Literal[False]=False
 

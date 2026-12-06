@@ -16,7 +16,7 @@ from .conversation import _require_actor
 from .goal_contracts import GoalCommandResult,GoalOutcomeWindow,ReviewGoalLearningCommand
 from .goal_learning_contracts import (
     GoalLearningSnapshot,GoalLearningView,LearningGoalPin,LearningRunObservation,LearningOutcomeObservation,
-    MethodExperienceReview,
+    MethodExperienceReview,LearningWindowCoverage,
 )
 from .goal_outcome import _assessment_current,_locked_lineage,_goal_source_current,_window_current
 from .goal_state import _command,_publish,_read_selected,_version
@@ -36,7 +36,11 @@ MAX_RUNS=12
 
 
 def _canonical(snapshot):
-    return json.dumps(snapshot.model_dump(mode="json"),sort_keys=True,
+    # Keep previously accepted full-history snapshots byte-compatible.
+    data=snapshot.model_dump(mode="json")
+    if snapshot.coverage is None:
+        data.pop("coverage",None)
+    return json.dumps(data,sort_keys=True,
                       separators=(",",":"),ensure_ascii=False)
 
 
@@ -52,7 +56,7 @@ def _head(cur,actor,instance_id,goal_id):
     return cur.fetchone()
 
 
-def _run_sample(cur,actor,instance_id,goal_id,selection):
+def _run_sample(cur,actor,instance_id,goal_id,selection,window=None):
     if selection is None:
         return ()
     # Exact Goal/strategy association, no pooling across unrelated tasks,
@@ -66,13 +70,17 @@ def _run_sample(cur,actor,instance_id,goal_id,selection):
            WHERE p.goal_id=%s AND p.strategy_id=%s
              AND p.user_id=%s AND p.instance_id=%s AND r.created_at>=%s
              AND (r.task_id IS NULL OR t.goal_id=p.goal_id)
+             AND (%s::timestamptz IS NULL OR r.created_at>%s)
+             AND (%s::timestamptz IS NULL OR r.created_at<=%s)
            ORDER BY r.created_at DESC,r.run_id LIMIT %s""",
         (goal_id,selection["strategy_id"],actor.user_id,instance_id,
-         selection["recorded_at"],MAX_RUNS+1))
+         selection["recorded_at"],window.start_at if window else None,
+         window.start_at if window else None,window.end_at if window else None,
+         window.end_at if window else None,MAX_RUNS+1))
     return tuple(row["run_id"] for row in cur.fetchall())
 
 
-def _prepare(cur,actor,instance_id,goal_id,*,write):
+def _prepare(cur,actor,instance_id,goal_id,*,write,window=None):
     """Lock graph, bounded run heads, then sorted Goal lineage.
 
     A run writer may acquire Goal locks after its run lock. Never reverse
@@ -82,7 +90,7 @@ def _prepare(cur,actor,instance_id,goal_id,*,write):
     """
     _graph_read_lock(cur,actor,instance_id)
     before=_head(cur,actor,instance_id,goal_id)
-    ids=_run_sample(cur,actor,instance_id,goal_id,before)
+    ids=_run_sample(cur,actor,instance_id,goal_id,before,window)
     if ids:
         cur.execute(
             """SELECT run_id FROM procedure_runs
@@ -92,9 +100,14 @@ def _prepare(cur,actor,instance_id,goal_id,*,write):
             raise VersionConflict("learning run sample changed")
     lineage=_locked_lineage(cur,actor,instance_id,goal_id,write=write)
     head=_head(cur,actor,instance_id,goal_id)
-    if head!=before or _run_sample(cur,actor,instance_id,goal_id,head)!=ids:
+    if head!=before or _run_sample(cur,actor,instance_id,goal_id,head,window)!=ids:
         raise VersionConflict("learning selection or run sample changed; reread")
     selection=_selection(cur,lineage[0],head["selection_id"]) if head else None
+    if window is not None:
+        cur.execute("SELECT clock_timestamp() AS now")
+        if (selection is None or window.start_at<selection["recorded_at"]
+                or window.end_at>cur.fetchone()["now"]):
+            raise VersionConflict("learning window outside current selection interval")
     return lineage,selection,ids
 
 
@@ -247,7 +260,7 @@ def recommend_learning(reviews,methods,*,outcomes=(),truncated=False,stale=False
     return "CONTINUE_OBSERVATION",False
 
 
-def _outcomes(cur,actor,lineage,selection,reviews):
+def _outcomes(cur,actor,lineage,selection,reviews,scope_window=None):
     # Latest assessment of each exact window, including windows for which
     # no effectiveness review exists. Never treat a bare goal outcome as
     # praise/blame for the selected strategy.
@@ -258,10 +271,15 @@ def _outcomes(cur,actor,lineage,selection,reviews):
                FROM goal_outcome_assessments a
                WHERE goal_id=%s AND user_id=%s AND instance_id=%s
                  AND window_start_at>=%s
+                 AND (%s::timestamptz IS NULL OR window_end_at>%s)
+                 AND (%s::timestamptz IS NULL OR window_end_at<=%s)
                ORDER BY window_start_at,window_end_at,goal_version DESC
            )
            SELECT * FROM latest ORDER BY window_end_at DESC,goal_version DESC,assessment_id
-           LIMIT %s""",(*_scope(goal),selection["recorded_at"],MAX_OUTCOMES+1))
+           LIMIT %s""",(*_scope(goal),selection["recorded_at"],
+            scope_window.start_at if scope_window else None,scope_window.start_at if scope_window else None,
+            scope_window.end_at if scope_window else None,scope_window.end_at if scope_window else None,
+            MAX_OUTCOMES+1))
     rows=cur.fetchall()
     reviewed={r.outcome_assessment_id:r.review_id for r in reviews if r.state=="CURRENT"}
     observations=[]
@@ -283,7 +301,42 @@ def _outcomes(cur,actor,lineage,selection,reviews):
     return tuple(observations),len(rows)>MAX_OUTCOMES
 
 
-def _snapshot(cur,actor,lineage,selection,ids):
+def _window_coverage(cur,goal,selection,window):
+    # A local acceptance cannot certify omitted history. Keep a bounded
+    # pointer to a recorded adverse head outside the chosen interval.
+    # This is not a currentness claim about that head.
+    cur.execute(
+        """SELECT r.review_id,r.window_start_at,r.window_end_at
+           FROM goal_strategy_effectiveness_reviews r
+           WHERE r.goal_id=%s AND r.user_id=%s AND r.instance_id=%s AND r.selection_id=%s
+             AND (r.window_end_at<=%s OR r.window_end_at>%s)
+             AND (r.feedback='DISCOMFORT' OR r.barrier='ADVERSE_EXPERIENCE')
+             AND NOT EXISTS(SELECT 1 FROM goal_strategy_effectiveness_reviews n
+                            WHERE n.previous_review_id=r.review_id)
+           ORDER BY r.window_end_at,r.review_id LIMIT 1""",
+        (*_scope(goal),selection["selection_id"],window.start_at,window.end_at))
+    adverse=cur.fetchone()
+    # Coarse withdrawal fence, including older evidence. Full-history
+    # snapshots retain their existing exact-evidence semantics.
+    cur.execute(
+        """SELECT revision FROM historical_recall_revisions
+           WHERE user_id=%s AND instance_id=%s""",
+        (goal["user_id"],goal["instance_id"]))
+    revision=cur.fetchone()
+    if revision is None:
+        raise VersionConflict("learning evidence scope unavailable")
+    return LearningWindowCoverage(
+        window=GoalOutcomeWindow(start_at=window.start_at.astimezone(timezone.utc),
+                                 end_at=window.end_at.astimezone(timezone.utc)),
+        earlier_interval_unassessed=window.start_at>selection["recorded_at"],
+        outside_adverse_review_id=adverse["review_id"] if adverse else None,
+        outside_adverse_window=GoalOutcomeWindow(
+            start_at=adverse["window_start_at"].astimezone(timezone.utc),
+            end_at=adverse["window_end_at"].astimezone(timezone.utc)) if adverse else None,
+        memory_revision=revision["revision"])
+
+
+def _snapshot(cur,actor,lineage,selection,ids,window=None):
     goal=lineage[0]
     base=dict(goal_id=goal["goal_id"],goal_version=goal["version"],
         lineage=tuple(LearningGoalPin(goal_id=g["goal_id"],version=g["version"]) for g in lineage),
@@ -297,23 +350,28 @@ def _snapshot(cur,actor,lineage,selection,ids):
         return GoalLearningSnapshot(**base,recommendation="REVIEW_CANDIDATES")
     if not _selection_current(cur,goal,selection):
         return GoalLearningSnapshot(**base,recommendation="REASSESS_EVIDENCE",stale_evidence=True)
+    coverage=_window_coverage(cur,goal,selection,window) if window is not None else None
     cur.execute(
         """SELECT r.* FROM goal_strategy_effectiveness_reviews r
            WHERE r.goal_id=%s AND r.user_id=%s AND r.instance_id=%s AND r.selection_id=%s
+             AND (%s::timestamptz IS NULL OR r.window_end_at>%s)
+             AND (%s::timestamptz IS NULL OR r.window_end_at<=%s)
              AND NOT EXISTS(SELECT 1 FROM goal_strategy_effectiveness_reviews n
                             WHERE n.previous_review_id=r.review_id)
            ORDER BY r.window_end_at DESC,r.recorded_at DESC,r.review_id LIMIT %s""",
-        (*_scope(goal),selection["selection_id"],MAX_REVIEWS+1))
+        (*_scope(goal),selection["selection_id"],
+         window.start_at if window else None,window.start_at if window else None,
+         window.end_at if window else None,window.end_at if window else None,MAX_REVIEWS+1))
     rows=cur.fetchall()
     reviews=[]
     for row in rows[:MAX_REVIEWS]:
         review=_view(cur,actor,lineage,row,selection)
         # Snapshot hashes must not depend on session timezone formatting.
-        window=GoalOutcomeWindow(start_at=review.window.start_at.astimezone(timezone.utc),
+        normalized=GoalOutcomeWindow(start_at=review.window.start_at.astimezone(timezone.utc),
                                  end_at=review.window.end_at.astimezone(timezone.utc))
-        reviews.append(review.model_copy(update={"window":window}))
+        reviews.append(review.model_copy(update={"window":normalized}))
     reviews=tuple(reviews)
-    outcomes,outcomes_truncated=_outcomes(cur,actor,lineage,selection,reviews)
+    outcomes,outcomes_truncated=_outcomes(cur,actor,lineage,selection,reviews,window)
     observations=_run_observations(cur,actor,lineage,selection,ids[:MAX_RUNS])
     methods=summarize_methods(observations)
     truncated=len(rows)>MAX_REVIEWS or len(ids)>MAX_RUNS or outcomes_truncated
@@ -321,13 +379,23 @@ def _snapshot(cur,actor,lineage,selection,ids):
            or any(o.state=="STALE" for o in observations)
            or any(o.state=="REQUIRES_REASSESSMENT" for o in outcomes))
     action,adverse=recommend_learning(reviews,methods,outcomes=outcomes,truncated=truncated,stale=stale)
+    if coverage is not None:
+        # Keep local diagnosis and adverse findings, but never endorse
+        # favorable continuation or method tuning from partial history.
+        if action=="CONTINUE_OBSERVATION":
+            action="COLLECT_EVIDENCE"
+        methods=tuple(m.model_copy(update={"next_review":
+            "ASSESS_OUTCOME" if m.next_review=="NO_CHANGE" else "DIAGNOSE_METHOD_MISMATCH"})
+            if m.next_review in ("NO_CHANGE","CONSIDER_PARAMETER_CHANGE",
+                                 "CONSIDER_PRIVATE_VARIANT","CONSIDER_ALTERNATIVE_METHOD")
+            else m for m in methods)
     reviewable=(not stale and not truncated and
         (any(r.state=="CURRENT" for r in reviews) or any(o.state=="CURRENT" for o in observations)
          or any(o.state=="CURRENT" for o in outcomes)))
     return GoalLearningSnapshot(**base,selection_current=True,outcome_observations=outcomes,strategy_reviews=reviews,
         procedure_observations=observations,methods=methods,truncated=truncated,
         stale_evidence=stale,adverse_feedback_present=adverse,recommendation=action,
-        reviewable=reviewable)
+        coverage=coverage,reviewable=reviewable)
 
 
 def _latest(cur,goal):
@@ -362,17 +430,19 @@ def _current_decision(cur,goal,snapshot,encoded,row):
             row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"]))
 
 
-def read_goal_learning(connection,actor,instance_id,goal_id):
+def read_goal_learning(connection,actor,instance_id,goal_id,*,review_window=None):
     """Recompute a bounded recommendation for future use; never reuse stale advice."""
     require_idle(connection)
     _require_actor(actor)
     with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
         _read_selected(cur,actor,instance_id)
-        lineage,selection,ids=_prepare(cur,actor,instance_id,goal_id,write=False)
+        if review_window is not None and type(review_window) is not GoalOutcomeWindow:
+            raise TypeError("expected validated learning review window")
+        lineage,selection,ids=_prepare(cur,actor,instance_id,goal_id,write=False,window=review_window)
         goal=lineage[0]
         lock_scope(cur,actor.user_id,instance_id)
-        snapshot=_snapshot(cur,actor,lineage,selection,ids)
-        if _run_sample(cur,actor,instance_id,goal_id,selection)!=ids:
+        snapshot=_snapshot(cur,actor,lineage,selection,ids,review_window)
+        if _run_sample(cur,actor,instance_id,goal_id,selection,review_window)!=ids:
             raise VersionConflict("learning run sample changed; reread")
         encoded=_canonical(snapshot)
         row=_latest(cur,goal)
@@ -398,7 +468,7 @@ def review_goal_learning(connection,actor,command:ReviewGoalLearningCommand):
         raise TypeError("expected validated Goal learning review")
 
     def apply(cur,who,cmd,receipt):
-        lineage,selection,ids=_prepare(cur,who,cmd.instance_id,cmd.goal_id,write=True)
+        lineage,selection,ids=_prepare(cur,who,cmd.instance_id,cmd.goal_id,write=True,window=cmd.review_window)
         goal=lineage[0]
         _version(goal,cmd.expected_goal_version)
         if selection is None or selection["selection_id"]!=cmd.selection_id:
@@ -414,7 +484,7 @@ def review_goal_learning(connection,actor,command:ReviewGoalLearningCommand):
              [cmd.evidence_turn_id,cmd.approval_turn_id],cmd.expected_generation))
         if cur.fetchone()["matching"]!=2:
             raise PermissionDenied("learning review requires distinct current-generation evidence and approval")
-        snapshot=_snapshot(cur,who,lineage,selection,ids)
+        snapshot=_snapshot(cur,who,lineage,selection,ids,cmd.review_window)
         encoded=_canonical(snapshot)
         if not snapshot.reviewable or _digest(encoded)!=cmd.snapshot_sha256:
             raise VersionConflict("learning evidence changed or requires reassessment")
@@ -442,8 +512,8 @@ def review_goal_learning(connection,actor,command:ReviewGoalLearningCommand):
         # evidence and exact sample identity are revalidated before commit.
         lock_scope(cur,who.user_id,cmd.instance_id)
         require_command_source(cur,who,cmd)
-        if (_run_sample(cur,who,cmd.instance_id,cmd.goal_id,selection)!=ids
-                or _canonical(_snapshot(cur,who,lineage,selection,ids))!=encoded):
+        if (_run_sample(cur,who,cmd.instance_id,cmd.goal_id,selection,cmd.review_window)!=ids
+                or _canonical(_snapshot(cur,who,lineage,selection,ids,cmd.review_window))!=encoded):
             raise VersionConflict("learning evidence changed before commit")
         return GoalCommandResult(goal_id=cmd.goal_id,goal_version=goal["version"],
             event_id=event,action="GOAL_LEARNING_REVIEWED",entity_id=row["learning_id"])
