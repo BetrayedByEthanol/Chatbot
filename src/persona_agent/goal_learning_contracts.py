@@ -95,6 +95,7 @@ class GoalLearningSnapshot(BaseModel):
     truncated:bool=False
     stale_evidence:bool=False
     adverse_feedback_present:bool=False
+    pending_feedback_review:bool=False
     recommendation:LearningAction
     coverage:LearningWindowCoverage|None=None
     reviewable:bool=False

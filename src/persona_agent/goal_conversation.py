@@ -207,6 +207,10 @@ def validate_conversational_approval(cur,actor,command,source):
     The exact pending payload, generation, latest adjacent delivered challenge,
     authenticated approval wording and expiry are all required.
     """
+    from .goal_contracts import ReviewStrategyEffectivenessCommand
+    if isinstance(command,ReviewStrategyEffectivenessCommand):
+        from .strategy_feedback_dialogue import validate_feedback_approval
+        return validate_feedback_approval(cur,actor,command,source)
     if not isinstance(command,CreateGoalCommand) or command.parent_goal_id is not None:
         raise PermissionDenied("conversational approval only supports a root goal")
     if command.approval_turn_id is None or command.approval_turn_id==command.evidence_turn_id:

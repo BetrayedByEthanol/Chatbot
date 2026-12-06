@@ -26,11 +26,13 @@ class GoalDraft(BaseModel):
 @dataclass(frozen=True)
 class GoalDialogueAction:
     kind: Literal["PROPOSE","PROPOSE_GROUP","CONTEXTUAL_PROPOSE","COGNITIVE_PROPOSE","REFINE","CRITERION","APPROVE","REJECT",
-                  "REPORT_PROGRESS","REPORT_OBSTACLE","REPORT_SUCCESS","LEARNING_RECALL"]
+                  "REPORT_PROGRESS","REPORT_OBSTACLE","REPORT_SUCCESS","LEARNING_RECALL",
+                  "STRATEGY_FEEDBACK","APPROVE_STRATEGY_FEEDBACK","LEARNING_SUPPORT"]
     outcome: str | None=None
     criterion: str | None=None
     drafts:tuple[GoalDraft,...]=()
     reference:str|None=None
+    feedback:str|None=None
 
 _REQUEST=re.compile(
     r"(?P<prefix>(?:please )?(?:set|create|help me set) a goal to|"
@@ -139,12 +141,33 @@ _LEARNING=re.compile(
     r"What should I change for (?:my goal (?P<title>[^,;.!?\r\n\t]{1,120})|(?P<context>this goal))\??",
     re.I)
 
+# Named Goal and explicitly current approach, not generic conversational
+# praise/blame. A reported experience is not a reviewed outcome.
+_FEEDBACK=re.compile(
+    r"For my goal (?P<title>[^,;.!?\r\n\t]{1,120}), "
+    r"(?:my|the) current approach (?P<feedback>was helpful|was helpful but difficult|"
+    r"was not helpful|made me uncomfortable)[.!]?",re.I)
+_FEEDBACK_KINDS={"was helpful":"HELPFUL","was helpful but difficult":"MIXED",
+                 "was not helpful":"UNHELPFUL","made me uncomfortable":"DISCOMFORT"}
+APPROVE_FEEDBACK="Approve this strategy feedback."
+_SUPPORT=re.compile(
+    r"I(?:'m| am) struggling with my goal (?P<title>[^,;.!?\r\n\t]{1,120})[.!]?",re.I)
+
 def parse_goal_dialogue(text: str) -> GoalDialogueAction | None:
     if not isinstance(text,str) or not 1<=len(text)<=300:
         return None
     value=text.strip().replace("’","'")
     if any(c in value for c in ("\r","\n","\t")):
         return None
+    feedback=_FEEDBACK.fullmatch(value)
+    if feedback and feedback["title"].strip():
+        return GoalDialogueAction("STRATEGY_FEEDBACK",reference=feedback["title"].strip(),
+            feedback=_FEEDBACK_KINDS[feedback["feedback"].casefold()])
+    support=_SUPPORT.fullmatch(value)
+    if support and support["title"].strip():
+        return GoalDialogueAction("LEARNING_SUPPORT",reference=support["title"].strip())
+    if value.casefold().rstrip(".!")==APPROVE_FEEDBACK.casefold().rstrip(".!"):
+        return GoalDialogueAction("APPROVE_STRATEGY_FEEDBACK")
     report=_REPORT.fullmatch(value)
     if report:
         detail=report["detail"].strip().rstrip(".").strip()

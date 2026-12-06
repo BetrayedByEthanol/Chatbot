@@ -319,6 +319,21 @@ def _messages(work:CognitiveWork, *, span_wire:bool=False) -> tuple[ModelMessage
         'Do not manufacture proposals just to fill the array. Maximum five items. '
         "All content remains lower-trust model interpretation, never a memory fact."
     )
+    # Only the existing range's eligible user statements are inspected.
+    # No extra retrieval, owner state, model pass, or fabricated source.
+    from .goal_conversation_contracts import parse_goal_dialogue
+    if any((action:=parse_goal_dialogue(row["input_text"])) is not None
+           and action.kind=="STRATEGY_FEEDBACK"
+           for row in work.turns if row["source_eligible"]):
+        instructions+=(
+            " A user described experience with an approach to a named Goal. "
+            "Distinguish reported strategy experience from Goal outcome or causal effectiveness. "
+            "For discomfort or difficulty, consider a tentative observation or a focused question "
+            "about barriers or alternatives, only if useful and supported by that user's exact words. "
+            "Do not infer an exact strategy identity, evaluation window, or accepted review from the report. "
+            "Never change a strategy, task, or procedure. "
+            "Acknowledge uncertainty; abstain if there is no useful reflection."
+        )
     if span_wire:
         # Keep the measured G prompt, without altering text-only UUID gateways.
         instructions=instructions.replace(

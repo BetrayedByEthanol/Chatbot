@@ -506,6 +506,7 @@ class GoalStrategyEffectivenessView(BaseModel):
     history_truncated:bool=False
     next_review:StrategyReviewAction
     recommendation_review_id:UUID|None=None
+    pending_feedback_review:bool=False
     alternative_candidate_ids:tuple[UUID,...]=()
     alternatives_truncated:bool=False
     strategy_changed:Literal[False]=False
