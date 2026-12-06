@@ -979,3 +979,77 @@ def test_p0_revalidates_current_goal_priority_for_already_queued_background_oper
             TrustedPlatformActor(user_id=user,source_id="p4-test-result"),later).resolution=="VERIFIED"
     finally:
         call(dsn,configure_resource_pool,RESOURCE_KEY,capacity_units=8,p0_reserved_units=0)
+
+
+@pytest.mark.parametrize("mode",["no_grant","success","claim"])
+def test_direct_reviewed_child_requires_separate_background_grant_and_live_proof(dsn,monkeypatch,mode):
+    from psycopg.rows import dict_row
+    from persona_agent.runtime import VersionConflict
+    from persona_agent.goal_contribution import review_goal_contribution
+    from persona_agent.procedure_run_state import start_procedure_run
+    from persona_agent.operation_scheduler import claim_operation
+    from persona_agent.procedure_agent_state import _read_authorized_execution
+    from persona_agent.task_contracts import CreateTaskCommand
+    from persona_agent.task_state import create_task
+    from persona_agent.operation_control import acknowledge_cancel
+    from test_phase3_agent_operations import agent_method,configured_pool
+    from test_phase3_runs import published,start_command
+    from test_phase3_tasks import approve as approve_task
+    from test_goal_dependency_readiness import version
+    from test_goal_planning import create_planning_goal,contribution_command
+    import test_phase3_goals as goals
+    from workflow_evidence_helpers import link_memory,invalidate
+    _close_fixture_turns(dsn,monkeypatch)
+    user,_,instance,conv,template=published(dsn,defined=agent_method())
+    configured_pool(dsn)
+    parent=create_planning_goal(dsn,user,instance,conv,"analyze local instruction")
+    child=create_planning_goal(dsn,user,instance,conv,"count local instruction words",parent=parent)
+    assert goals.alignment_projection(dsn,user,instance,child)[0]=="REVIEW"
+    review=goals.authorize(dsn,user,instance,contribution_command(dsn,user,instance,conv,parent,child))
+    call(dsn,review_goal_contribution,user_actor(user),review)
+    saved=link_memory(dsn,user,instance,conv,review.approval_turn_id)
+    text="Please analyze this local instruction and count its words."
+    source=goals.turn(dsn,user,instance,conv,text)
+    task=CreateTaskCommand(instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+        conversation_id=conv,evidence_turn_id=source.turn_id,evidence_quote=text,
+        task_id=uuid4(),goal_id=child,expected_goal_version=version(dsn,user,instance,child),
+        title="Inspect local instruction",action_description="Analyze the local instruction and count words",
+        executor="AGENT",capability=SLOW_TOOL,completion_criterion="Return bounded text statistics",
+        evidence_requirement="Claim-fenced registered result")
+    call(dsn,create_task,user_actor(user),approve_task(dsn,user,instance,task))
+    run=start_command(dsn,user,instance,conv,template,task=task.task_id)
+    call(dsn,start_procedure_run,user_actor(user),run)
+    grant=prepare_approval(dsn,user,instance,conv,run.run_id)
+    if mode!="no_grant":
+        call(dsn,authorize_background_agent_step,user_actor(user),grant)
+    ready(dsn,user,instance)
+    assert check(dsn,
+        """SELECT decision,reason FROM background_alignment_task_checks
+           WHERE user_id=%s AND task_id=%s""",(user,task.task_id))==[("ELIGIBLE","VALIDATED")]
+    if mode=="no_grant":
+        assert call(dsn,dispatch_one_background_step,producer(user),instance,1) is None
+        return
+    operation=call(dsn,dispatch_one_background_step,producer(user),instance,1)
+    assert operation.operation_id==grant.operation_id
+    if mode=="success":
+        lease=call(dsn,run_one_agent_step,worker_id="direct-contribution-success")
+        assert lease.operation_id==grant.operation_id
+        result=call(dsn,reconcile_agent_step,TrustedPlatformActor(user_id=user,source_id="p4-test-result"),grant.operation_id)
+        assert result.resolution=="VERIFIED"
+        assert check(dsn,"SELECT status FROM goal_records WHERE goal_id=%s",(parent,))==[("ACTIVE",)]
+        assert check(dsn,"SELECT status FROM goal_tasks WHERE task_id=%s",(task.task_id,))==[("PLANNED",)]
+        return
+    lease=call(dsn,claim_operation,worker_id="direct-contribution-withdrawal",
+        capabilities=(SLOW_TOOL,),operation_types=(PROCEDURE_AGENT_OPERATION,),lease_seconds=120)
+    assert lease.operation_id==grant.operation_id
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with conn.transaction(),conn.cursor(row_factory=dict_row) as cur:
+            with pytest.raises(VersionConflict,match="Goal contribution"):
+                _read_authorized_execution(cur,lease)
+    assert check(dsn,"SELECT count(*) FROM procedure_agent_operation_results WHERE operation_id=%s",
+                 (grant.operation_id,))==[(0,)]
+    current=check(dsn,"SELECT version FROM operations WHERE operation_id=%s",(grant.operation_id,))[0][0]
+    call(dsn,cancel_operation,user_actor(user),CancelOperationCommand(
+        operation_id=grant.operation_id,expected_version=current,idempotency_key=uuid4().hex))
+    call(dsn,acknowledge_cancel,lease)
