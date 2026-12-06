@@ -97,9 +97,10 @@ def _pins_current(cur,parent,ids):
 
 def _material_changed(cur,row,child,parent):
     # Parent evidence, reviewed outcome or strategy selection after the
-    # review can change the contribution's suitability. Child progress
-    # alone is not a new parent objective. Sibling admission is not a
-    # material change. Terminal status cannot silently revive after reopen.
+    # review can change the contribution's suitability. Selecting a child
+    # strategy is also a material change to how it contributes. Ordinary
+    # child progress and sibling admission are not material changes.
+    # Terminal status cannot silently revive after reopen.
     scope=_scope(parent)
     version=row["reviewed_parent_version"]
     cur.execute(
@@ -113,9 +114,11 @@ def _material_changed(cur,row,child,parent):
                    AND instance_id=%s AND goal_version>%s AND new_status IN ('ACHIEVED','ABANDONED'))
            OR EXISTS(SELECT 1 FROM goal_status_revisions WHERE goal_id=%s AND user_id=%s
                    AND instance_id=%s AND goal_version>%s AND new_status IN ('ACHIEVED','ABANDONED'))
+           OR EXISTS(SELECT 1 FROM goal_strategy_selections WHERE goal_id=%s AND user_id=%s
+                   AND instance_id=%s AND goal_version>%s)
            AS changed""",
         (*scope,version,*scope,version,*scope,version,*scope,version,
-         *_scope(child),row["reviewed_child_version"]))
+         *_scope(child),row["reviewed_child_version"],*_scope(child),row["reviewed_child_version"]))
     return cur.fetchone()["changed"]
 
 
