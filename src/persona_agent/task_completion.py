@@ -74,6 +74,15 @@ def accept_agent_task_outcome(connection: Connection, actor: TrustedPlatformActo
             if (proof.task_version!=command.expected_task_version
                     or proof.selection_generation!=command.expected_generation):
                 raise VersionConflict("Task completion proof version changed")
+            from .task_outcome_contracts import ResearchTaskEvidencePin
+            if isinstance(proof,ResearchTaskEvidencePin):
+                from .research_task_completion import accept_research
+                result=accept_research(cur,actor,command,proof,selected,receipt)
+                cur.execute(
+                    """UPDATE command_receipts SET event_id=%s,result_json=%s::jsonb
+                       WHERE receipt_id=%s""",
+                    (result.event_id,result.model_dump_json(),receipt))
+                return result
             # Scope -> graph -> run -> task, consistent with P0 owner gates.
             # The terminal P0 result and reconciled stage have no further
             # execution transitions; the SQL eligibility check pins both.

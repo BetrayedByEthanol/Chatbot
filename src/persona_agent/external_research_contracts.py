@@ -14,6 +14,7 @@ SYNTHESIS_OPERATION="research.europe-pmc.synthesis.v1"
 RESEARCH_OPERATIONS=(RESEARCH_OPERATION,SYNTHESIS_OPERATION)
 SYNTHESIS_RESOURCE="cognition.llm"  # Same shared model pool as cognition/summary/evaluation.
 RESEARCH_RESOURCE="research.external"
+RESEARCH_TASK_CRITERION="Retrieve at least one current Crossref bibliographic reference for the approved query."
 MAX_RESULTS=4
 RESULT_TTL_DAYS=7
 _DOI=re.compile(r"10\.\d{4,9}/[A-Za-z0-9._;()/+:-]{1,180}")

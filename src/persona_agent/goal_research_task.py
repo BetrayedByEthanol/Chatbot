@@ -4,7 +4,7 @@ Task creation is independently approved through the existing Task owner.
 Only the registered Crossref plan shape is admitted. No ProcedureRun is
 fabricated for a provider lookup; result acceptance remains separate.
 """
-from .external_research_contracts import RESEARCH_OPERATION
+from .external_research_contracts import RESEARCH_OPERATION,RESEARCH_TASK_CRITERION
 from .goal_contracts import ResearchGoalTaskCommand
 from .task_contracts import CreateTaskCommand
 from .task_state import _graph_read_lock,_task
@@ -13,7 +13,7 @@ from .runtime import PermissionDenied,VersionConflict
 from .workflow_evidence import require_current
 
 TITLE="Discover external strategy references"
-CRITERION="Retrieve at least one current Crossref bibliographic reference for the approved query."
+CRITERION=RESEARCH_TASK_CRITERION
 EVIDENCE="Exact completed research attempt with current source and approval; metadata only."
 
 
@@ -41,19 +41,35 @@ def research_task_plan(*,instance_id,expected_generation,idempotency_key,convers
         evidence_requirement=EVIDENCE,executor="AGENT",capability=RESEARCH_OPERATION)
 
 
-def lock_research_task(cur,actor,instance_id,goal_id,task_id,version,query,*,staging=False):
+def matches_research_plan(task,goal_id,query):
+    return (task["goal_id"]==goal_id and task["executor"]=="AGENT"
+            and task["evidence_policy"]=="OPERATION_RESULT" and task["capability"]==RESEARCH_OPERATION
+            and task["title"]==TITLE and task["action_description"]==task_action(query)
+            and task["completion_criterion"]==CRITERION and task["evidence_requirement"]==EVIDENCE)
+
+
+def lock_research_task(cur,actor,instance_id,goal_id,task_id,version,query,*,staging=False,completing=False):
     # Existing operation -> graph -> Task -> sorted Goal union -> Memory
     # order. Never acquire a new owner lock after the evidence fence.
     _graph_read_lock(cur,actor,instance_id)
-    task=_task(cur,actor,instance_id,task_id,lock="UPDATE" if staging else "SHARE")
+    task=_task(cur,actor,instance_id,task_id,lock="UPDATE" if staging or completing else "SHARE")
     if staging:
-        cur.execute("SELECT 1 FROM goal_research_task_grants WHERE task_id=%s",(task_id,))
-        if cur.fetchone() is not None:
-            raise VersionConflict("research Task already has a staged attempt")
-    if (task["goal_id"]!=goal_id or task["executor"]!="AGENT"
-            or task["evidence_policy"]!="OPERATION_RESULT" or task["capability"]!=RESEARCH_OPERATION
-            or task["title"]!=TITLE or task["action_description"]!=task_action(query)
-            or task["completion_criterion"]!=CRITERION or task["evidence_requirement"]!=EVIDENCE):
+        cur.execute(
+            """SELECT g.research_id,g.task_version,c.completion_id,x.task_version AS reopened_version
+               FROM goal_research_task_grants g
+               LEFT JOIN task_research_completions c ON c.operation_id=g.research_id
+                 AND c.task_id=g.task_id AND c.user_id=g.user_id AND c.instance_id=g.instance_id
+               LEFT JOIN task_agent_completion_reopenings x ON x.completion_id=c.completion_id
+                 AND x.task_id=c.task_id AND x.user_id=c.user_id AND x.instance_id=c.instance_id
+               WHERE g.task_id=%s AND g.user_id=%s AND g.instance_id=%s
+               ORDER BY g.task_version DESC LIMIT 1""",(task_id,actor.user_id,instance_id))
+        prior=cur.fetchone()
+        # A failed or empty lookup does not silently become retryable.
+        # Only the exact latest verified completion explicitly reopened
+        # at the current version permits a new separately approved grant.
+        if prior is not None and (prior["reopened_version"]!=version or prior["task_version"]>=version):
+            raise VersionConflict("research Task already has a staged attempt; a fresh reopened version is required")
+    if not matches_research_plan(task,goal_id,query):
         raise PermissionDenied("research Task does not match the approved Goal and exact query")
     if (task["version"]!=version or task["status"]!="PLANNED" or task["suspended"]
             or task["deadline"] is not None or task["run_after_task_id"] is not None
