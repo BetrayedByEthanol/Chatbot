@@ -31,6 +31,29 @@ def test_disclosure_approval_binds_task_version_query_and_review():
         _command(context_review="short")
 
 
+def test_research_operation_contract_accepts_only_registered_task_version_shape():
+    pytest.importorskip("psycopg")
+    from persona_agent.external_research import research_operation
+    from persona_agent.operation_contracts import EnqueueOperation
+    from persona_agent.external_research_contracts import SYNTHESIS_OPERATION
+    command=_command()
+    op=research_operation(command)
+    assert op.task_id==command.task_id
+    assert op.input_versions=={"task":command.expected_task_version}
+    assert EnqueueOperation.model_validate(op.model_dump())==op
+    for changes in (
+        {"input_versions":{}},
+        {"input_versions":{"task":0}},
+        {"input_versions":{"task":1,"procedure_run":1}},
+        {"input_versions":{"persona_instance":1}},
+        {"task_id":None},
+        {"operation_type":SYNTHESIS_OPERATION},
+        {"operation_type":"arbitrary.code.exec"},
+    ):
+        with pytest.raises(ValueError):
+            EnqueueOperation.model_validate({**op.model_dump(),**changes})
+
+
 def _fixture(dsn):
     pytest.importorskip("psycopg")
     from test_external_strategy_research import setup,QUERY
