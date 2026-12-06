@@ -171,8 +171,17 @@ def schedule_goal_evaluation(
                 job=cur.fetchone()
                 if job is None:
                     return None
+                if job["plan_review_id"] is not None:
+                    from .goal_reviewed_gap import check_gap
+                    check_gap(cur,actor,instance_id,candidate["gap_prepared"],job["plan_review_id"])
             elif job["status"]!="STAGED":
                 return None
+            elif job["plan_review_id"] is not None:
+                # A staged enqueue retry cannot silently bypass a withdrawn
+                # review. The worker repeats this fence before inference.
+                from .goal_reviewed_gap import prepare_gap,check_gap
+                prepared=prepare_gap(cur,actor,instance_id,job["goal_id"],job["plan_review_id"],write=False)
+                check_gap(cur,actor,instance_id,prepared,job["plan_review_id"])
 
     # P0 performs admission after a separately committed Goal stage.
     # A staged-but-not-enqueued job is recoverable via the same call.

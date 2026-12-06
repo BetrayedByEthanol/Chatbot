@@ -2,6 +2,8 @@
 ALTER TABLE goal_autonomy_jobs ADD COLUMN plan_review_id uuid;
 ALTER TABLE goal_autonomy_jobs ADD FOREIGN KEY(plan_review_id,goal_id,user_id,instance_id)
   REFERENCES goal_plan_reviews(review_id,goal_id,user_id,instance_id);
+CREATE INDEX goal_plan_reviews_scope_head_idx ON goal_plan_reviews
+  (user_id,instance_id,goal_id,review_revision DESC);
 CREATE INDEX goal_autonomy_reviewed_gap_idx ON goal_autonomy_jobs
   (user_id,instance_id,plan_review_id) WHERE plan_review_id IS NOT NULL;
 CREATE TRIGGER immutable_goal_job_plan_review

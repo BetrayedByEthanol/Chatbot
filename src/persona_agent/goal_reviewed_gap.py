@@ -57,15 +57,16 @@ def choose_gap(cur,connection,actor,instance_id,epoch):
                    AND j.plan_review_id=r.review_id
                    AND (j.status IN ('PROPOSED','NO_PROPOSAL') OR o.status='FAILED'
                         OR j.background_epoch=%s))
-           ORDER BY r.recorded_at,r.review_id LIMIT 8""",
-        (actor.user_id,instance_id,epoch))
+           ORDER BY hashtextextended(r.review_id::text,%s),r.review_id LIMIT 8""",
+        (actor.user_id,instance_id,epoch,epoch))
     for candidate in cur.fetchall():
         try:
             with connection.transaction():
                 prepared=prepare_gap(cur,actor,instance_id,candidate["goal_id"],
                                      candidate["plan_review_id"],write=False)
-                check_gap(cur,actor,instance_id,prepared,candidate["plan_review_id"])
-                return candidate
+                # Do not take Memory until the caller has inserted its job.
+                require_reviewed_gap(cur,actor,prepared,candidate["plan_review_id"])
+                return {**candidate,"gap_prepared":prepared}
         except VersionConflict:
             continue
     return None
