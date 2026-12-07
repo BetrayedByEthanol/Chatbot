@@ -74,3 +74,21 @@ def test_model_cannot_override_method_owner_blockers_or_scope(mode,expected):
         data["requires_new_permissions"]=True
     finding=checked_finding(json.dumps(data),ctx)
     assert owner_recommendation(ctx,finding)==expected
+
+@pytest.mark.parametrize("binding",["TASK_SHARED","TASK_PRIVATE"])
+def test_task_bound_method_schema_preserves_absent_strategy_and_review_links(binding):
+    ctx=context()
+    source=ctx.items[0].method.model_dump()
+    source.update(binding=binding,task_id=uuid4(),run_id=uuid4(),run_version=1,
+                  strategy_id=None,selection_id=None,intended_contribution=None,
+                  strategy_approach=None,contribution_state="NOT_REQUIRED")
+    if binding=="TASK_SHARED":
+        source.update(variant_id=None,variant_revision=None)
+    method=SemanticMethodStep.model_validate(source)
+    ctx=ctx.model_copy(update={"items":(ctx.items[0].model_copy(update={"method":method}),)})
+    finding=checked_finding(json.dumps(answer(ctx)),ctx)
+    assert owner_recommendation(ctx,finding)=="SUFFICIENT_FOR_NOW"
+    for change in ({"strategy_id":uuid4()},{"task_id":None},
+                   {"contribution_review_id":uuid4()},{"run_version":None}):
+        with pytest.raises(ValueError):
+            SemanticMethodStep.model_validate({**source,**change})
