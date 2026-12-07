@@ -79,9 +79,19 @@ def current_review(cur,run,steps,head):
     step=next((s for s in steps if s["step_id"]==head["step_id"]
                and s["version"]==head["step_version"]
                and s["status"] not in ("SKIPPED","AWAITING_DECISION")),None)
-    if step is not None and not _step_source_current(cur,run,step):
+    if step is not None and (not _step_source_current(cur,run,step)
+                             or not review_step_selected(cur,run,step)):
         return None
     return step
+
+
+def review_step_selected(cur,run,step):
+    if step["status"] in ("SKIPPED","AWAITING_DECISION"):
+        return False
+    if step["step_id"]==run["runtime_optional_step_id"]:
+        from .procedure_runtime_branch import branch_state
+        return branch_state(cur,run)=="INCLUDE"
+    return True
 
 
 def _step_source_current(cur,run,step):
@@ -193,6 +203,10 @@ def read_procedure_navigation(connection,actor,instance_id,run_id):
         stale_step=any(not _step_source_current(cur,run,s) for s in steps)
         review=current_review(cur,run,steps,head) if base and not stale_step else None
         step=_outstanding(steps)
+        from .procedure_runtime_branch import branch_state
+        branch_stale=(run["runtime_optional_step_id"] is not None
+                      and branch_state(cur,run)=="REASSESSMENT_REQUIRED")
+        needs_branch=branch_stale and (step is None or step["step_id"]==run["runtime_optional_step_id"])
         if run["status"]=="CANCELLED":
             next_interaction="CANCELLED"
         elif not base or stale_step:
@@ -202,6 +216,8 @@ def read_procedure_navigation(connection,actor,instance_id,run_id):
                               else "SOURCE_REASSESSMENT")
         elif run["status"]=="PAUSED":
             next_interaction="PAUSED"
+        elif needs_branch:
+            next_interaction="BRANCH_DECISION"
         elif step is None:
             next_interaction="NO_REMAINING_STEP"
         elif step["status"]=="AWAITING_DECISION":
@@ -220,8 +236,9 @@ def read_procedure_navigation(connection,actor,instance_id,run_id):
             revision=head["navigation_revision"] if head else 0,
             mode="REVIEW" if review else "EXECUTION",
             review_step_id=review["step_id"] if review else None,
-            execution_step_id=step["step_id"] if step and next_interaction not in
-                ("CANCELLED","FINISHED","PAUSED","SOURCE_REASSESSMENT") else None,
+            execution_step_id=(run["runtime_optional_step_id"] if next_interaction=="BRANCH_DECISION"
+                else step["step_id"] if step and next_interaction not in
+                ("CANCELLED","FINISHED","PAUSED","SOURCE_REASSESSMENT") else None),
             last_action=head["navigation_action"] if head else None,
             last_response_id=head["response_id"] if head else None,
             next_interaction=next_interaction)

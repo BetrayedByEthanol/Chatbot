@@ -566,7 +566,8 @@ def _apply_guidance(cur,actor,context,scoped,response_id,action,*,navigation_ref
                                          run,prior,current,outstanding,action)
     if kind=="BACK" or kind=="CONTINUE_REVIEW" or (kind in ("REPEAT","CLARIFY") and review is not None):
         anchor=review or outstanding
-        selected=[s for s in steps if s["status"] not in ("SKIPPED","AWAITING_DECISION")]
+        from .procedure_navigation import review_step_selected
+        selected=[s for s in steps if review_step_selected(cur,run,s)]
         if not selected:
             return "There is no selected step available for review. No instruction was issued."
         target=anchor
@@ -576,7 +577,7 @@ def _apply_guidance(cur,actor,context,scoped,response_id,action,*,navigation_ref
                         anchor)
         if target is None:
             return "There is no earlier selected step. No instruction was issued."
-        if target["status"] in ("SKIPPED","AWAITING_DECISION"):
+        if not review_step_selected(cur,run,target):
             return "This optional step is not on the current executable path. No instruction was issued."
         from .procedure_navigation import _step_source_current
         if not _step_source_current(cur,run,target):
@@ -587,6 +588,16 @@ def _apply_guidance(cur,actor,context,scoped,response_id,action,*,navigation_ref
         _bind(cur,actor,context,response_id,run,"REVIEW",target)
         boundary="There is no earlier selected step.\n" if kind=="BACK" and target==anchor else ""
         return boundary+_guide_text(target,review=True)+"\nReview only; recorded progress is unchanged."
+    def branch_needs_renewal():
+        from .procedure_runtime_branch import branch_state
+        return (run["runtime_optional_step_id"] is not None
+                and (outstanding is None or outstanding["step_id"]==run["runtime_optional_step_id"])
+                and branch_state(cur,run)=="REASSESSMENT_REQUIRED")
+
+    if branch_needs_renewal():
+        if kind in STEP_REPORTS:
+            return "The recorded optional-step decision requires fresh evidence and approval. No step was changed."
+        return branch_prompt(cur,actor,context,response_id,run)
     if outstanding is None:
         _bind(cur,actor,context,response_id,run,"STATUS")
         if any(s["status"]=="SKIPPED" for s in steps):
@@ -624,6 +635,8 @@ def _apply_guidance(cur,actor,context,scoped,response_id,action,*,navigation_ref
             run=_run(cur,actor,context.instance_id,run_id)
             steps=_steps(cur,run)
             outstanding=_outstanding(steps)
+            if branch_needs_renewal():
+                return "Step user-confirmed. "+branch_prompt(cur,actor,context,response_id,run)
             if outstanding is None:
                 _bind(cur,actor,context,response_id,run,"STATUS")
                 return "Step user-confirmed. All recorded steps are now confirmed or verified; the run is not finalized automatically."
