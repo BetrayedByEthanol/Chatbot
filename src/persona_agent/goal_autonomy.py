@@ -96,8 +96,9 @@ def schedule_goal_evaluation(
                 if candidate is None:
                     # Legacy unreviewed leaves only. A recorded coverage
                     # decision must never be silently bypassed by leaf fallback.
+                    from .procedure_semantic_context import GOAL_RUN_BINDINGS
                     cur.execute(
-                        """SELECT g.goal_id,g.version,g.created_event_id,NULL::uuid AS plan_review_id
+                        f"""SELECT g.goal_id,g.version,g.created_event_id,NULL::uuid AS plan_review_id
                            FROM goal_records g
                            WHERE g.user_id=%s AND g.instance_id=%s
                              AND g.status='ACTIVE' AND g.depth<5
@@ -118,11 +119,10 @@ def schedule_goal_evaluation(
                                  AND t.status<>'CANCELLED'
                              )
                              AND NOT EXISTS(
-                               SELECT 1 FROM procedure_runs r JOIN personalized_procedures p
-                                 ON p.variant_id=r.variant_id AND p.user_id=r.user_id
-                                AND p.instance_id=r.instance_id
-                               WHERE p.goal_id=g.goal_id AND p.user_id=g.user_id
-                                 AND p.instance_id=g.instance_id AND r.status<>'CANCELLED'
+                               SELECT 1 {GOAL_RUN_BINDINGS}
+                               WHERE (p.goal_id=g.goal_id OR t.goal_id=g.goal_id)
+                                 AND r.user_id=g.user_id AND r.instance_id=g.instance_id
+                                 AND r.status<>'CANCELLED'
                              )
                              AND NOT EXISTS(
                                SELECT 1 FROM goal_subgoal_proposals pending

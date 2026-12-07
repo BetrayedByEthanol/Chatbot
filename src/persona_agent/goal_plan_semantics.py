@@ -19,18 +19,19 @@ ItemKind=Literal["BRANCH","TASK","PROCEDURE_STEP"]
 class SemanticMethodStep(BaseModel):
     """Exact rendered method context, not a resource or execution grant."""
     model_config=ConfigDict(extra="forbid",frozen=True)
-    variant_id:UUID
-    variant_revision:int=Field(ge=1)
+    binding:Literal["GOAL_PRIVATE","TASK_SHARED","TASK_PRIVATE"]="GOAL_PRIVATE"
+    variant_id:UUID|None=None
+    variant_revision:int|None=Field(default=None,ge=1)
     template_id:UUID
     template_version:int=Field(ge=1)
     goal_version:int=Field(ge=1)
-    strategy_id:UUID
-    selection_id:UUID
+    strategy_id:UUID|None=None
+    selection_id:UUID|None=None
     contribution_review_id:UUID|None=None
     reviewed_report_id:UUID|None=None
     contribution_state:Literal["NOT_REQUIRED","UNREVIEWED","CURRENT","REASSESSMENT_REQUIRED"]
-    intended_contribution:str=Field(min_length=1,max_length=600)
-    strategy_approach:str=Field(min_length=1,max_length=600)
+    intended_contribution:str|None=Field(default=None,min_length=1,max_length=600)
+    strategy_approach:str|None=Field(default=None,min_length=1,max_length=600)
     title:str=Field(min_length=1,max_length=160)
     purpose:str=Field(min_length=1,max_length=600)
     applicability:str=Field(min_length=1,max_length=600)
@@ -50,6 +51,22 @@ class SemanticMethodStep(BaseModel):
     reported_detail:str|None=Field(default=None,max_length=800)
     capability:str|None=Field(default=None,max_length=128)
     optional_question:str|None=Field(default=None,max_length=300)
+
+    @model_validator(mode="after")
+    def exact_binding(self):
+        if (self.variant_id is None)!=(self.variant_revision is None):
+            raise ValueError("method variant identity incomplete")
+        linked=(self.strategy_id,self.selection_id,self.intended_contribution,self.strategy_approach)
+        if self.binding=="GOAL_PRIVATE":
+            if self.variant_id is None or any(x is None for x in linked):
+                raise ValueError("Goal-private method requires exact strategy and variant")
+        elif (self.task_id is None or self.run_id is None or self.run_version is None
+              or any(x is not None for x in linked)
+              or self.contribution_state!="NOT_REQUIRED"
+              or self.contribution_review_id is not None or self.reviewed_report_id is not None
+              or (self.binding=="TASK_SHARED")!=(self.variant_id is None)):
+            raise ValueError("Task-bound method must not invent a Goal-private link")
+        return self
 
 
 class SemanticPlanItem(BaseModel):
@@ -166,6 +183,8 @@ def messages(context:SemanticPlanContext)->tuple[ModelMessage,...]:
         "preconditions, success tests and current user reports. A method can support a goal through a necessary "
         "intermediate step, not every step must independently achieve the goal. Compare whole methods and "
         "tasks without counting a task's supporting procedure as separate achievement. "
+        "TASK_SHARED and TASK_PRIVATE steps are bound through the named task_id; absent strategy or "
+        "contribution text is not an implicit approved Goal-private link. "
         "Assess feasibility conservatively: unknown resources, unconfirmed preconditions, blocked steps, "
         "unresolved choices or missing permissions are not evidence of feasibility. "
         "For assessment_scope METHOD, SUFFICIENT_FOR_NOW means this method is suitable for human review, "
@@ -224,7 +243,7 @@ def checked_finding(raw:str,context:SemanticPlanContext)->SemanticPlanFinding:
                 raise ValueError("semantic planning missing method feasibility")
             method=item.method
             evidence=(item.description,item.criterion,method.purpose,method.applicability,
-                      method.limitations,method.strategy_approach,method.intended_contribution,
+                      method.limitations,method.strategy_approach or "",method.intended_contribution or "",
                       *method.preconditions,*method.success_tests,
                       method.user_reported_quote or "",method.reported_detail or "",
                       method.optional_question or "",
