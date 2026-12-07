@@ -97,3 +97,7 @@ Baseline CI success does not make these broad scenarios individually accepted. T
 | A/B, Q01–Q08, D/07B3/DEC-03 | Existing independent gates | OPEN / BLOCKED as applicable |
 
 **Decision:** Phase 3's bounded implementation has substantially advanced. Formal Phase 2 exit remains BLOCKED; formal Phase 3 exit remains OPEN with unmet prerequisite and own remaining evidence. Candidate technical CI and review do not by themselves change this disposition. No Phase 4 formal acceptance, deployment, new permission or architecture amendment. After CI, record the exact new evidence; use remaining criterion gaps and operator authorization to select next focused work, not additional speculative infrastructure.
+
+### Subsequent evidence (7 December 2026)
+
+The F7.6 integrated scenario is included in the passing full-suite baseline as recorded by [F8.5](p3-f85-consolidated-goal-acceptance.md). [P3-F8.8 consolidated acceptance](p3-f88-consolidated-acceptance.md) now reconciles merged F8.6–7, latest Phase 0 3,734 passed / 12 skipped / 1 warning and Phase 1 success. The earlier NOT RUN technical candidate status above is historical; independent provider/model/adjudication/target-host evidence and formal Phase 2/3 exit remain unchanged. No new promotion.

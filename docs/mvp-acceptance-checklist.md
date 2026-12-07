@@ -3,7 +3,7 @@
 **Baseline:** 2 December 2026, `8452b83d455308d3934612d5cc3e43dc4e04a953` (merged PR #177). Prior scoped reconciliation: 28 November, #150. Historical initial checklist: PR #104, 24 November.  
 **Authority:** Architecture v2.5.1, §§14, 14.1, 14.2, 18, 24.1; reconciled master user-story backlog, 22 November 2026.  
 **Companions:** [Implementation matrix](user-story-implementation-matrix.md), initial runtime baseline `9c2ce5c47d7e6ba95192a45e146b1571fc591215`, scoped MVP-05 reassessment at PR #124; [Development roadmap](development-roadmap.md).  
-**Disposition:** [P3-F8.5 consolidated acceptance](p3-f85-consolidated-goal-acceptance.md) is the current scoped Phase 3 checkpoint; [§2M](#2m-current-reconciliation-and-continuation-checkpoint-2-december-2026) remains the 2 December prior-phase reconciliation. A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED and Phase 3 formal exit OPEN with unmet prerequisite. No release certification or architecture amendment.
+**Disposition:** [P3-F8.8 consolidated acceptance](p3-f88-consolidated-acceptance.md) is the current scoped Phase 3 checkpoint; [§2M](#2m-current-reconciliation-and-continuation-checkpoint-2-december-2026) remains the 2 December prior-phase reconciliation. A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED and Phase 3 formal exit OPEN with unmet prerequisite. No release certification or architecture amendment.
 
 ## 1. Scope and acceptance decisions
 
@@ -783,3 +783,21 @@ Merged #222 main `fa3db81c8884500ce9f09518ab819a4c889c3014`, tested head `8044df
 | Phase 2 / Phase 3 formal exit | BLOCKED / OPEN; prior prerequisites and A/B/Q/D decisions unchanged |
 
 No new runtime authorization, release certification, DEC-05 adoption or acceptance checkbox closure. Proposed F8.6 is a targeted admission-consistency correction and regression, pending operator approval; no assumption of a reachable lifecycle race without reproduction.
+
+## P3-F8.8 consolidated acceptance
+
+Merged #225 main `9598fdb9b8f812499b15433760fe288cbf496ce2`, tested head `70811f02268e8f0fdd70d8fce81a3b308558dc64`; [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47828902390) SUCCESS, **3,734 passed / 12 skipped / 1 warning**; [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47828902428) SUCCESS. Corrected #224 both workflows successful (3,711 passed). See [P3-F8.8 consolidated acceptance](p3-f88-consolidated-acceptance.md) for exact heads, job IDs, retained limitations and F8.5 gap reconciliation.
+
+| Acceptance item | Evidence disposition |
+|---|---|
+| US-047 C1 bounded depth/breadth, dependency DAG | Bounded technical PASS; actual F8 planning cost/latency NOT RUN |
+| US-047 C2 stopping conditions | G1–G2 verified; Partial across general Task-bound method context and semantic applicability |
+| US-058 C1 material contribution/permission validation | Partial; current private method context, report/approval pins, live P2 gates covered; shared/standalone and exact obstacle relevance remain |
+| US-058 C2 affected-only rejection | Bounded technical PASS registered Background core; coarse same-Goal obstacle scope and independent B15 OPEN |
+| F8.6 corrected admission windows | Both workflows PASS; Foreground planning vs Background evaluation preserved |
+| F8.7 rendered method semantic contracts | Full suite PASS with synthetic model findings; no target-model or independent label judgment |
+| Confirmed Phase 3 | 12 I / 4 P; no story promotion; remaining 047/057/058/100 |
+| Independent semantic, live research, target host | Outstanding; no production readiness inference |
+| Phase 2 / Phase 3 formal exit | BLOCKED / OPEN; prior prerequisites and A/B/Q/D unchanged |
+
+No new acceptance checkbox closed. F8.9 proposed pending operator approval; static shared/Task-bound context omission requires targeted reproduction. US-100 and US-057 remain next confirmed implementation priorities; no new model or infrastructure policy.
