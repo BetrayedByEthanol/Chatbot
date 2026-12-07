@@ -1055,7 +1055,8 @@ def test_direct_reviewed_child_requires_separate_background_grant_and_live_proof
     call(dsn,acknowledge_cancel,lease)
 
 
-def test_revised_private_method_needs_exact_contribution_and_live_p2_review(dsn,monkeypatch):
+@pytest.mark.parametrize("withdraw_basis",["approval","report"])
+def test_revised_private_method_needs_exact_contribution_and_live_p2_review(dsn,monkeypatch,withdraw_basis):
     from psycopg.rows import dict_row
     import test_phase3_goals as goals
     from test_phase3_runs import published,start_command
@@ -1159,9 +1160,18 @@ def test_revised_private_method_needs_exact_contribution_and_live_p2_review(dsn,
     invalidate(dsn,user,instance,saved,"EXPIRE")
     assert issue(fresh.run_id)=="PROCEDURE_CONTRIBUTION_REVIEW"
     assert alignment(other_task)["decision"]=="ELIGIBLE"
+    report=None
+    if withdraw_basis=="report":
+        report,_=goals.outcome_report(dsn,user,instance,conv,goal,
+            version(dsn,user,instance,goal),"The local input format changed; review the method.","OBSTACLE")
     second=procedure_fixtures.approve(dsn,user,instance,command(result.entity_id))
     call(dsn,review_procedure_contribution,user_actor(user),second)
-    saved=link_memory(dsn,user,instance,conv,second.approval_turn_id)
+    assert issue(fresh.run_id) is None
+    if report is not None:
+        assert call(dsn,read_procedure_contribution,user_actor(user),instance,
+                    variant.variant_id).reviewed_report_id==report.evidence_id
+    saved=link_memory(dsn,user,instance,conv,
+                      report.evidence_turn_id if report else second.approval_turn_id)
 
     # Review alone cannot authorize P2. Stage the separate approved grant,
     # then use the real preparation, P0 enqueue and worker claim path.

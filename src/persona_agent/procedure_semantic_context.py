@@ -88,6 +88,11 @@ def method_items(cur,actor,goal,variant,*,remaining,run=None,tasks=()):
     if record is None:
         raise MethodContextUnavailable()
     definition=_definition(cur,variant["template_id"],record["template_version"],variant["persona_id"])
+    # Do not infer the feasibility of a composed child method from only
+    # the enclosing template's preconditions. Its separate applicability
+    # and constraints need a subsequent bounded context extension.
+    if definition.components:
+        raise MethodContextUnavailable()
     steps,_=_render_plan(cur,definition,variant["persona_id"],record["parameters"],
                         record["step_text_overrides"],record["adaptation_reason"])
     if not steps or len(steps)>remaining:

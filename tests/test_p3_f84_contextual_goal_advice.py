@@ -43,10 +43,11 @@ def request(instance,view):
 
 
 class ContextGateway:
-    def __init__(self,connection,*,callback=None,verdict="SUPPORTS"):
+    def __init__(self,connection,*,callback=None,verdict="SUPPORTS",feasible=True):
         self.connection=connection
         self.callback=callback
         self.verdict=verdict
+        self.feasible=feasible
         self.calls=0
         self.data=None
 
@@ -56,8 +57,11 @@ class ContextGateway:
         self.data=json.loads(messages[1].content)
         data=self.data
         findings=[dict(kind=i["kind"],entity_id=i["entity_id"],verdict=self.verdict,
-                       evidence_quote=i["description"],parent_quote=i["parent_outcome"],
-                       measurable=True) for i in data["items"]]
+                       evidence_quote=i["description"][:300],parent_quote=i["parent_outcome"][:300],
+                       measurable=True,**(dict(feasible=self.feasible,
+                           feasibility_quote=i["method"]["preconditions"][0][:300],
+                           feasibility_reason="The stated precondition needs review against current context.")
+                           if i["kind"]=="PROCEDURE_STEP" else {})) for i in data["items"]]
         if self.callback:
             self.callback()
         return ModelReply(model_id="contextual-plan-fixture",text=json.dumps(dict(
@@ -196,7 +200,7 @@ def test_stale_ancestor_retires_pending_legacy_semantic_candidate_before_inferen
                             (result.event_id,)).fetchone()==("PARENT_ALIGNMENT_REASSESSMENT",)
 
 
-def test_procedure_only_context_requires_method_review_without_model_call(dsn):
+def test_procedure_only_context_reviews_rendered_steps_instead_of_assuming_contribution(dsn):
     from test_phase3_runs import published,start_command
     from test_phase3_tasks import make_goal
     from test_mvp06d_strategy_research import select_command
@@ -219,6 +223,13 @@ def test_procedure_only_context_requires_method_review_without_model_call(dsn):
     after=plan(dsn,user,instance,goal)
     assert after.snapshot.has_procedure_work is True
     assert after.snapshot_sha256!=before.snapshot_sha256 and after.snapshot.reviewable
-    result=call(dsn,assess_goal_plan,actor(user),request(instance,after),NeverInfer())
-    assert result.reason_code=="PROCEDURE_CONTEXT_REQUIRED"
-    assert result.recommendation=="NEEDS_CLARIFICATION" and result.finding is None
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        gateway=ContextGateway(conn,verdict="DIVERGES")
+        result=assess_goal_plan(conn,actor(user),request(instance,after),gateway)
+        assert gateway.calls==1
+        assert {i["description"] for i in gateway.data["items"]}=={
+            "Generate the certificate","Verify certificate"}
+        assert all(i["method"]["run_id"]==str(run.run_id) for i in gateway.data["items"])
+        assert result.reason_code=="MODEL_ADVICE"
+        assert result.recommendation=="NEEDS_CLARIFICATION" and result.finding is not None
+        assert not result.dispatch_authorized and not result.parent_outcome_assessed

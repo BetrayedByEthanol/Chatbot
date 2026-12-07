@@ -1,0 +1,76 @@
+"""No-driver method schema/feasibility regressions, not model accuracy tests."""
+import json
+from uuid import uuid4
+
+import pytest
+
+from persona_agent.goal_plan_semantics import (SemanticPlanContext,SemanticPlanItem,
+    SemanticMethodStep,checked_finding,owner_recommendation)
+
+
+def context():
+    gid=uuid4()
+    method=SemanticMethodStep(variant_id=uuid4(),variant_revision=2,template_id=uuid4(),
+        template_version=1,goal_version=3,strategy_id=uuid4(),selection_id=uuid4(),
+        contribution_state="UNREVIEWED",intended_contribution="Prepare balanced meals",
+        strategy_approach="Cook at home",title="Meal preparation",purpose="Prepare meals",
+        applicability="Available ingredients",limitations="No shopping",
+        preconditions=("Working stove",),success_tests=("Balanced meal ready",),
+        method_sha256="a"*64,step_id="cook",position=1)
+    item=SemanticPlanItem(kind="PROCEDURE_STEP",entity_id=uuid4(),parent_goal_id=gid,
+        description="Cook vegetables",criterion="Cooked vegetables ready",
+        parent_outcome="Balanced meals",parent_criterion="Meal targets met",
+        executor="USER",status="DEFINED",method=method)
+    return SemanticPlanContext(goal_id=gid,desired_outcome="Balanced meals",
+        success_criterion="Meal targets met",next_review="METHOD_REVIEW",
+        assessment_scope="METHOD",additional_branch_candidate=False,
+        coverage_supported=True,items=(item,),reports=())
+
+
+def answer(ctx):
+    item,=ctx.items
+    return dict(recommendation="SUFFICIENT_FOR_NOW",goal_quote=ctx.desired_outcome,
+        reason="The method contributes if the declared equipment is available.",
+        findings=[dict(kind=item.kind,entity_id=str(item.entity_id),verdict="SUPPORTS",
+            evidence_quote=item.description,parent_quote=item.parent_outcome,measurable=True,
+            feasible=True,feasibility_quote="Working stove",
+            feasibility_reason="Check that the required stove is available.")],
+        changes_parent_objective=False,requires_new_permissions=False,creates_new_user_commitment=False)
+
+
+@pytest.mark.parametrize("mutation",["missing","nonboolean","invented_quote","blank_reason","wrong_kind"])
+def test_method_findings_require_typed_and_exact_feasibility_evidence(mutation):
+    ctx=context()
+    data=answer(ctx)
+    item=data["findings"][0]
+    if mutation=="missing":
+        del item["feasible"]
+    elif mutation=="nonboolean":
+        item["feasible"]="true"
+    elif mutation=="invented_quote":
+        item["feasibility_quote"]="User confirmed a working oven"
+    elif mutation=="blank_reason":
+        item["feasibility_reason"]=" "*10
+    else:
+        item["kind"]="TASK"
+    with pytest.raises(ValueError):
+        checked_finding(json.dumps(data),ctx)
+
+
+@pytest.mark.parametrize("mode,expected",[("current","SUFFICIENT_FOR_NOW"),
+    ("blocked","NEEDS_CLARIFICATION"),("infeasible","NEEDS_CLARIFICATION"),
+    ("drift","NEEDS_CLARIFICATION"),("permission","NEEDS_CLARIFICATION")])
+def test_model_cannot_override_method_owner_blockers_or_scope(mode,expected):
+    ctx=context()
+    data=answer(ctx)
+    if mode=="blocked":
+        ctx=ctx.model_copy(update={"items":(ctx.items[0].model_copy(update={
+            "blockers":("STEP_REQUIRES_REVIEW",)}),)})
+    elif mode=="infeasible":
+        data["findings"][0]["feasible"]=False
+    elif mode=="drift":
+        data["findings"][0]["verdict"]="DIVERGES"
+    elif mode=="permission":
+        data["requires_new_permissions"]=True
+    finding=checked_finding(json.dumps(data),ctx)
+    assert owner_recommendation(ctx,finding)==expected

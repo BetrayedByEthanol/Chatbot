@@ -119,6 +119,8 @@ class SemanticItemFinding(BaseModel):
     parent_quote:str=Field(min_length=1,max_length=300)
     measurable:StrictBool
     feasible:StrictBool|None=None
+    feasibility_quote:str|None=Field(default=None,min_length=1,max_length=300)
+    feasibility_reason:str|None=Field(default=None,min_length=10,max_length=300)
 
     @model_validator(mode="after")
     def nonblank(self):
@@ -180,7 +182,9 @@ def messages(context:SemanticPlanContext)->tuple[ModelMessage,...]:
         "findings (exactly one per input item: kind, entity_id, verdict "
         "SUPPORTS|DUPLICATES|DIVERGES|UNCERTAIN, evidence_quote exact substring of item's description "
         "or criterion, parent_quote exact substring of its parent_outcome or parent_criterion, "
-        "measurable boolean; for PROCEDURE_STEP also feasible boolean, omit feasible for other kinds), "
+        "measurable boolean; for PROCEDURE_STEP also feasible boolean, feasibility_quote exact substring of "
+        "the method's declared constraints, step text or current report, and feasibility_reason (10..300 chars). "
+        "Omit those three feasibility fields for other kinds), "
         "changes_parent_objective, requires_new_permissions, "
         "creates_new_user_commitment (all booleans). No extra fields or prose."
     )
@@ -213,8 +217,23 @@ def checked_finding(raw:str,context:SemanticPlanContext)->SemanticPlanFinding:
             raise ValueError("semantic planning unknown or duplicate item")
         seen.add(key)
         item=expected[key]
-        if (item.kind=="PROCEDURE_STEP")!=(f.feasible is not None):
-            raise ValueError("semantic planning missing or unexpected method feasibility")
+        method_fields=(f.feasible,f.feasibility_quote,f.feasibility_reason)
+        if item.kind=="PROCEDURE_STEP":
+            if any(value is None for value in method_fields) or not (
+                f.feasibility_quote.strip() and f.feasibility_reason.strip()):
+                raise ValueError("semantic planning missing method feasibility")
+            method=item.method
+            evidence=(item.description,item.criterion,method.purpose,method.applicability,
+                      method.limitations,method.strategy_approach,method.intended_contribution,
+                      *method.preconditions,*method.success_tests,
+                      method.user_reported_quote or "",method.reported_detail or "",
+                      method.optional_question or "",
+                      *(r.user_reported_quote for r in context.reports
+                        if r.goal_id==item.parent_goal_id))
+            if not any(f.feasibility_quote in x for x in evidence):
+                raise ValueError("semantic planning invented feasibility evidence")
+        elif any(value is not None for value in method_fields):
+            raise ValueError("semantic planning unexpected method feasibility")
         if (not any(f.evidence_quote in x for x in (item.description,item.criterion))
             or not any(f.parent_quote in x for x in (item.parent_outcome,item.parent_criterion))):
             raise ValueError("semantic planning invented item evidence")
