@@ -11,7 +11,7 @@ from psycopg.rows import dict_row
 
 from .conversation import _require_actor
 from .goal_alignment import goal_alignment
-from .goal_contribution import _signature
+from .goal_contribution import _signature,_latest_evidence_id,_pins_current
 from .goal_outcome import _locked_lineage
 from .goal_state import _read_selected
 from .operation_contracts import require_idle
@@ -75,7 +75,37 @@ def _payload(row):
             **{k:row[k] for k in ("variant_revision","reviewed_goal_version","goal_signature",
                                   "review_revision","goal_quote","method_quote","reason")},
             "previous_review_id":str(row["previous_review_id"]) if row["previous_review_id"] else None,
+            **({"reviewed_report_id":str(row["reviewed_report_id"])}
+               if row.get("reviewed_report_id") is not None else {}),
             "goal_changed":False,"procedure_changed":False,"dispatch_authorized":False}
+
+
+def _report_context_current(cur,goal,row):
+    """Bind the report known at review; later obstacles require new review.
+
+    The exact approved Goal version already binds which evidence existed at
+    approval. Ordinary subsequent progress is not a material method change.
+    A withdrawn pinned report never becomes proof merely because newer
+    progress exists. Legacy reviews without a report at their version stay
+    compatible; legacy reviews missing a then-present report become stale.
+    """
+    scope=(goal["goal_id"],goal["user_id"],goal["instance_id"])
+    cur.execute(
+        """SELECT evidence_id FROM goal_evidence WHERE goal_id=%s AND user_id=%s
+           AND instance_id=%s AND goal_version<=%s
+           ORDER BY goal_version DESC,evidence_id LIMIT 1""",
+        (*scope,row["reviewed_goal_version"]))
+    prior=cur.fetchone()
+    report=row.get("reviewed_report_id")
+    if report!=(prior["evidence_id"] if prior else None):
+        return False
+    if report is not None and not _pins_current(cur,goal,(report,),require_latest=False):
+        return False
+    cur.execute(
+        """SELECT 1 FROM goal_evidence WHERE goal_id=%s AND user_id=%s
+           AND instance_id=%s AND goal_version>%s AND evidence_kind='OBSTACLE' LIMIT 1""",
+        (*scope,row["reviewed_goal_version"]))
+    return cur.fetchone() is None
 
 
 def _current(cur,variant,goal,selection,row):
@@ -85,6 +115,7 @@ def _current(cur,variant,goal,selection,row):
         and row["selection_id"]==selection["selection_id"]
         and selection["goal_version"]<=row["reviewed_goal_version"]<=goal["version"]
         and row["goal_signature"]==_signature(goal)
+        and _report_context_current(cur,goal,row)
         and row["event_type"]=="procedure.contribution.reviewed.v1"
         and row["trust_level"]=="AUTHENTICATED_USER" and row["payload"]==_payload(row)
         and _selection_current(cur,variant,selection)
@@ -117,7 +148,9 @@ def read_procedure_contribution(connection,actor,instance_id,variant_id):
         return ProcedureContributionView(variant_id=variant_id,revision=variant["current_revision"],
             goal_id=variant["goal_id"],goal_version=goal["version"] if goal else None,
             selection_id=selection["selection_id"] if selection else None,
-            latest_review_id=row["review_id"] if row else None,state=state)
+            latest_review_id=row["review_id"] if row else None,state=state,
+            reviewed_report_id=row["reviewed_report_id"] if row else None,
+            latest_goal_report_id=_latest_evidence_id(cur,goal) if goal else None)
 
 
 def review_procedure_contribution(connection,actor,command:ReviewProcedureContributionCommand):
@@ -165,6 +198,7 @@ def review_procedure_contribution(connection,actor,command:ReviewProcedureContri
         row=dict(review_id=uuid4(),variant_id=command.variant_id,variant_revision=command.expected_revision,
                  goal_id=command.goal_id,selection_id=command.selection_id,
                  reviewed_goal_version=goal["version"],goal_signature=_signature(goal),
+                 reviewed_report_id=_latest_evidence_id(cur,goal),
                  review_revision=prior["review_revision"]+1 if prior else 1,
                  previous_review_id=command.expected_previous_review_id,goal_quote=command.goal_quote,
                  method_quote=command.method_quote,reason=command.reason,
@@ -175,12 +209,14 @@ def review_procedure_contribution(connection,actor,command:ReviewProcedureContri
             """INSERT INTO procedure_contribution_reviews(
                  review_id,variant_id,variant_revision,user_id,instance_id,goal_id,selection_id,
                  reviewed_goal_version,goal_signature,review_revision,previous_review_id,goal_quote,
-                 method_quote,reason,source_conversation_id,source_turn_id,approval_turn_id,event_id)
-               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                 method_quote,reason,source_conversation_id,source_turn_id,approval_turn_id,event_id,
+                 reviewed_report_id)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (row["review_id"],row["variant_id"],row["variant_revision"],actor.user_id,command.instance_id,
              row["goal_id"],row["selection_id"],row["reviewed_goal_version"],row["goal_signature"],
              row["review_revision"],row["previous_review_id"],row["goal_quote"],row["method_quote"],
-             row["reason"],row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"],event))
+             row["reason"],row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"],event,
+             row["reviewed_report_id"]))
         lock_scope(cur,actor.user_id,command.instance_id)
         require_command_source(cur,actor,command)
         if (goal_alignment(cur,actor.user_id,command.instance_id,command.goal_id)[0]!="ELIGIBLE"

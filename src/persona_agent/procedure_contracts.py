@@ -293,6 +293,8 @@ class ProcedureContributionView(BaseModel):
     goal_version:int|None
     selection_id:UUID|None
     latest_review_id:UUID|None=None
+    reviewed_report_id:UUID|None=None
+    latest_goal_report_id:UUID|None=None
     state:Literal["NOT_REQUIRED","UNREVIEWED","CURRENT","REASSESSMENT_REQUIRED"]
     dispatch_authorized:Literal[False]=False
 

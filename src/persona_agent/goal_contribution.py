@@ -68,12 +68,13 @@ def _latest_evidence_id(cur,parent):
     return row["evidence_id"] if row else None
 
 
-def _pins_current(cur,parent,ids):
+def _pins_current(cur,parent,ids,*,require_latest=True):
     if len(ids)>3 or len(set(ids))!=len(ids):
         return False
-    latest=_latest_evidence_id(cur,parent)
-    if latest is not None and latest not in ids:
-        return False
+    if require_latest:
+        latest=_latest_evidence_id(cur,parent)
+        if latest is not None and latest not in ids:
+            return False
     if not ids:
         return True
     cur.execute(

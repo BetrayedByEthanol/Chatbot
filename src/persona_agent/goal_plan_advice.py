@@ -62,7 +62,7 @@ def _feasible_tasks(tasks):
     return len(feasible)==len(tasks)
 
 
-def _context(cur,actor,command,snapshot,captured):
+def _context(cur,actor,command,snapshot,captured,goals):
     # Traverse only current, active contribution edges reached by the existing
     # recursive snapshot. Retired/inactive siblings never become model evidence.
     nodes={snapshot.goal_id:(snapshot.desired_outcome,snapshot.success_criterion,
@@ -87,9 +87,6 @@ def _context(cur,actor,command,snapshot,captured):
             items.append(SemanticPlanItem(kind="BRANCH",entity_id=b.goal_id,parent_goal_id=gid,
                 description=b.desired_outcome,criterion=b.success_criterion,
                 parent_outcome=nodes[gid][0],parent_criterion=nodes[gid][1],status=b.status))
-    if any(captured["procedures"].get(gid) for gid in nodes):
-        # A run's existence alone supplies no method feasibility/semantic proof.
-        return None,"PROCEDURE_CONTEXT_REQUIRED"
     tasks=[t for gid in nodes for t in captured["tasks"].get(gid,())]
     if len(items)+len(tasks)>MAX_ITEMS:
         return None,"CONTEXT_BUDGET"
@@ -105,6 +102,17 @@ def _context(cur,actor,command,snapshot,captured):
             actionable=t.actionable,effective_completion=t.effective_completion,
             independently_verified=t.independently_verified,blockers=t.blockers,
             unmet_dependencies=t.unmet_dependencies))
+    from .procedure_semantic_context import linked_method_items,MethodContextUnavailable
+    methods={}
+    for gid in nodes:
+        if not captured["procedures"].get(gid):
+            continue
+        try:
+            methods[gid]=linked_method_items(cur,actor,goals[gid],
+                remaining=MAX_ITEMS-len(items),tasks=tasks)
+        except MethodContextUnavailable as exc:
+            return None,exc.reason
+        items.extend(methods[gid])
     reports=[]
     for gid,(_,_,report_id) in nodes.items():
         if report_id is None:
@@ -118,7 +126,11 @@ def _context(cur,actor,command,snapshot,captured):
             raise VersionConflict("semantic planning report changed")
         reports.append(SemanticPlanReport(goal_id=gid,evidence_id=report_id,
             kind=report["evidence_kind"],user_reported_quote=report["source_quote"]))
-    coverage=bool(tasks) and all(captured["tasks"].get(gid) for gid in nodes if not children[gid])
+    # Only bounded actual work can support advisory coverage. The model
+    # still needs to judge contribution, and owner blockers veto positives.
+    coverage=bool(tasks or methods) and all(
+        captured["tasks"].get(gid) or methods.get(gid)
+        for gid in nodes if not children[gid])
     context=SemanticPlanContext(goal_id=snapshot.goal_id,desired_outcome=snapshot.desired_outcome,
         success_criterion=snapshot.success_criterion,next_review=snapshot.next_review,
         additional_branch_candidate=snapshot.additional_branch_candidate,
@@ -149,7 +161,7 @@ def _read(connection,actor,command):
                   snapshot_sha256=digest,latest_review_id=latest)
         if not snapshot.reviewable:
             return base,None,"OWNER_STOP",presence
-        context,reason=_context(cur,actor,command,snapshot,captured)
+        context,reason=_context(cur,actor,command,snapshot,captured,prepared[1])
         return base,context,reason,presence
 
 
