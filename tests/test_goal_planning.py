@@ -495,3 +495,72 @@ def test_task_plan_budget_rejects_truncation_across_branches(dsn,monkeypatch):
     with pytest.raises(VersionConflict,match="Task review budget exceeded"):
         plan(dsn,user,instance,parent)
     assert plan(dsn,user,instance,child).snapshot.task_readiness.task_count==1
+
+
+def test_delegated_semantic_contribution_reassessment_preserves_original_proof(dsn):
+    from persona_agent.goal_decomposition import propose_derived_subgoal
+    from persona_agent.goal_semantic_review import review_pending_subgoal
+    user,instance,conv,parent=goals.approved_book_goal(dsn)
+    numeric=goals.generalized_command(dsn,instance,parent,count=1)
+    assert call(dsn,propose_derived_subgoal,goals.goal_evaluator(user),numeric).status=="ACCEPTED"
+    proposal=goals.generalized_command(dsn,instance,parent,outcome="Read 15 pages per day",
+                                       criterion="Read 15 pages per day")
+    assert call(dsn,propose_derived_subgoal,goals.goal_evaluator(user),proposal).status=="PENDING_REVIEW"
+    assert call(dsn,review_pending_subgoal,goals.semantic_reviewer(user),
+                goals.semantic_command(instance,proposal.proposal_id),
+                goals.FakeSemanticGateway(goals.semantic_finding())).decision=="ACCEPTED"
+    child=proposal.proposed_goal_id
+    assert alignment_projection(dsn,user,instance,child)[:2]==("ELIGIBLE","VALIDATED")
+    report,_=outcome_report(dsn,user,instance,conv,parent,version(dsn,user,instance,parent),
+                             "My daily reading schedule has changed.","OBSTACLE")
+    assert alignment_projection(dsn,user,instance,child)[0]=="REVIEW"
+    assert alignment_projection(dsn,user,instance,numeric.proposed_goal_id)[:2]==("ELIGIBLE","VALIDATED")
+    assert plan(dsn,user,instance,parent).snapshot.next_review=="CONTRIBUTION_REVIEW"
+    with pytest.raises(VersionConflict,match="evidence requires reassessment"):
+        accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,parent,child))
+    cmd=authorize(dsn,user,instance,contribution_command(dsn,user,instance,conv,parent,child,
+                                                        evidence=(report.evidence_id,)))
+    accepted=call(dsn,review_goal_contribution,actor(user),cmd)
+    assert call(dsn,review_goal_contribution,actor(user),cmd).replayed
+    assert alignment_projection(dsn,user,instance,child)[:2]==("ELIGIBLE","VALIDATED")
+    row=next(g for g in call(dsn,list_goals,actor(user),instance) if g.goal_id==child)
+    assert row.creation_authority=="DELEGATED_REVIEWED"
+    branch=next(b for b in plan(dsn,user,instance,parent).snapshot.branches if b.goal_id==child)
+    assert branch.contribution_review_id==accepted.entity_id
+    invalidate(dsn,user,instance,link_memory(dsn,user,instance,conv,cmd.approval_turn_id),"EXPIRE")
+    assert alignment_projection(dsn,user,instance,child)[0]=="REVIEW"
+    assert alignment_projection(dsn,user,instance,numeric.proposed_goal_id)[:2]==("ELIGIBLE","VALIDATED")
+    fresh=accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,parent,child,
+                               previous=accepted.entity_id,evidence=(report.evidence_id,)))
+    assert fresh.entity_id!=accepted.entity_id
+    # A new user review cannot substitute for the original semantic proof.
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conn.execute("UPDATE goal_subgoal_semantic_reviews SET reviewed_parent_version=reviewed_parent_version+1 "
+                     "WHERE proposal_id=%s",(proposal.proposal_id,))
+    assert alignment_projection(dsn,user,instance,child)[0]=="REVIEW"
+    with pytest.raises(VersionConflict,match="evidence requires reassessment"):
+        accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,parent,child,
+                            previous=fresh.entity_id,evidence=(report.evidence_id,)))
+
+
+def test_delegated_count_child_strategy_change_is_affected_only(dsn):
+    from persona_agent.goal_decomposition import propose_derived_subgoal
+    from test_mvp06d_strategy_research import select_command
+    from persona_agent.goal_state import select_goal_strategy
+    user,instance,conv,parent=goals.approved_book_goal(dsn)
+    first=goals.generalized_command(dsn,instance,parent,count=1)
+    assert call(dsn,propose_derived_subgoal,goals.goal_evaluator(user),first).status=="ACCEPTED"
+    # Prepare the second command again after the first parent CAS.
+    second=goals.generalized_command(dsn,instance,parent,count=2)
+    assert call(dsn,propose_derived_subgoal,goals.goal_evaluator(user),second).status=="ACCEPTED"
+    child=first.proposed_goal_id
+    source=goals.turn(dsn,user,instance,conv,"Try planning meals on Sundays")
+    strategy,_=goals.strategy(dsn,user,instance,conv,source,child,"Alternative reading approach")
+    assert alignment_projection(dsn,user,instance,child)[:2]==("ELIGIBLE","VALIDATED")
+    call(dsn,select_goal_strategy,actor(user),select_command(dsn,user,instance,conv,child,strategy,
+                                                          version(dsn,user,instance,child)))
+    assert alignment_projection(dsn,user,instance,child)[0]=="REVIEW"
+    assert alignment_projection(dsn,user,instance,second.proposed_goal_id)[:2]==("ELIGIBLE","VALIDATED")
+    accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,parent,child))
+    assert alignment_projection(dsn,user,instance,child)[:2]==("ELIGIBLE","VALIDATED")
+    assert plan(dsn,user,instance,parent).snapshot.reviewable

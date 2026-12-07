@@ -1,0 +1,226 @@
+"""Procedure-owned exact contribution review of material private revisions.
+
+Reviewing a method is neither a new Goal nor an execution grant. Historical
+versions and runs stay pinned. Only new autonomous use of a revised linked
+variant requires this additional proof; independently approved Foreground
+guidance and initial/standalone methods retain existing policy.
+"""
+from uuid import UUID,uuid4
+
+from psycopg.rows import dict_row
+
+from .conversation import _require_actor
+from .goal_alignment import goal_alignment
+from .goal_contribution import _signature
+from .goal_outcome import _locked_lineage
+from .goal_state import _read_selected
+from .operation_contracts import require_idle
+from .procedure_contracts import (
+    ReviewProcedureContributionCommand,ProcedureContributionView,ProcedureChangeResult,
+)
+from .procedure_state import _command,_publish,_variant_revision,_definition,_render_plan
+from .runtime import VersionConflict
+from .workflow_evidence import current,lock_scope,require_command_source,source_current
+
+
+def _selection(cur,variant):
+    cur.execute(
+        """SELECT s.*,e.event_type,e.trust_level,e.payload
+           FROM goal_strategy_selections s JOIN events e ON e.event_id=s.event_id
+             AND e.user_id=s.user_id AND e.instance_id=s.instance_id
+           WHERE s.goal_id=%s AND s.user_id=%s AND s.instance_id=%s
+           ORDER BY s.goal_version DESC LIMIT 1""",
+        (variant["goal_id"],variant["user_id"],variant["instance_id"]))
+    return cur.fetchone()
+
+
+def _selection_current(cur,variant,selection):
+    if (selection is None or selection["strategy_id"]!=variant["strategy_id"]
+        or selection["event_type"]!="goal.strategy.selected.v1"
+        or selection["trust_level"]!="AUTHENTICATED_USER"):
+        return False
+    payload=selection["payload"]
+    if (not isinstance(payload,dict) or payload.get("goal_id")!=str(variant["goal_id"])
+        or payload.get("strategy_id")!=str(variant["strategy_id"])
+        or payload.get("goal_version")!=selection["goal_version"]
+        or payload.get("source_turn_id")!=str(selection["source_turn_id"])):
+        return False
+    try:
+        approval=UUID(payload["approval_turn_id"])
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
+    if approval==selection["source_turn_id"] or not source_current(
+        cur,variant["user_id"],variant["instance_id"],selection["source_conversation_id"],
+        selection["source_turn_id"],approval):
+        return False
+    cur.execute("SELECT strategy_research_usable(%s,%s,%s) AS eligible",
+                (variant["user_id"],variant["instance_id"],variant["strategy_id"]))
+    return bool(cur.fetchone()["eligible"])
+
+
+def _latest(cur,variant):
+    cur.execute(
+        """SELECT r.*,e.event_type,e.trust_level,e.payload
+           FROM procedure_contribution_reviews r JOIN events e
+             ON e.event_id=r.event_id AND e.user_id=r.user_id AND e.instance_id=r.instance_id
+           WHERE r.variant_id=%s AND r.variant_revision=%s AND r.user_id=%s AND r.instance_id=%s
+           ORDER BY r.review_revision DESC LIMIT 1""",
+        (variant["variant_id"],variant["current_revision"],variant["user_id"],variant["instance_id"]))
+    return cur.fetchone()
+
+
+def _payload(row):
+    return {**{k:str(row[k]) for k in ("review_id","variant_id","goal_id","selection_id",
+                          "source_conversation_id","source_turn_id","approval_turn_id")},
+            **{k:row[k] for k in ("variant_revision","reviewed_goal_version","goal_signature",
+                                  "review_revision","goal_quote","method_quote","reason")},
+            "previous_review_id":str(row["previous_review_id"]) if row["previous_review_id"] else None,
+            "goal_changed":False,"procedure_changed":False,"dispatch_authorized":False}
+
+
+def _current(cur,variant,goal,selection,row):
+    return bool(row and goal and selection
+        and row["goal_id"]==variant["goal_id"]==goal["goal_id"]
+        and row["variant_revision"]==variant["current_revision"]
+        and row["selection_id"]==selection["selection_id"]
+        and selection["goal_version"]<=row["reviewed_goal_version"]<=goal["version"]
+        and row["goal_signature"]==_signature(goal)
+        and row["event_type"]=="procedure.contribution.reviewed.v1"
+        and row["trust_level"]=="AUTHENTICATED_USER" and row["payload"]==_payload(row)
+        and _selection_current(cur,variant,selection)
+        and current(cur,variant["user_id"],variant["instance_id"],"variant",
+                    variant["variant_id"],variant["current_revision"])
+        and source_current(cur,variant["user_id"],variant["instance_id"],
+                           row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"]))
+
+
+def _required(variant):
+    return variant["goal_id"] is not None and variant["current_revision"]>=2
+
+
+def read_procedure_contribution(connection,actor,instance_id,variant_id):
+    require_idle(connection)
+    _require_actor(actor)
+    with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
+        _read_selected(cur,actor,instance_id)
+        variant=_variant_revision(cur,actor,instance_id,variant_id,for_update=False)
+        goal=(_locked_lineage(cur,actor,instance_id,variant["goal_id"],write=False)[0]
+              if variant["goal_id"] is not None else None)
+        lock_scope(cur,actor.user_id,instance_id)
+        selection=_selection(cur,variant) if goal is not None else None
+        row=_latest(cur,variant) if _required(variant) else None
+        aligned=goal is not None and goal_alignment(cur,actor.user_id,instance_id,
+                                                    goal["goal_id"])[0]=="ELIGIBLE"
+        state=("NOT_REQUIRED" if not _required(variant)
+               else "CURRENT" if aligned and _current(cur,variant,goal,selection,row)
+               else "REASSESSMENT_REQUIRED" if row else "UNREVIEWED")
+        return ProcedureContributionView(variant_id=variant_id,revision=variant["current_revision"],
+            goal_id=variant["goal_id"],goal_version=goal["version"] if goal else None,
+            selection_id=selection["selection_id"] if selection else None,
+            latest_review_id=row["review_id"] if row else None,state=state)
+
+
+def review_procedure_contribution(connection,actor,command:ReviewProcedureContributionCommand):
+    """Append an exact review, serialized with the existing variant owner."""
+    if type(command) is not ReviewProcedureContributionCommand:
+        raise TypeError("expected validated Procedure contribution review")
+    def apply(cur,receipt):
+        # Same variant-before-Goal ordering as the private revision owner.
+        variant=_variant_revision(cur,actor,command.instance_id,command.variant_id,for_update=True)
+        if (not _required(variant) or variant["goal_id"]!=command.goal_id
+            or variant["current_revision"]!=command.expected_revision):
+            raise VersionConflict("procedure contribution revision or goal changed")
+        goal=_locked_lineage(cur,actor,command.instance_id,command.goal_id,write=False)[0]
+        if goal["version"]!=command.expected_goal_version:
+            raise VersionConflict("procedure contribution goal version changed")
+        selection=_selection(cur,variant)
+        if selection is None or selection["selection_id"]!=command.selection_id:
+            raise VersionConflict("procedure contribution selection changed")
+        prior=_latest(cur,variant)
+        if (prior["review_id"] if prior else None)!=command.expected_previous_review_id:
+            raise VersionConflict("procedure contribution review head changed")
+        cur.execute(
+            """SELECT count(*) AS n FROM conversation_turns
+               WHERE user_id=%s AND instance_id=%s AND conversation_id=%s
+                 AND turn_id=ANY(%s) AND selection_generation=%s""",
+            (actor.user_id,command.instance_id,command.conversation_id,
+             [command.evidence_turn_id,command.approval_turn_id],command.expected_generation))
+        if cur.fetchone()["n"]!=2:
+            raise VersionConflict("procedure contribution approval generation changed")
+        cur.execute(
+            """SELECT * FROM personalized_procedure_revisions
+               WHERE variant_id=%s AND revision=%s AND user_id=%s AND instance_id=%s""",
+            (command.variant_id,command.expected_revision,actor.user_id,command.instance_id))
+        revision=cur.fetchone()
+        if revision is None:
+            raise VersionConflict("procedure contribution revision missing")
+        definition=_definition(cur,variant["template_id"],revision["template_version"],variant["persona_id"])
+        steps,_=_render_plan(cur,definition,variant["persona_id"],revision["parameters"],
+                             revision["step_text_overrides"],revision["adaptation_reason"])
+        if (not any(command.goal_quote.casefold() in goal[k].casefold()
+                    for k in ("desired_outcome","success_criterion"))
+            or not any(command.method_quote.casefold() in text.casefold()
+                       for step in steps for text in (step.instruction,step.success_test))):
+            raise VersionConflict("procedure contribution needs exact goal and rendered method quotes")
+        row=dict(review_id=uuid4(),variant_id=command.variant_id,variant_revision=command.expected_revision,
+                 goal_id=command.goal_id,selection_id=command.selection_id,
+                 reviewed_goal_version=goal["version"],goal_signature=_signature(goal),
+                 review_revision=prior["review_revision"]+1 if prior else 1,
+                 previous_review_id=command.expected_previous_review_id,goal_quote=command.goal_quote,
+                 method_quote=command.method_quote,reason=command.reason,
+                 source_conversation_id=command.conversation_id,source_turn_id=command.evidence_turn_id,
+                 approval_turn_id=command.approval_turn_id)
+        event=_publish(cur,actor,command.instance_id,"procedure.contribution.reviewed.v1",_payload(row),receipt)
+        cur.execute(
+            """INSERT INTO procedure_contribution_reviews(
+                 review_id,variant_id,variant_revision,user_id,instance_id,goal_id,selection_id,
+                 reviewed_goal_version,goal_signature,review_revision,previous_review_id,goal_quote,
+                 method_quote,reason,source_conversation_id,source_turn_id,approval_turn_id,event_id)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (row["review_id"],row["variant_id"],row["variant_revision"],actor.user_id,command.instance_id,
+             row["goal_id"],row["selection_id"],row["reviewed_goal_version"],row["goal_signature"],
+             row["review_revision"],row["previous_review_id"],row["goal_quote"],row["method_quote"],
+             row["reason"],row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"],event))
+        lock_scope(cur,actor.user_id,command.instance_id)
+        require_command_source(cur,actor,command)
+        if (goal_alignment(cur,actor.user_id,command.instance_id,command.goal_id)[0]!="ELIGIBLE"
+            or not _current(cur,variant,goal,selection,_latest(cur,variant))):
+            raise VersionConflict("procedure contribution evidence requires reassessment")
+        return ProcedureChangeResult(entity_id=row["review_id"],revision=command.expected_revision,
+                                     event_id=event,action="PROCEDURE_CONTRIBUTION_REVIEWED")
+    return _command(connection,actor,command,"procedure.contribution.review.v1",apply)
+
+
+def procedure_revision_issue(cur,uid,iid,run_id,goal_id):
+    """Read-only live P2 gate; caller holds existing Goal and Memory fences.
+
+    The selected persona cannot revise a method while Background execution
+    holds its authority lock. This does not acquire new domain row locks.
+    """
+    cur.execute(
+        """SELECT variant_id,variant_revision FROM procedure_runs
+           WHERE run_id=%s AND user_id=%s AND instance_id=%s""",(run_id,uid,iid))
+    run=cur.fetchone()
+    if run is None:
+        return "PROCEDURE_SCOPE_INVALID"
+    if run["variant_id"] is None:
+        return None
+    cur.execute(
+        """SELECT * FROM personalized_procedures WHERE variant_id=%s AND user_id=%s AND instance_id=%s""",
+        (run["variant_id"],uid,iid))
+    variant=cur.fetchone()
+    if variant is None:
+        return "PROCEDURE_SCOPE_INVALID"
+    if variant["current_revision"]!=run["variant_revision"]:
+        return "PROCEDURE_REVISION_CHANGED"
+    if variant["goal_id"] is not None and variant["goal_id"]!=goal_id:
+        return "PROCEDURE_SCOPE_INVALID"
+    if not _required(variant):
+        return None
+    cur.execute("SELECT * FROM goal_records WHERE goal_id=%s AND user_id=%s AND instance_id=%s",
+                (goal_id,uid,iid))
+    goal=cur.fetchone()
+    selection=_selection(cur,variant)
+    if not _current(cur,variant,goal,selection,_latest(cur,variant)):
+        return "PROCEDURE_CONTRIBUTION_REVIEW"
+    return None

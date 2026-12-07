@@ -1053,3 +1053,136 @@ def test_direct_reviewed_child_requires_separate_background_grant_and_live_proof
     call(dsn,cancel_operation,user_actor(user),CancelOperationCommand(
         operation_id=grant.operation_id,expected_version=current,idempotency_key=uuid4().hex))
     call(dsn,acknowledge_cancel,lease)
+
+
+def test_revised_private_method_needs_exact_contribution_and_live_p2_review(dsn,monkeypatch):
+    from psycopg.rows import dict_row
+    import test_phase3_goals as goals
+    from test_phase3_runs import published,start_command
+    from test_phase3_tasks import make_goal,make_task
+    from test_phase3_agent_operations import configured_pool,agent_method
+    from test_goal_dependency_readiness import version
+    from test_mvp06d_strategy_research import select_command
+    from persona_agent.goal_state import select_goal_strategy
+    from persona_agent.procedure_state import (create_personalized_approach,
+        publish_shared_procedure,revise_personalized_approach)
+    from persona_agent.procedure_contracts import ReviewProcedureContributionCommand
+    from persona_agent.procedure_contribution import (read_procedure_contribution,
+        review_procedure_contribution,procedure_revision_issue)
+    from persona_agent.procedure_run_state import start_procedure_run,read_procedure_run
+    from persona_agent.operation_scheduler import claim_operation
+    from persona_agent.procedure_agent_state import _read_authorized_execution
+    from persona_agent.operation_control import acknowledge_cancel
+    from persona_agent.runtime import VersionConflict
+    from persona_agent.alignment_owner_checks import validate_task_alignment
+    from workflow_evidence_helpers import link_memory,invalidate
+
+    _close_fixture_turns(dsn,monkeypatch)
+    definition=agent_method()
+    user,persona,instance,conv,template=published(dsn,defined=definition)
+    configured_pool(dsn)
+    goal=make_goal(dsn,user,instance,conv)
+    source=goals.turn(dsn,user,instance,conv,"Try planning meals on Sundays")
+    strategy,_=goals.strategy(dsn,user,instance,conv,source,goal,"Meal preparation")
+    call(dsn,select_goal_strategy,user_actor(user),select_command(
+        dsn,user,instance,conv,goal,strategy,version(dsn,user,instance,goal)))
+    variant=procedure_fixtures.variant_command(dsn,user,instance,conv,template,1,
+                                               goal=goal,strategy=strategy)
+    call(dsn,create_personalized_approach,user_actor(user),variant)
+    task,_,_=make_task(dsn,user,instance,conv,goal,version(dsn,user,instance,goal),
+                       executor="AGENT",capability=SLOW_TOOL)
+    old=start_command(dsn,user,instance,conv,template,variant=variant.variant_id,revision=1,task=task)
+    call(dsn,start_procedure_run,user_actor(user),old)
+    # A separately published definition and approved private revision, not
+    # an in-place mutation of the old run or its execution grant.
+    revised_step=definition.steps[0].model_copy(update={"instruction":"Analyze the updated local input and count words"})
+    revised_definition=definition.model_copy(update={"steps":(revised_step,)})
+    call(dsn,publish_shared_procedure,user_actor(user),procedure_fixtures.publication(
+        dsn,user,persona,instance,conv,template,1,revised_definition))
+    call(dsn,revise_personalized_approach,user_actor(user),procedure_fixtures.revise_command(
+        dsn,user,instance,conv,variant.variant_id,1,2))
+    fresh=start_command(dsn,user,instance,conv,template,version=2,
+                         variant=variant.variant_id,revision=2,task=task)
+    call(dsn,start_procedure_run,user_actor(user),fresh)
+    assert call(dsn,read_procedure_run,user_actor(user),instance,old.run_id).variant_revision==1
+
+    def issue(run):
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            with conn.transaction(),conn.cursor(row_factory=dict_row) as cur:
+                return procedure_revision_issue(cur,user,instance,run,goal)
+
+    assert issue(old.run_id)=="PROCEDURE_REVISION_CHANGED"
+    assert issue(fresh.run_id)=="PROCEDURE_CONTRIBUTION_REVIEW"
+    # Separate initial variant and Task under the SAME selected strategy:
+    # review debt is attached to one method, not the whole Goal.
+    other_variant=procedure_fixtures.variant_command(dsn,user,instance,conv,template,2,
+                                                      goal=goal,strategy=strategy)
+    call(dsn,create_personalized_approach,user_actor(user),other_variant)
+    other_task,_,_=make_task(dsn,user,instance,conv,goal,version(dsn,user,instance,goal),
+                             executor="AGENT",capability=SLOW_TOOL,title="Inspect independent input")
+    other_run=start_command(dsn,user,instance,conv,template,version=2,
+                             variant=other_variant.variant_id,revision=1,task=other_task)
+    call(dsn,start_procedure_run,user_actor(user),other_run)
+
+    def alignment(task_id):
+        # Exercise the actual owner projection; the production batch owns
+        # its locks, this isolated test uses a read transaction.
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            with conn.transaction(),conn.cursor(row_factory=dict_row) as cur:
+                cur.execute("SELECT * FROM goal_tasks WHERE task_id=%s",(task_id,))
+                return validate_task_alignment(cur,user,instance,cur.fetchone(),dependency=None)
+
+    blocked=alignment(task)
+    assert (blocked["decision"],blocked["reason"])==("REVIEW","PROCEDURE_CONTRIBUTION_REVIEW")
+    assert alignment(other_task)["decision"]=="ELIGIBLE"
+    view=call(dsn,read_procedure_contribution,user_actor(user),instance,variant.variant_id)
+    assert view.state=="UNREVIEWED" and not view.dispatch_authorized
+    def command(previous=None,quote=revised_step.success_test):
+        src=goals.turn(dsn,user,instance,conv,"I reviewed this revised method against my approved goal.")
+        return ReviewProcedureContributionCommand(instance_id=instance,expected_generation=1,
+            idempotency_key=uuid4().hex,conversation_id=conv,evidence_turn_id=src.turn_id,
+            evidence_quote="I reviewed this revised method against my approved goal.",
+            variant_id=variant.variant_id,expected_revision=2,goal_id=goal,
+            expected_goal_version=version(dsn,user,instance,goal),selection_id=view.selection_id,
+            expected_previous_review_id=previous,goal_quote="Balanced meals",method_quote=quote,
+            reason="I judge this bounded analysis useful to review the preparation instructions.")
+    with pytest.raises(PermissionDenied):
+        call(dsn,review_procedure_contribution,user_actor(user),command())
+    wrong=procedure_fixtures.approve(dsn,user,instance,command(quote="Not in the method"))
+    with pytest.raises(VersionConflict,match="exact goal and rendered method"):
+        call(dsn,review_procedure_contribution,user_actor(user),wrong)
+    first=procedure_fixtures.approve(dsn,user,instance,command())
+    result=call(dsn,review_procedure_contribution,user_actor(user),first)
+    assert call(dsn,review_procedure_contribution,user_actor(user),first).replayed
+    assert issue(fresh.run_id) is None
+    saved=link_memory(dsn,user,instance,conv,first.approval_turn_id)
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    assert issue(fresh.run_id)=="PROCEDURE_CONTRIBUTION_REVIEW"
+    assert alignment(other_task)["decision"]=="ELIGIBLE"
+    second=procedure_fixtures.approve(dsn,user,instance,command(result.entity_id))
+    call(dsn,review_procedure_contribution,user_actor(user),second)
+    saved=link_memory(dsn,user,instance,conv,second.approval_turn_id)
+
+    # Review alone cannot authorize P2. Stage the separate approved grant,
+    # then use the real preparation, P0 enqueue and worker claim path.
+    approved=prepare_approval(dsn,user,instance,conv,fresh.run_id)
+    call(dsn,authorize_background_agent_step,user_actor(user),approved)
+    ready(dsn,user,instance)
+    assert check(dsn,"SELECT decision,reason FROM background_alignment_task_checks WHERE user_id=%s AND task_id=%s",
+                 (user,task))==[("ELIGIBLE","VALIDATED")]
+    operation=call(dsn,dispatch_one_background_step,producer(user),instance,1)
+    assert operation.operation_id==approved.operation_id
+    lease=call(dsn,claim_operation,worker_id="revised-method-alignment",capabilities=(SLOW_TOOL,),
+               operation_types=(PROCEDURE_AGENT_OPERATION,),lease_seconds=120)
+    assert lease.operation_id==approved.operation_id
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with conn.transaction(),conn.cursor(row_factory=dict_row) as cur:
+            with pytest.raises(VersionConflict,match="Procedure contribution"):
+                _read_authorized_execution(cur,lease)
+    assert check(dsn,"SELECT count(*) FROM procedure_agent_operation_results WHERE operation_id=%s",
+                 (approved.operation_id,))==[(0,)]
+    current=check(dsn,"SELECT version FROM operations WHERE operation_id=%s",(approved.operation_id,))[0][0]
+    call(dsn,cancel_operation,user_actor(user),CancelOperationCommand(
+        operation_id=approved.operation_id,expected_version=current,idempotency_key=uuid4().hex))
+    call(dsn,acknowledge_cancel,lease)

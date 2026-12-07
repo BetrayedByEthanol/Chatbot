@@ -617,7 +617,7 @@ class GoalArbitrationList(BaseModel):
 
 
 class ReviewGoalContributionCommand(GoalUserCommand):
-    """Explicit direct-child contribution review, not new Goal authority."""
+    """Explicit child contribution review, supplementary to original delegation."""
     parent_goal_id:UUID
     child_goal_id:UUID
     expected_parent_version:int=Field(ge=1)

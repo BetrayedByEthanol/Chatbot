@@ -1,4 +1,4 @@
-"""Goal-owned, explicitly reviewed direct-child contribution.
+"""Goal-owned, explicitly reviewed child contribution and delegated reassessment.
 
 An accepted edge supplies the missing relationship proof to ALIGN-01, not a
 Task plan, execution grant or parent outcome. Preserve exact source/approval
@@ -95,7 +95,7 @@ def _pins_current(cur,parent,ids):
         for r in rows)
 
 
-def _material_changed(cur,row,child,parent):
+def _material_changed(cur,row,child,parent,*,contextual=True):
     # Parent evidence, reviewed outcome or strategy selection after the
     # review can change the contribution's suitability. Selecting a child
     # strategy is also a material change to how it contributes. Ordinary
@@ -104,10 +104,11 @@ def _material_changed(cur,row,child,parent):
     scope=_scope(parent)
     version=row["reviewed_parent_version"]
     cur.execute(
-        """SELECT EXISTS(SELECT 1 FROM goal_evidence WHERE goal_id=%s AND user_id=%s
+        """SELECT (%s AND (
+              EXISTS(SELECT 1 FROM goal_evidence WHERE goal_id=%s AND user_id=%s
                    AND instance_id=%s AND goal_version>%s)
            OR EXISTS(SELECT 1 FROM goal_outcome_assessments WHERE goal_id=%s AND user_id=%s
-                   AND instance_id=%s AND goal_version>%s)
+                   AND instance_id=%s AND goal_version>%s)))
            OR EXISTS(SELECT 1 FROM goal_strategy_selections WHERE goal_id=%s AND user_id=%s
                    AND instance_id=%s AND goal_version>%s)
            OR EXISTS(SELECT 1 FROM goal_status_revisions WHERE goal_id=%s AND user_id=%s
@@ -117,18 +118,18 @@ def _material_changed(cur,row,child,parent):
            OR EXISTS(SELECT 1 FROM goal_strategy_selections WHERE goal_id=%s AND user_id=%s
                    AND instance_id=%s AND goal_version>%s)
            AS changed""",
-        (*scope,version,*scope,version,*scope,version,*scope,version,
+        (contextual,*scope,version,*scope,version,*scope,version,*scope,version,
          *_scope(child),row["reviewed_child_version"],*_scope(child),row["reviewed_child_version"]))
     return cur.fetchone()["changed"]
 
 
-def direct_contribution_state(cur,child,parent):
-    """Read latest exact direct-child proof under caller's existing fences.
+def contribution_review_state(cur,child,parent):
+    """Read latest explicit edge review under caller's existing fences.
 
     Never fall back to an older accepted revision after withdrawal/retirement.
     ALIGN independently validates each endpoint's origin and active ancestry.
     """
-    if child["parent_goal_id"]!=parent["goal_id"] or child["creation_authority"]!="USER_APPROVED":
+    if child["parent_goal_id"]!=parent["goal_id"]:
         return "UNREVIEWED",None
     row=_latest(cur,child,parent)
     if row is None:
@@ -161,6 +162,26 @@ def direct_contribution_state(cur,child,parent):
     return "CURRENT",rid
 
 
+def delegated_contribution_state(cur,child,parent,creation):
+    """Supplement, never replace, independently verified original delegation.
+
+    Contextual semantic proofs require review after new parent evidence or
+    outcome assessments. Numeric proofs retain their deterministic relation
+    across ordinary progress. Strategy selections and terminal lifecycle
+    revisions are material for both. The latest explicit review controls
+    subsequent reassessment; withdrawal never revives the creation proof.
+    """
+    state,rid=contribution_review_state(cur,child,parent)
+    if rid is not None:
+        return state,rid
+    baseline={"reviewed_parent_version":creation["parent_version"],
+              "reviewed_child_version":1}
+    if _material_changed(cur,baseline,child,parent,
+                         contextual=child["creation_authority"]=="DELEGATED_REVIEWED"):
+        return "REASSESSMENT_REQUIRED",None
+    return "DELEGATED_CURRENT",None
+
+
 def review_goal_contribution(connection,actor,command:ReviewGoalContributionCommand):
     """Append explicit acceptance/retirement and advance only child revision."""
     if type(command) is not ReviewGoalContributionCommand:
@@ -174,15 +195,15 @@ def review_goal_contribution(connection,actor,command:ReviewGoalContributionComm
         parent=lineage[1]
         _version(child,cmd.expected_child_version)
         _version(parent,cmd.expected_parent_version)
-        if child["creation_authority"]!="USER_APPROVED":
-            raise VersionConflict("direct review cannot replace delegated contribution proof")
+        # A delegated edge may be re-reviewed, but its original creation
+        # proof must remain independently valid. No authority conversion.
         prior=_latest(cur,child,parent)
         if (prior["review_id"] if prior else None)!=cmd.expected_previous_review_id:
             raise VersionConflict("contribution review head changed")
         if cmd.decision=="RETIRE" and prior is None:
             raise VersionConflict("no contribution review to retire")
         if cmd.decision=="RETIRE" and prior["decision"]=="RETIRE":
-            state,_=direct_contribution_state(cur,child,parent)
+            state,_=contribution_review_state(cur,child,parent)
             if state=="RETIRED":
                 raise VersionConflict("contribution already has a current retirement")
         cur.execute(
@@ -226,16 +247,18 @@ def review_goal_contribution(connection,actor,command:ReviewGoalContributionComm
         lock_scope(cur,who.user_id,cmd.instance_id)
         require_command_source(cur,who,cmd)
         if cmd.decision=="ACCEPT":
-            from .goal_alignment import goal_alignment
+            from .goal_alignment import goal_alignment,delegated_original_issue
             decision,_,_=goal_alignment(cur,who.user_id,cmd.instance_id,parent["goal_id"])
-            if (decision!="ELIGIBLE" or not _goal_source_current(cur,child)
+            origin_current=(_goal_source_current(cur,child) if child["creation_authority"]=="USER_APPROVED"
+                            else delegated_original_issue(cur,child,parent) is None)
+            if (decision!="ELIGIBLE" or not origin_current
                 or not _pins_current(cur,parent,row["parent_evidence_ids"])):
                 raise VersionConflict("contribution evidence requires reassessment")
-            state,_=direct_contribution_state(cur,{**child,"version":version},parent)
+            state,_=contribution_review_state(cur,{**child,"version":version},parent)
             if state!="CURRENT":
                 raise VersionConflict("contribution proof changed before commit")
         else:
-            state,_=direct_contribution_state(cur,{**child,"version":version},parent)
+            state,_=contribution_review_state(cur,{**child,"version":version},parent)
             if state!="RETIRED":
                 raise VersionConflict("contribution retirement proof changed before commit")
         return GoalCommandResult(goal_id=cmd.child_goal_id,goal_version=version,

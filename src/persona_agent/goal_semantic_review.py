@@ -473,6 +473,13 @@ def review_pending_subgoal(
                                          ignore_proposal_id=command.proposal_id)
                 except VersionConflict:
                     stale=True
+            if not stale:
+                # The original candidate's parent version alone cannot
+                # establish current contribution through deeper ancestors.
+                from .goal_alignment import goal_alignment
+                alignment,_,_=goal_alignment(cur,actor.user_id,command.instance_id,parent["goal_id"])
+                if alignment!="ELIGIBLE":
+                    stale=True
             final_decision="SUPERSEDED" if stale else decision
             accepted_event=None
             if final_decision=="ACCEPTED":

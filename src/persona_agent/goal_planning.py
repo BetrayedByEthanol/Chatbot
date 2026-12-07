@@ -8,7 +8,7 @@ from psycopg.rows import dict_row
 from .conversation import _require_actor
 from .goal_alignment import goal_alignment
 from .goal_contracts import ReviewGoalPlanCommand,GoalCommandResult
-from .goal_contribution import direct_contribution_state,_latest_evidence_id,_pins_current
+from .goal_contribution import contribution_review_state,_latest_evidence_id,_pins_current
 from .goal_dependency_readiness import _dependency_edges,_project_readiness
 from .goal_outcome import _read_lineage,_lock_lineage_with_goals
 from .goal_planning_contracts import GoalPlanBranch,GoalPlanSnapshot,GoalPlanView,GoalTaskReadiness
@@ -158,9 +158,13 @@ def _branch(cur,actor,lineage,child,dependency,now,projections):
     parent=lineage[0]
     decision,reason,_=goal_alignment(cur,actor.user_id,child["instance_id"],child["goal_id"])
     if child["creation_authority"]=="USER_APPROVED":
-        state,rid=direct_contribution_state(cur,child,parent)
+        state,rid=contribution_review_state(cur,child,parent)
     else:
-        state,rid=("DELEGATED_CURRENT" if decision=="ELIGIBLE" else "DELEGATED_UNVERIFIED"),None
+        state,rid=contribution_review_state(cur,child,parent)
+        if rid is None:
+            state="DELEGATED_CURRENT" if decision=="ELIGIBLE" else "DELEGATED_UNVERIFIED"
+        elif state=="CURRENT" and decision!="ELIGIBLE":
+            state="REASSESSMENT_REQUIRED"
     work=_work(cur,child)
     task_readiness=_task_readiness(cur,actor,(child,*lineage),dependency,now,work,projections)
     if child["status"]!="ACTIVE" or any(g["status"]!="ACTIVE" for g in lineage):

@@ -166,6 +166,17 @@ def process_alignment(cur,epoch:dict)->str:
     )
     if cur.fetchone() is not None:
         return "SOURCE_UNVERIFIED"
+    # Material Procedure contribution evidence can be withdrawn without
+    # advancing the Goal, Task or Run row version.
+    cur.execute(
+        """SELECT goal_id,procedure_run_id FROM background_alignment_task_checks
+           WHERE user_id=%s AND instance_id=%s AND background_epoch=%s
+             AND decision='ELIGIBLE' AND procedure_run_id IS NOT NULL""",scope)
+    from .procedure_contribution import procedure_revision_issue
+    for checked in cur.fetchall():
+        if procedure_revision_issue(cur,epoch["user_id"],epoch["instance_id"],
+                                    checked["procedure_run_id"],checked["goal_id"]) is not None:
+            return "SOURCE_UNVERIFIED"
     # The task batch might have been validated before an ancestor approval,
     # proposal input or contribution review was withdrawn. Recheck each
     # distinct eligible Goal and the *full* ancestry version map under the
