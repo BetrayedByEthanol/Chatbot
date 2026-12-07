@@ -163,8 +163,16 @@ def test_agent_step_executes_only_with_versioned_explicit_user_approval(dsn):
     assert replay.replayed and replay.resolution=="VERIFIED"
     assert replay.step_event_id==accepted.step_event_id
     state=call(dsn,read_procedure_run,actor(user),instance,run)
-    assert state.steps[0].status=="VERIFIED"
+    assert state.steps[0].status=="VERIFIED" and state.steps[0].independently_verified
     assert state.next_step_id is None
+    from test_mvp06b_guided_procedures import answer
+    _,guide=answer(dsn,user,instance,conv,f"Continue procedure: {run}.")
+    assert "not finalized automatically" in guide.text
+    _,review=answer(dsn,user,instance,conv,"Back.")
+    assert "Review step 1" in review.text
+    _,refused=answer(dsn,user,instance,conv,"Correct this step: The previous result may be mistaken.")
+    assert "Confirm correcting this step." not in refused.text
+    assert call(dsn,read_procedure_run,actor(user),instance,run)==state
     assert call(dsn,list_tasks,actor(user),instance,goal)[0].status=="PLANNED"
     final=run_status(dsn,user,instance,conv,run,state.version,"FINISH")
     assert final.action=="RUN_USER_CONFIRMED"
@@ -981,6 +989,7 @@ def test_task_qualification_rechecks_corrected_evidence(dsn,revocation):
     assert lease.operation_id==cmd.operation_id
     assert call(dsn,reconcile_agent_step,platform(user),cmd.operation_id).resolution=="VERIFIED"
     assert qualify(dsn,user,instance,task,cmd.operation_id,criterion).disposition=="MATCHED"
+    assert call(dsn,read_procedure_run,actor(user),instance,run).steps[0].independently_verified
     if revocation=="MEMORY":
         invalidate(dsn,user,instance,saved)
     else:
@@ -991,6 +1000,9 @@ def test_task_qualification_rechecks_corrected_evidence(dsn,revocation):
         call(dsn,correct_procedure_step,actor(user),fix)
     read=qualify(dsn,user,instance,task,cmd.operation_id,criterion)
     assert read.disposition=="UNKNOWN" and read.proof is None
+    step=call(dsn,read_procedure_run,actor(user),instance,run).steps[0]
+    assert not step.independently_verified
+    assert step.status==("VERIFIED" if revocation=="MEMORY" else "NEEDS_REVIEW")
     assert operation_row(dsn,cmd.operation_id)[0]=="COMPLETED"
 
 

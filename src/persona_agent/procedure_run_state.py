@@ -612,6 +612,48 @@ def set_procedure_run_status(connection: Connection, actor: TrustedActor,
     )
 
 
+def _verified_step_current(cur,run,step):
+    """Project the existing P2 accepted result, never infer from status.
+
+    No operation locks or new admission checks: this is historical evidence
+    currentness, not permission to execute or Task/Goal achievement.
+    """
+    if (step["executor"]!="AGENT" or step["status"]!="VERIFIED"
+            or not step["evidence_current"]):
+        return False
+    cur.execute(
+        """SELECT EXISTS (
+            SELECT 1 FROM procedure_run_step_events se
+            JOIN events e ON e.event_id=se.event_id AND e.user_id=se.user_id AND e.instance_id=se.instance_id
+            JOIN procedure_agent_operation_authorizations a
+              ON a.result_event_id=se.event_id AND a.user_id=se.user_id AND a.instance_id=se.instance_id
+              AND a.run_id=se.run_id AND a.step_id=se.step_id
+            JOIN operations o ON o.operation_id=a.operation_id AND o.user_id=a.user_id AND o.instance_id=a.instance_id
+            JOIN procedure_agent_operation_results result
+              ON result.operation_id=o.operation_id AND result.claim_generation=o.claim_generation
+            WHERE se.step_event_id=%s AND se.user_id=%s AND se.instance_id=%s
+              AND se.run_id=%s AND se.step_id=%s AND se.step_version=%s
+              AND se.kind='VERIFIED' AND se.new_status='VERIFIED'
+              AND se.step_version=a.step_version+1 AND se.run_version=a.run_version+1
+              AND a.state='RECONCILED' AND a.capability=%s
+              AND o.status='COMPLETED' AND o.effect_status='CONFIRMED'
+              AND o.result_ref='procedure-result:'||o.operation_id::text||':'||o.claim_generation::text
+              AND length(result.result_text) BETWEEN 1 AND 12000
+              AND e.event_type='procedure.agent.result_accepted.v1' AND e.trust_level='TRUSTED_PLATFORM'
+              AND e.payload->>'operation_id'=o.operation_id::text
+              AND e.payload->>'run_id'=se.run_id::text AND e.payload->>'step_id'=se.step_id
+              AND e.payload->>'step_event_id'=se.step_event_id::text
+              AND e.payload->>'claim_generation'=o.claim_generation::text
+              AND e.payload->>'result_ref'=o.result_ref AND e.payload->>'status'='VERIFIED'
+              AND workflow_agent_grant_current(se.user_id,se.instance_id,a.operation_id)
+              AND workflow_run_base_current(se.user_id,se.instance_id,se.run_id)
+              AND workflow_step_event_current(se.user_id,se.instance_id,se.step_event_id)
+        ) AS eligible""",
+        (step["last_step_event_id"],run["user_id"],run["instance_id"],run["run_id"],
+         step["step_id"],step["version"],step["capability"]))
+    return bool(cur.fetchone()["eligible"])
+
+
 def read_procedure_run(connection: Connection, actor: TrustedActor,
                        instance_id: UUID, run_id: UUID) -> ProcedureRunView:
     """Recover authoritative run/step progress after a restart or session gap."""
@@ -621,6 +663,7 @@ def read_procedure_run(connection: Connection, actor: TrustedActor,
         with connection.cursor(row_factory=dict_row) as cur:
             _read_selected(cur,actor,instance_id)
             run=_run(cur,actor,instance_id,run_id,lock=False)
+            lock_scope(cur,actor.user_id,instance_id)
             cur.execute(
                 """SELECT s.*,
                           (s.status IN ('NOT_STARTED','NEEDS_REVIEW','AWAITING_DECISION','SKIPPED') OR
@@ -636,6 +679,7 @@ def read_procedure_run(connection: Connection, actor: TrustedActor,
                     capability=row["capability"],
                 ),status=row["status"],version=row["version"],
                 last_step_event_id=row["last_step_event_id"],evidence_current=row["evidence_current"],
+                independently_verified=_verified_step_current(cur,run,row),
             ) for row in rows)
             cur.execute(
                 """SELECT conversation_id,thread_id FROM procedure_run_thread_links
