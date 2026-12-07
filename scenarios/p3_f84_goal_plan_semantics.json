@@ -81,7 +81,7 @@
         "success_criterion": "Three lunches include vegetables, protein and grains",
         "next_review": "REVIEW_REMAINING_OBJECTIVE",
         "additional_branch_candidate": true,
-        "coverage_supported": true,
+        "coverage_supported": false,
         "items": [
           {
             "kind": "BRANCH",

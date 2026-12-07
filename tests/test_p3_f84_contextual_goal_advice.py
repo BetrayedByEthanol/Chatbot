@@ -194,3 +194,31 @@ def test_stale_ancestor_retires_pending_legacy_semantic_candidate_before_inferen
                             (candidate.proposed_goal_id,)).fetchone()==(0,)
         assert conn.execute("SELECT payload->>'reason' FROM events WHERE event_id=%s",
                             (result.event_id,)).fetchone()==("PARENT_ALIGNMENT_REASSESSMENT",)
+
+
+def test_procedure_only_context_requires_method_review_without_model_call(dsn):
+    from test_phase3_runs import published,start_command
+    from test_phase3_tasks import make_goal
+    from test_mvp06d_strategy_research import select_command
+    from persona_agent.goal_state import select_goal_strategy
+    from persona_agent.procedure_state import create_personalized_approach
+    from persona_agent.procedure_run_state import start_procedure_run
+    import test_phase3_procedures as procedures
+
+    user,_,instance,conv,template=published(dsn)
+    goal=make_goal(dsn,user,instance,conv)
+    source=goals.turn(dsn,user,instance,conv,"Try planning meals on Sundays")
+    strategy,_=goals.strategy(dsn,user,instance,conv,source,goal,"Meal preparation")
+    call(dsn,select_goal_strategy,actor(user),select_command(
+        dsn,user,instance,conv,goal,strategy,version(dsn,user,instance,goal)))
+    variant=procedures.variant_command(dsn,user,instance,conv,template,1,goal=goal,strategy=strategy)
+    call(dsn,create_personalized_approach,actor(user),variant)
+    before=plan(dsn,user,instance,goal)
+    run=start_command(dsn,user,instance,conv,template,variant=variant.variant_id,revision=1)
+    call(dsn,start_procedure_run,actor(user),run)
+    after=plan(dsn,user,instance,goal)
+    assert after.snapshot.has_procedure_work is True
+    assert after.snapshot_sha256!=before.snapshot_sha256 and after.snapshot.reviewable
+    result=call(dsn,assess_goal_plan,actor(user),request(instance,after),NeverInfer())
+    assert result.reason_code=="PROCEDURE_CONTEXT_REQUIRED"
+    assert result.recommendation=="NEEDS_CLARIFICATION" and result.finding is None

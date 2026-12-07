@@ -11,6 +11,7 @@ from .conversation_contracts import ModelMessage,TextModelGateway
 MAX_ITEMS=24
 MAX_CONTEXT_CHARS=24000
 MAX_OUTPUT_CHARS=12000
+MAX_OUTPUT_TOKENS=4096
 Recommendation=Literal["SUFFICIENT_FOR_NOW","ADDITIONAL_BRANCH_NEEDED","NEEDS_CLARIFICATION"]
 ItemKind=Literal["BRANCH","TASK"]
 
@@ -128,11 +129,20 @@ def messages(context:SemanticPlanContext)->tuple[ModelMessage,...]:
     return (ModelMessage(role="system",content=system),ModelMessage(role="user",content=encoded))
 
 
+def _unique_object(pairs):
+    result={}
+    for key,value in pairs:
+        if key in result:
+            raise ValueError("duplicate semantic output key")
+        result[key]=value
+    return result
+
+
 def checked_finding(raw:str,context:SemanticPlanContext)->SemanticPlanFinding:
     if len(raw)>MAX_OUTPUT_CHARS:
         raise ValueError("semantic planning response exceeds budget")
     try:
-        finding=SemanticPlanFinding.model_validate(json.loads(raw))
+        finding=SemanticPlanFinding.model_validate(json.loads(raw,object_pairs_hook=_unique_object))
     except (ValueError,TypeError,ValidationError) as exc:
         raise ValueError("invalid semantic planning schema") from exc
     if not any(finding.goal_quote in text for text in (context.desired_outcome,context.success_criterion)):
@@ -169,7 +179,12 @@ def owner_recommendation(context:SemanticPlanContext,finding:SemanticPlanFinding
 
 def evaluate_context(context:SemanticPlanContext,gateway:TextModelGateway):
     """One bounded model call; invalid output is rejected, never retried."""
-    reply=gateway.generate(messages(context))
+    prompt=messages(context)
+    structured=getattr(gateway,"generate_structured",None)
+    if callable(structured):
+        reply=structured(prompt,schema=SemanticPlanFinding.model_json_schema(),max_tokens=MAX_OUTPUT_TOKENS)
+    else:
+        reply=gateway.generate(prompt)
     if not isinstance(reply.model_id,str) or not 1<=len(reply.model_id)<=128:
         raise ValueError("semantic planning model identifier out of bounds")
     finding=checked_finding(reply.text,context)

@@ -49,7 +49,8 @@ def test_author_labeled_context_round_trip(row):
 
 
 @pytest.mark.parametrize("mutation",["unknown","duplicate","omit","wrong_kind","invent_item",
-    "invent_parent","invent_root","blank","permission_type","extra_authority","extra_item_field","invalid_json","oversized"])
+    "invent_parent","invent_root","blank","permission_type","extra_authority","extra_item_field",
+    "invalid_json","duplicate_key","oversized"])
 def test_semantic_finding_rejects_malformed_or_unbound_output(mutation):
     context=SemanticPlanContext.model_validate(CASES[0]["context"])
     data=reply(context)
@@ -76,6 +77,8 @@ def test_semantic_finding_rejects_malformed_or_unbound_output(mutation):
     elif mutation=="extra_item_field":
         data["findings"][0]["completed"]=True
     raw="{" if mutation=="invalid_json" else " "*12001 if mutation=="oversized" else json.dumps(data)
+    if mutation=="duplicate_key":
+        raw='{"recommendation":"NEEDS_CLARIFICATION",'+raw[1:]
     with pytest.raises(ValueError):
         checked_finding(raw,context)
 
@@ -102,3 +105,20 @@ def test_owner_downgrades_unsupported_positive_advice(mutation):
         data["recommendation"]="ADDITIONAL_BRANCH_NEEDED"
     finding=checked_finding(json.dumps(data),context)
     assert owner_recommendation(context,finding)=="NEEDS_CLARIFICATION"
+
+
+def test_structured_gateway_is_bounded_and_never_falls_back():
+    context=SemanticPlanContext.model_validate(CASES[0]["context"])
+    class Gateway:
+        calls=0
+        def generate_structured(self,prompt,*,schema,max_tokens):
+            self.calls+=1
+            assert schema["type"]=="object" and schema["additionalProperties"] is False
+            assert max_tokens==4096
+            return ModelReply(model_id="structured-fixture",text="malformed")
+        def generate(self,prompt):
+            raise AssertionError("no second model call after malformed structured output")
+    gateway=Gateway()
+    with pytest.raises(ValueError,match="schema"):
+        evaluate_context(context,gateway)
+    assert gateway.calls==1
