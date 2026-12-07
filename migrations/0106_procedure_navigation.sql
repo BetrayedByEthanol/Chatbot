@@ -3,12 +3,14 @@
 -- Existing rows remain historical without an invented navigation revision.
 ALTER TABLE procedure_guidance_responses
     ADD COLUMN navigation_action text CHECK(navigation_action IN
-        ('NEXT','BACK','REPEAT','CLARIFY','SKIP','CONTINUE_REVIEW')),
+        ('NEXT','BACK','REPEAT','CLARIFY','SKIP','CONTINUE_REVIEW','RESUME')),
     ADD COLUMN navigation_expected_revision bigint CHECK(navigation_expected_revision>=0),
     ADD COLUMN navigation_revision bigint CHECK(navigation_revision>=1),
     ADD COLUMN navigation_reference_response_id uuid REFERENCES procedure_guidance_responses(response_id),
     ADD COLUMN navigation_anchor_response_id uuid REFERENCES procedure_guidance_responses(response_id),
-    ADD COLUMN navigation_link_event_id uuid REFERENCES events(event_id),
+    ADD COLUMN navigation_link_event_id uuid,
+    ADD CONSTRAINT procedure_navigation_link_event_fk
+        FOREIGN KEY(navigation_link_event_id,user_id,instance_id) REFERENCES events(event_id,user_id,instance_id),
     ADD CONSTRAINT procedure_navigation_expected_check CHECK(
         (navigation_action IS NULL)=(navigation_expected_revision IS NULL)),
     ADD CONSTRAINT procedure_navigation_delivered_check CHECK(

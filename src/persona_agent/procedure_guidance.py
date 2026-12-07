@@ -82,7 +82,7 @@ def should_route_guidance(cur,*,user_id,instance_id,conversation_id,turn_id,gene
         return prior is not None and (action.kind!="DIAGNOSIS_REPORT" or prior["kind"]=="DIAGNOSIS")
     if action is None:
         return False
-    if action.title is not None or action.kind.startswith("CONFIRM_"):
+    if action.title is not None or action.kind.startswith("CONFIRM_") or action.kind=="CONTINUE_REVIEW":
         return True
     if action.kind in BRANCH_ACTIONS or action.kind in DIAGNOSTIC_ACTIONS or action.kind=="CORRECTION":
         return True  # explicit procedure-specific requests; unbound requests abstain
@@ -349,7 +349,7 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
             conversation_id=context.conversation_id,turn_id=context.turn_id,
             generation=context.selection_generation)
         link=None
-        if action.title is None and prior is None:
+        if action.title is None and prior is None and action.kind!="RESUME":
             link=focused_link(cur,actor.user_id,context.instance_id,context.conversation_id)
         reference=dict(prior=prior if action.title is None else None,link=link,anchor=None)
         try:
@@ -632,11 +632,15 @@ def _apply_guidance(cur,actor,context,scoped,response_id,action,*,navigation_ref
                          and s["status"] not in ("SKIPPED","AWAITING_DECISION")),anchor)
         if target["status"] in ("SKIPPED","AWAITING_DECISION"):
             return "This optional step is not on the current executable path. No instruction was issued."
+        from .procedure_navigation import _step_source_current
+        if not _step_source_current(cur,run,target):
+            return "The recorded step evidence requires reassessment. No step was changed."
         blocked=blocked_instruction()
         if blocked is not None:
             return blocked
         _bind(cur,actor,context,response_id,run,"REVIEW",target)
-        return _guide_text(target,review=True)+"\nReview only; recorded progress is unchanged."
+        boundary="There is no earlier selected step.\n" if kind=="BACK" and target==anchor else ""
+        return boundary+_guide_text(target,review=True)+"\nReview only; recorded progress is unchanged."
     if outstanding["status"]=="USER_REPORTED_DONE" and outstanding["executor"]=="USER":
         _bind(cur,actor,context,response_id,run,"REPORT",outstanding)
         return _report_text(outstanding)

@@ -13,7 +13,7 @@ from psycopg.rows import dict_row
 from .runtime import VersionConflict
 from .workflow_evidence import current,lock_scope
 
-NAVIGATION_ACTIONS=frozenset({"NEXT","BACK","REPEAT","CLARIFY","SKIP","CONTINUE_REVIEW"})
+NAVIGATION_ACTIONS=frozenset({"NEXT","BACK","REPEAT","CLARIFY","SKIP","CONTINUE_REVIEW","RESUME"})
 
 
 def focused_link(cur,uid,iid,conversation_id):
@@ -76,9 +76,19 @@ def current_review(cur,run,steps,head):
         or run["status"] not in ("ACTIVE","NEEDS_REVIEW")
         or not _sources_current(cur,run,head)):
         return None
-    return next((s for s in steps if s["step_id"]==head["step_id"]
-                 and s["version"]==head["step_version"]
-                 and s["status"] not in ("SKIPPED","AWAITING_DECISION")),None)
+    step=next((s for s in steps if s["step_id"]==head["step_id"]
+               and s["version"]==head["step_version"]
+               and s["status"] not in ("SKIPPED","AWAITING_DECISION")),None)
+    if step is not None and not _step_source_current(cur,run,step):
+        return None
+    return step
+
+
+def _step_source_current(cur,run,step):
+    if step["status"] in ("NOT_STARTED","NEEDS_REVIEW","AWAITING_DECISION","SKIPPED"):
+        return True
+    return (step["last_step_event_id"] is not None
+            and current(cur,run["user_id"],run["instance_id"],"step_event",step["last_step_event_id"]))
 
 
 def _reference_current(cur,run,binding):
@@ -102,7 +112,9 @@ def prepare_navigation(cur,actor,context,response_id,action,reference):
     # and Goal locks. No additional domain lock after Memory.
     cur.execute("SELECT * FROM procedure_guidance_responses WHERE response_id=%s",(response_id,))
     binding=cur.fetchone()
-    if binding is None:
+    if binding is None or binding["kind"]=="RESUME":
+        # Requesting resume from PAUSED only proposes a status change.
+        # It is not accepted navigation until an instruction is delivered.
         return
     cur.execute("SELECT * FROM procedure_runs WHERE run_id=%s AND user_id=%s AND instance_id=%s",
                 (binding["run_id"],actor.user_id,context.instance_id))
@@ -149,6 +161,7 @@ class ProcedureNavigationView(BaseModel):
     revision:int=Field(ge=0)
     mode:Literal["EXECUTION","REVIEW"]="EXECUTION"
     review_step_id:str|None=None
+    execution_step_id:str|None=None
     last_action:str|None=None
     last_response_id:UUID|None=None
     next_interaction:Literal["AWAITING_USER_ACTION","AWAITING_CONFIRMATION","DIAGNOSTIC_REVIEW",
@@ -177,13 +190,12 @@ def read_procedure_navigation(connection,actor,instance_id,run_id):
         steps=_steps(cur,run)
         head=navigation_head(cur,run)
         base=current(cur,actor.user_id,instance_id,"run_base",run_id)
-        review=current_review(cur,run,steps,head) if base else None
+        stale_step=any(not _step_source_current(cur,run,s) for s in steps)
+        review=current_review(cur,run,steps,head) if base and not stale_step else None
         step=_outstanding(steps)
         if run["status"]=="CANCELLED":
             next_interaction="CANCELLED"
-        elif not base or (step and step["last_step_event_id"] is not None
-              and step["status"] not in ("NEEDS_REVIEW","AWAITING_DECISION")
-              and not current(cur,actor.user_id,instance_id,"step_event",step["last_step_event_id"])):
+        elif not base or stale_step:
             next_interaction="SOURCE_REASSESSMENT"
         elif run["status"]=="USER_CONFIRMED":
             next_interaction=("FINISHED" if current(cur,actor.user_id,instance_id,"run",run_id)
@@ -208,6 +220,8 @@ def read_procedure_navigation(connection,actor,instance_id,run_id):
             revision=head["navigation_revision"] if head else 0,
             mode="REVIEW" if review else "EXECUTION",
             review_step_id=review["step_id"] if review else None,
+            execution_step_id=step["step_id"] if step and next_interaction not in
+                ("CANCELLED","FINISHED","PAUSED","SOURCE_REASSESSMENT") else None,
             last_action=head["navigation_action"] if head else None,
             last_response_id=head["response_id"] if head else None,
             next_interaction=next_interaction)

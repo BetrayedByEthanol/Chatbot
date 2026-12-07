@@ -18,6 +18,8 @@ CONFIRM="I confirm this step passed its check."
 
 @pytest.mark.parametrize("text,kind",[
     (START,"NEXT"),(CONTINUE,"NEXT"),(RESUME,"RESUME"),
+    ("Continue review of procedure: "+TITLE+".","CONTINUE_REVIEW"),
+    ("Continue review.","CONTINUE_REVIEW"),("Continue review?",None),
     ("Next.","NEXT"),("Repeat.","REPEAT"),("Back.","BACK"),("Skip.","SKIP"),
     ("Clarify.","CLARIFY"),("Pause.","PAUSE"),("Resume.","RESUME"),
     ("Next step.","NEXT"),("Repeat this step.","REPEAT"),
