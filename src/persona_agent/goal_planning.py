@@ -23,6 +23,7 @@ from .workflow_evidence import lock_scope,require_command_source,source_current
 # Explicit plan review is bounded independently of lifetime tree size.
 _MAX_PLAN_NODES=32
 _MAX_PLAN_TASKS=128
+_MAX_PLAN_RUNS=24
 
 _TASK_STOPS={
     "EVIDENCE_REVIEW":"TASK_EVIDENCE_REVIEW",
@@ -222,7 +223,18 @@ def _within_window(goals,now):
                and (g["target_at"] is None or now<g["target_at"]) for g in goals)
 
 
-def _branch(cur,actor,lineage,child,dependency,now,projections,context=None):
+def _procedure_pin(cur,actor,goal,work,method_pins):
+    if not work["existing_procedures"]:
+        return None
+    gid=goal["goal_id"]
+    if gid not in method_pins:
+        from .procedure_semantic_context import procedure_work_pin
+        remaining=_MAX_PLAN_RUNS-sum(count for _,count in method_pins.values())
+        method_pins[gid]=procedure_work_pin(cur,actor,goal,remaining=remaining)
+    return method_pins[gid][0]
+
+
+def _branch(cur,actor,lineage,child,dependency,now,projections,method_pins,context=None):
     parent=lineage[0]
     decision,reason,_=goal_alignment(cur,actor.user_id,child["instance_id"],child["goal_id"])
     if child["creation_authority"]=="USER_APPROVED":
@@ -235,6 +247,7 @@ def _branch(cur,actor,lineage,child,dependency,now,projections,context=None):
             state="REASSESSMENT_REQUIRED"
     work=_work(cur,child)
     task_readiness=_task_readiness(cur,actor,(child,*lineage),dependency,now,work,projections,context)
+    procedure_pin=_procedure_pin(cur,actor,child,work,method_pins)
     report_id=_latest_evidence_id(cur,child)
     report_state=(None if report_id is None else
                   "CURRENT" if _pins_current(cur,child,(report_id,)) else "REASSESSMENT_REQUIRED")
@@ -269,11 +282,12 @@ def _branch(cur,actor,lineage,child,dependency,now,projections,context=None):
         existing_work=work["existing_work"],task_readiness=task_readiness,
         latest_report_id=report_id,report_state=report_state,
         has_procedure_work=True if work["existing_procedures"] else None,
+        procedure_work_sha256=procedure_pin,
         pending_review=work["pending_review"],has_children=work["children"])
 
 
 def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_proposal_id=None,
-              dependency=None,now=None,projections=None,context=None):
+              dependency=None,now=None,projections=None,method_pins=None,context=None):
     goal=lineage[0]
     root,edges,prerequisites,subtree=dependency_context
     if dependency is None:
@@ -284,12 +298,15 @@ def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_propo
         now=cur.fetchone()["now"]
     if projections is None:
         projections={}
+    if method_pins is None:
+        method_pins={}
     work=_work(cur,goal,ignore_proposal_id=ignore_proposal_id)
     task_readiness=_task_readiness(cur,actor,lineage,dependency,now,work,projections,context)
+    procedure_pin=_procedure_pin(cur,actor,goal,work,method_pins)
     branches=[]
     for gid in children:
         child=goals[gid]
-        branch=_branch(cur,actor,lineage,child,dependency,now,projections,context)
+        branch=_branch(cur,actor,lineage,child,dependency,now,projections,method_pins,context)
         # A nonleaf's structural existence does not establish sufficient
         # coverage. Recursively pin its current explicitly reviewed plan;
         # use the same locked Goal union, dependency and time projection.
@@ -298,7 +315,7 @@ def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_propo
             and branch.contribution_state in ("CURRENT","DELEGATED_CURRENT")):
             nested=_snapshot(cur,actor,(child,*lineage),goals,subtree[gid],
                              dependency_context,dependency=dependency,now=now,
-                             projections=projections,context=context)
+                             projections=projections,method_pins=method_pins,context=context)
             encoded=_encode(nested)
             row=_latest(cur,child)
             current=_current(cur,child,row,nested,encoded)
@@ -362,6 +379,7 @@ def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_propo
         child_slots_remaining=slots,latest_parent_report_id=report_id,parent_report_state=report_state,
         existing_work=work["existing_work"],task_readiness=task_readiness,
         has_procedure_work=True if work["existing_procedures"] else None,
+        procedure_work_sha256=procedure_pin,
         pending_review=pending,next_review=next_review,reviewable=reviewable,
         additional_branch_candidate=next_review in ("REVIEW_REMAINING_OBJECTIVE","REVIEW_LEAF"))
     if context is not None:
@@ -374,12 +392,12 @@ def _encode(snapshot):
     # Optional evidence pins preserve older digests when absent. Existing
     # reviews that lacked now-relevant Task/report/Procedure facts require
     # reassessment, never silent reinterpretation.
-    for key in ("task_readiness","has_procedure_work"):
+    for key in ("task_readiness","has_procedure_work","procedure_work_sha256"):
         if data[key] is None:
             del data[key]
     for branch in data["branches"]:
         for key in ("subplan_review_state","subplan_review_id","subplan_snapshot_sha256","task_readiness",
-                    "latest_report_id","report_state","has_procedure_work"):
+                    "latest_report_id","report_state","has_procedure_work","procedure_work_sha256"):
             if branch[key] is None:
                 del branch[key]
     return json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=False)

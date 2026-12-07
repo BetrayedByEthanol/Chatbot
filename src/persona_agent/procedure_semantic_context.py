@@ -9,7 +9,7 @@ import hashlib
 import json
 from uuid import NAMESPACE_URL,uuid5
 
-from .goal_plan_semantics import SemanticMethodStep,SemanticPlanItem
+from .goal_plan_semantics import MAX_ITEMS,SemanticMethodStep,SemanticPlanItem
 from .procedure_contribution import _selection,_selection_current,_latest,_required,_current
 from .procedure_state import _definition,_render_plan
 from .runtime import PermissionDenied,VersionConflict
@@ -139,6 +139,9 @@ def method_items(cur,actor,goal,variant,*,remaining,run=None,tasks=()):
     if optional is not None:
         common_blockers.append("RUNTIME_BRANCH_UNRESOLVED")
     items=[]
+    first_outstanding=next((step.step_id for step in steps
+                            if step.step_id not in actual
+                            or actual[step.step_id]["status"] not in ("USER_CONFIRMED","VERIFIED")),None)
     for position,step in enumerate(steps,1):
         row=actual.get(step.step_id)
         status=row["status"] if row is not None else "DEFINED"
@@ -172,7 +175,9 @@ def method_items(cur,actor,goal,variant,*,remaining,run=None,tasks=()):
             parent_goal_id=goal["goal_id"],description=step.instruction,criterion=step.success_test,
             parent_outcome=goal["desired_outcome"],parent_criterion=goal["success_criterion"],
             executor=step.executor,status=status,blockers=tuple(blockers),method=meta,
-            actionable=not blockers and status in ("NOT_STARTED","INSTRUCTED","ATTEMPTED"),
+            actionable=not blockers and run is not None and run["status"]=="ACTIVE"
+                       and step.step_id==first_outstanding
+                       and status in ("NOT_STARTED","INSTRUCTED","ATTEMPTED"),
             effective_completion=status in ("USER_CONFIRMED","VERIFIED")))
     # Optimistic within-read fence: never build a hybrid revision/review
     # context across independently committed owner changes.
@@ -195,3 +200,56 @@ def linked_method_items(cur,actor,goal,*,remaining,tasks):
     if _pins(_run_rows(cur,goal,remaining))!=_pins(rows):
         raise VersionConflict("procedure run context changed")
     return tuple(items)
+
+
+def procedure_work_pin(cur,actor,goal,*,remaining):
+    """Bounded structural fingerprint for exact Goal coverage approval.
+
+    Not a feasibility finding. Reuse existing currentness predicates and
+    immutable run/version identities; no run/variant locks after Goal.
+    The Goal owner repeats this pin at the existing commit fence.
+    """
+    try:
+        rows=_run_rows(cur,goal,min(remaining,MAX_ITEMS))
+    except MethodContextUnavailable as exc:
+        raise VersionConflict("Goal planning Procedure review budget exceeded") from exc
+    if not rows:
+        raise VersionConflict("linked procedure work changed")
+    uid,iid=goal["user_id"],goal["instance_id"]
+    pins=[]
+    variants={}
+    for run in rows:
+        variant_id=run["variant_id"]
+        if variant_id not in variants:
+            variant=read_variant(cur,actor,iid,variant_id)
+            selection=_selection(cur,variant)
+            review=_latest(cur,variant) if _required(variant) else None
+            variants[variant_id]=dict(variant_id=str(variant_id),
+                current_revision=variant["current_revision"],
+                variant_evidence_current=current(cur,uid,iid,"variant",variant_id,
+                                                 variant["current_revision"]),
+                selection_id=str(selection["selection_id"]) if selection else None,
+                selection_current=_selection_current(cur,variant,selection),
+                review_id=str(review["review_id"]) if review else None,
+                review_current=_current(cur,variant,goal,selection,review) if _required(variant) else None)
+        pins.append(dict(run_id=str(run["run_id"]),run_version=run["version"],
+            status=run["status"],steps_sha256=run["steps_sha256"],
+            variant_revision=run["variant_revision"],
+            task_id=str(run["task_id"]) if run["task_id"] else None,
+            evidence_current=current(cur,uid,iid,"run",run["run_id"]),
+            **variants[variant_id]))
+    try:
+        fresh=_run_rows(cur,goal,min(remaining,MAX_ITEMS))
+    except MethodContextUnavailable as exc:
+        raise VersionConflict("Goal planning Procedure review budget exceeded") from exc
+    if _pins(fresh)!=_pins(rows):
+        raise VersionConflict("procedure run context changed")
+    # Compare heads too, without acquiring the variant's earlier lock.
+    for variant_id,before in variants.items():
+        variant=read_variant(cur,actor,iid,variant_id)
+        review=_latest(cur,variant) if _required(variant) else None
+        if (variant["current_revision"]!=before["current_revision"]
+            or (str(review["review_id"]) if review else None)!=before["review_id"]):
+            raise VersionConflict("procedure method context changed")
+    encoded=json.dumps(pins,sort_keys=True,separators=(",",":"))
+    return hashlib.sha256(encoded.encode()).hexdigest(),len(rows)

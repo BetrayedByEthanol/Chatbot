@@ -50,6 +50,7 @@ class GoalPlanBranch(BaseModel):
     latest_report_id:UUID|None=None
     report_state:Literal["CURRENT","REASSESSMENT_REQUIRED"]|None=None
     has_procedure_work:Literal[True]|None=None
+    procedure_work_sha256:str|None=Field(default=None,pattern=r"^[0-9a-f]{64}$")
     task_readiness:GoalTaskReadiness|None=None
     subplan_review_state:Literal["UNREVIEWED","REASSESSMENT_REQUIRED",
                                  "CURRENT_SUFFICIENT","CURRENT_GAP"]|None=None
@@ -72,6 +73,7 @@ class GoalPlanSnapshot(BaseModel):
     parent_report_state:Literal["NO_REPORT","CURRENT","REASSESSMENT_REQUIRED"]
     existing_work:bool
     has_procedure_work:Literal[True]|None=None
+    procedure_work_sha256:str|None=Field(default=None,pattern=r"^[0-9a-f]{64}$")
     task_readiness:GoalTaskReadiness|None=None
     pending_review:bool
     next_review:PlanningState
