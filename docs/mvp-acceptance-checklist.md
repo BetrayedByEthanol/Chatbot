@@ -3,7 +3,7 @@
 **Baseline:** 2 December 2026, `8452b83d455308d3934612d5cc3e43dc4e04a953` (merged PR #177). Prior scoped reconciliation: 28 November, #150. Historical initial checklist: PR #104, 24 November.  
 **Authority:** Architecture v2.5.1, §§14, 14.1, 14.2, 18, 24.1; reconciled master user-story backlog, 22 November 2026.  
 **Companions:** [Implementation matrix](user-story-implementation-matrix.md), initial runtime baseline `9c2ce5c47d7e6ba95192a45e146b1571fc591215`, scoped MVP-05 reassessment at PR #124; [Development roadmap](development-roadmap.md).  
-**Disposition:** [P3-F8.8 consolidated acceptance](p3-f88-consolidated-acceptance.md) is the current scoped Phase 3 checkpoint; [§2M](#2m-current-reconciliation-and-continuation-checkpoint-2-december-2026) remains the 2 December prior-phase reconciliation. A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED and Phase 3 formal exit OPEN with unmet prerequisite. No release certification or architecture amendment.
+**Disposition:** [P3-F9.1 navigation contract review](p3-f91-procedure-navigation-contract.md) is the current scoped US-100 checkpoint; [F8.8](#p3-f88-consolidated-acceptance) is the preceding Goal/Procedure acceptance review and [§2M](#2m-current-reconciliation-and-continuation-checkpoint-2-december-2026) the prior-phase reconciliation. A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED and Phase 3 formal exit OPEN with unmet prerequisite. No release certification or architecture amendment.
 
 ## 1. Scope and acceptance decisions
 
@@ -801,3 +801,15 @@ Merged #225 main `9598fdb9b8f812499b15433760fe288cbf496ce2`, tested head `70811f
 | Phase 2 / Phase 3 formal exit | BLOCKED / OPEN; prior prerequisites and A/B/Q/D unchanged |
 
 No new acceptance checkbox closed. F8.9 proposed pending operator approval; static shared/Task-bound context omission requires targeted reproduction. US-100 and US-057 remain next confirmed implementation priorities; no new model or infrastructure policy.
+
+## P3-F9.1 Procedure navigation contract review
+
+Merged #227 main `040256aac6b30fea575f543b910868f5f062436f`, tested head `42b8079a22e7e4a8770ce427e2f7b8a7054e82a5`; [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47847725436) SUCCESS (3,746 passed / 12 skipped / 1 warning), [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47847725482) SUCCESS. F8.9 adds 12 passed tests versus #225; no relevant skips. G3a corrected in covered scope, not full US-047/058 acceptance. See [P3-F9.1 navigation contract review](p3-f91-procedure-navigation-contract.md).
+
+| US-100 original criterion | Disposition |
+|---|---|
+| C1 durable awaiting-user state and parameter-correct recovery | Bounded technical core; recovery of review position, explicit next interaction and actual restart/independent C07 evidence incomplete |
+| C2 validated recorded repeat, skip, back, cancel | Partial; repeat/back are adjacent delivered review interactions, cancel and restricted optional skip have owner events; durable navigation and boundary recovery require F9.2/3 |
+| C3 separate instructed, attempted, user report and verification | Bounded technical core; preserve actual step evidence and no false completion; reconcile AGENT verification view projection without inferring achievement |
+
+No new acceptance checkbox closed. F9.2–4 proposed pending operator approval. 12 I / 4 P confirmed Phase 3, unchanged. US-057 follows; independent behavioral, semantic and target-host evidence and prior-phase gates remain open.
