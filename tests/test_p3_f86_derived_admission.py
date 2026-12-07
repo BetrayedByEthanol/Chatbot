@@ -216,3 +216,73 @@ def test_return_to_foreground_and_new_coverage_cannot_resurrect_staged_legacy_jo
         assert conn.execute("SELECT count(*) FROM goal_subgoal_proposals WHERE parent_goal_id=%s",(root,)).fetchone()==(0,)
         assert conn.execute("SELECT count(*) FROM goal_records WHERE parent_goal_id=%s",(root,)).fetchone()==(0,)
         assert conn.execute("SELECT status FROM goal_autonomy_jobs WHERE operation_id=%s",(job.operation_id,)).fetchone()==("STAGED",)
+
+def test_future_window_allows_foreground_definition_but_not_background_evaluation(dsn,monkeypatch):
+    from datetime import timedelta
+    from test_mvp06c_goal_cycles import _date_bounded_root, _current_utc_cycle
+    from datetime import datetime,time,timezone
+    _close_fixture_turns(dsn,monkeypatch)
+    user,instance,_=goals.seed(dsn)
+    conv=uuid4()
+    _,end=_current_utc_cycle(dsn,"day")
+    root=_date_bounded_root(dsn,user,instance,conv,
+        outcome="Read 3 books per month",criterion="Read at least 3 books per month",
+        dates={"evaluation_start_at":datetime.combine(end+timedelta(days=1),time.min,tzinfo=timezone.utc)})
+    child=goals.generalized_command(dsn,instance,root,count=1)
+    assert call(dsn,propose_derived_subgoal,goals.goal_evaluator(user),child).status=="ACCEPTED"
+    # The leaf definition inherits the ancestor window at admission;
+    # neither the root nor the future child is a Background opportunity.
+    ready(dsn,user,instance)
+    assert call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1) is None
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM goal_autonomy_jobs WHERE user_id=%s",
+                            (user,)).fetchone()==(0,)
+    foreground(dsn,user,instance)
+
+
+@pytest.mark.parametrize("candidate",[None,outcome()])
+def test_background_window_rechecked_at_finalization_after_candidate_insert(dsn,monkeypatch,candidate):
+    from datetime import timedelta
+    from test_mvp06c_goal_cycles import _date_bounded_root
+    import persona_agent.goal_autonomy as autonomy
+    import persona_agent.goal_planning as planning
+    _close_fixture_turns(dsn,monkeypatch)
+    user,instance,_=goals.seed(dsn)
+    conv=uuid4()
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        now=conn.execute("SELECT clock_timestamp()").fetchone()[0]
+    root=_date_bounded_root(dsn,user,instance,conv,
+        outcome="Read 3 books per month",criterion="Read at least 3 books per month",
+        dates={"evaluation_end_at":now+timedelta(days=1)})
+    ready(dsn,user,instance)
+    job=call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1)
+    assert job.goal_id==root
+    prioritize_goal_operation(dsn,job.operation_id)
+    original=autonomy._finalize_goal_evaluation_locked
+    within_window=planning._within_window
+
+    def expired_at_finalization(cur,lease,**kwargs):
+        # Advance only the time argument of the real window predicate at the
+        # final owner fence, without changing approved dates, lease or rows.
+        # The candidate path has already inserted its own child in this tx.
+        if candidate is not None:
+            assert cur.execute("SELECT count(*) AS n FROM goal_records WHERE parent_goal_id=%s",
+                               (root,)).fetchone()["n"]==1
+        with monkeypatch.context() as patch:
+            patch.setattr(planning,"_within_window",
+                lambda lineage,instant: within_window(lineage,instant+timedelta(days=2)))
+            return original(cur,lease,**kwargs)
+
+    monkeypatch.setattr(autonomy,"_finalize_goal_evaluation_locked",expired_at_finalization)
+    gateway=OpportunityModel(candidate)
+    with pytest.raises(VersionConflict,match="outside approved window"):
+        call(dsn,run_one_goal_evaluation,gateway,worker_id="f86-window-finalization")
+    assert gateway.calls==1
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT status,proposal_id FROM goal_autonomy_jobs WHERE operation_id=%s",
+                            (job.operation_id,)).fetchone()==("STAGED",None)
+        assert conn.execute("SELECT count(*) FROM goal_records WHERE parent_goal_id=%s",
+                            (root,)).fetchone()==(0,)
+        assert conn.execute("SELECT count(*) FROM goal_subgoal_proposals WHERE parent_goal_id=%s",
+                            (root,)).fetchone()==(0,)
+    foreground(dsn,user,instance)

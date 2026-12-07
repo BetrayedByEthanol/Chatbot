@@ -116,13 +116,19 @@ def prepare_legacy_admission(cur,actor,instance_id,goal_id,*,write):
     return _prepare(cur,actor,instance_id,goal_id,write=write,include_subtree=False)
 
 
-def require_legacy_admission(cur,actor,prepared,*,leaf_only=False,ignore_proposal_id=None):
+def require_legacy_admission(cur,actor,prepared,*,background=False,
+                             candidate_inserted=False,ignore_proposal_id=None):
     """No-review derived admission, never an execution grant.
 
     Caller owns the selected persona, graph and sorted Goal locks. For a
     write, repeat under the late Memory fence; structural checks are already
     serialized by the parent UPDATE lock. A new review never becomes an
     implicit gap pin, even if its approval is later withdrawn.
+
+    Background evaluation requires the current approved window, including
+    after its own candidate insert. Trusted Foreground definition/planning
+    may prepare future (or reassess past) milestones; inherited execution
+    and recurring Task windows are enforced by their existing owners.
     """
     lineage,goals,_,(root,edges,prerequisites,_)=prepared
     goal=lineage[0]
@@ -140,16 +146,18 @@ def require_legacy_admission(cur,actor,prepared,*,leaf_only=False,ignore_proposa
         raise VersionConflict("goal decomposition stopped at existing tasks")
     if work["existing_procedures"]:
         raise VersionConflict("goal decomposition stopped at existing Procedure work")
-    if leaf_only and (work["children"] or work["pending_review"]):
-        raise VersionConflict("legacy Goal evaluation requires an unreviewed empty leaf")
-    if leaf_only:
+    if background:
+        # Only the finalizer of an already checked, newly inserted candidate
+        # can skip the empty-leaf test. It cannot skip the time window.
+        if not candidate_inserted and (work["children"] or work["pending_review"]):
+            raise VersionConflict("legacy Goal evaluation requires an unreviewed empty leaf")
         from .goal_cycle_contracts import calendar_count_measure
         _,timezone=calendar_count_measure(goal["desired_outcome"],goal["success_criterion"])
         if timezone!="UTC":
             raise VersionConflict("local recurring planner owns occurrences")
-    cur.execute("SELECT clock_timestamp() AS now")
-    if not _within_window(lineage,cur.fetchone()["now"]):
-        raise VersionConflict("goal decomposition outside approved window")
+        cur.execute("SELECT clock_timestamp() AS now")
+        if not _within_window(lineage,cur.fetchone()["now"]):
+            raise VersionConflict("goal decomposition outside approved window")
     decision,reason,_=goal_alignment(cur,actor.user_id,goal["instance_id"],goal["goal_id"])
     if decision!="ELIGIBLE":
         raise VersionConflict("Goal evaluation contribution requires reassessment: "+reason)

@@ -211,7 +211,7 @@ def propose_derived_subgoal(
                 raise PermissionDenied("stale or forged parent source event")
             _authorized_lineage(cur,actor,command.instance_id,parent)
             if legacy_prepared is not None:
-                require_legacy_admission(cur,actor,legacy_prepared,leaf_only=background)
+                require_legacy_admission(cur,actor,legacy_prepared,background=background)
 
             cur.execute("SELECT 1 FROM goal_records WHERE goal_id=%s",
                         (command.proposed_goal_id,))

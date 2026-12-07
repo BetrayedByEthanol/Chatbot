@@ -169,7 +169,7 @@ def schedule_goal_evaluation(
                                 prepared=prepare_legacy_admission(cur,actor,instance_id,row["goal_id"],write=False)
                                 if prepared[0][0]["version"]!=row["version"]:
                                     raise VersionConflict("legacy Goal evaluation parent changed")
-                                require_legacy_admission(cur,actor,prepared,leaf_only=True)
+                                require_legacy_admission(cur,actor,prepared,background=True)
                                 candidate={**row,"legacy_prepared":prepared}
                             break
                         except VersionConflict:
@@ -204,7 +204,7 @@ def schedule_goal_evaluation(
                     from .goal_planning import require_legacy_admission
                     from .workflow_evidence import lock_scope
                     lock_scope(cur,actor.user_id,instance_id)
-                    require_legacy_admission(cur,actor,candidate["legacy_prepared"],leaf_only=True)
+                    require_legacy_admission(cur,actor,candidate["legacy_prepared"],background=True)
             elif job["status"]!="STAGED":
                 return None
             elif job["plan_review_id"] is not None:
@@ -220,7 +220,7 @@ def schedule_goal_evaluation(
                 if prepared[0][0]["version"]!=job["parent_version"]:
                     raise VersionConflict("legacy Goal evaluation parent changed")
                 lock_scope(cur,actor.user_id,instance_id)
-                require_legacy_admission(cur,actor,prepared,leaf_only=True)
+                require_legacy_admission(cur,actor,prepared,background=True)
 
     # P0 performs admission after a separately committed Goal stage.
     # A staged-but-not-enqueued job is recoverable via the same call.
@@ -338,7 +338,7 @@ def _work(connection:Connection,lease:OperationLease)->dict:
                 if legacy[0][0]["version"]!=job["parent_version"]:
                     raise VersionConflict("goal opportunity became stale")
                 lock_scope(cur,lease.user_id,lease.instance_id)
-                require_legacy_admission(cur,actor,legacy,leaf_only=True)
+                require_legacy_admission(cur,actor,legacy,background=True)
             # Evidence stays bounded and user-reported, not model-as-fact.
             cur.execute(
                 """SELECT evidence_id,evidence_kind,source_quote FROM goal_evidence e
@@ -447,7 +447,8 @@ def _finalize_goal_evaluation_locked(
             # A proposal already passed the empty-leaf guard before its
             # own insert. Do not reject that insert as conflicting work.
             # All other structural writers remain fenced by the parent.
-            require_legacy_admission(cur,actor,legacy_prepared,leaf_only=proposal_id is None)
+            require_legacy_admission(cur,actor,legacy_prepared,background=True,
+                                     candidate_inserted=proposal_id is not None)
     # A blocking Goal/selection/pool lock may have consumed the lease.
     # The P0 completion UPDATE repeats the live-clock fence after all locks.
     require_claim(cur,lease)

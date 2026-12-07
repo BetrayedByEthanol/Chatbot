@@ -110,7 +110,7 @@ def _preview(connection:Connection,actor:TrustedPlatformActor,
                 try:
                     if legacy[0][0]["version"]!=proposal["expected_parent_version"]:
                         raise VersionConflict("parent version changed")
-                    require_legacy_admission(cur,actor,legacy,leaf_only=job is not None,
+                    require_legacy_admission(cur,actor,legacy,background=job is not None,
                                              ignore_proposal_id=command.proposal_id)
                 except VersionConflict:
                     proposal["alignment_current"]=False
@@ -355,7 +355,7 @@ def _retire_stale_before_inference(
                         reason="PARENT_ALIGNMENT_REASSESSMENT"
                     else:
                         try:
-                            require_legacy_admission(cur,actor,legacy_prepared,leaf_only=job is not None,
+                            require_legacy_admission(cur,actor,legacy_prepared,background=job is not None,
                                                      ignore_proposal_id=command.proposal_id)
                         except VersionConflict:
                             reason="PLAN_ADMISSION_INVALIDATED"
@@ -510,7 +510,7 @@ def review_pending_subgoal(
                     stale=True
             if legacy_prepared is not None and not stale:
                 try:
-                    require_legacy_admission(cur,actor,legacy_prepared,leaf_only=job is not None,
+                    require_legacy_admission(cur,actor,legacy_prepared,background=job is not None,
                                              ignore_proposal_id=command.proposal_id)
                 except VersionConflict:
                     stale=True
