@@ -10,14 +10,17 @@ from zoneinfo import ZoneInfo
 from psycopg.rows import dict_row
 
 from .conversation import _require_actor
-from .goal_state import _goal,_read_selected
+from .goal_state import _read_selected
+from .goal_outcome import _locked_lineage,_goal_source_current
+from .goal_alignment import delegated_original_issue
 from .goal_decomposition import _authorized_lineage
 from .operation_contracts import require_idle
 from .runtime import VersionConflict
 from . import task_state
 from .task_state import _confirmation_state,_graph_read_lock
 from .goal_cycle_contracts import (
-    recurring_count,calendar_count_measure,cycle_bounds,cycle_instants,task_draft,RecurringGoalView,RecurringOccurrenceView,
+    MAX_CYCLE_TARGET,recurring_count,calendar_count_measure,cycle_bounds,cycle_instants,
+    task_draft,RecurringGoalView,RecurringOccurrenceView,
 )
 
 
@@ -28,10 +31,28 @@ def _within_goal_window(goal,left,right):
             and (goal["target_at"] is None or right<=goal["target_at"]))
 
 
+def _origin_current(cur,chain):
+    """Original attribution, not current work admission.
+
+    Reuse the actual creation/accepted edge proof and its source pins.
+    Pause, closure, later strategy/coverage review and elapsed windows do
+    not themselves erase a historically attributed occurrence. This is
+    not a substitute for any execution/alignment authorization gate.
+    """
+    for index,goal in enumerate(chain):
+        if goal["creation_authority"]=="USER_APPROVED":
+            if not _goal_source_current(cur,goal):
+                return False
+        elif (index+1>=len(chain)
+              or delegated_original_issue(cur,goal,chain[index+1]) is not None):
+            return False
+    return True
+
+
 def _occurrences(cur,actor,goal,start,end,left,right,calendar_timezone,*,ignore_task_id=None):
     """Read current reports and effective confirmations under Task graph lock."""
     cur.execute(
-        """SELECT s.ordinal,s.calendar_timezone,s.window_start_at,s.window_end_at,
+        """SELECT s.ordinal,s.window_end,s.calendar_timezone,s.window_start_at,s.window_end_at,
                   workflow_task_plan_current(t.user_id,t.instance_id,t.task_id) AS plan_current,
                   t.task_id,t.version AS task_version,t.status AS task_status,
                   t.created_at AS task_created_at,r.report_id,r.report,r.source_turn_id,r.source_current,
@@ -57,28 +78,33 @@ def _occurrences(cur,actor,goal,start,end,left,right,calendar_timezone,*,ignore_
                ORDER BY c.task_version DESC LIMIT 1
            ) c ON true
            WHERE s.goal_id=%s AND s.user_id=%s AND s.instance_id=%s
-             AND s.window_start=%s AND s.window_end=%s
+             AND s.window_start=%s
              AND (%s::uuid IS NULL OR s.task_id<>%s::uuid)
-           ORDER BY s.ordinal""",
-        (goal["goal_id"],actor.user_id,goal["instance_id"],start,end,ignore_task_id,ignore_task_id),
+           ORDER BY s.ordinal LIMIT %s""",
+        (goal["goal_id"],actor.user_id,goal["instance_id"],start,ignore_task_id,
+         ignore_task_id,MAX_CYCLE_TARGET+1),
     )
     rows=cur.fetchall()
-    if any((row["calendar_timezone"],row["window_start_at"],row["window_end_at"])
-           !=((calendar_timezone,left,right) if calendar_timezone!="UTC" else (None,None,None))
-           for row in rows):
+    if (len(rows)>MAX_CYCLE_TARGET
+        or [row["ordinal"] for row in rows]!=list(range(1,len(rows)+1))
+        or any(row["window_end"]!=end
+               or (row["calendar_timezone"],row["window_start_at"],row["window_end_at"])
+                  !=((calendar_timezone,left,right) if calendar_timezone!="UTC" else (None,None,None))
+               for row in rows)):
         # A changed calendar mapping is not authority to reinterpret an
         # immutable previously approved occurrence or allocate a duplicate.
         return None
     ids=[row["task_id"] for row in rows]
-    _,effective,_,current=_confirmation_state(cur,actor,goal["instance_id"],ids)
+    unmet,effective,_,current=_confirmation_state(cur,actor,goal["instance_id"],ids)
     eligible={}
     for row in rows:
         status=row["task_status"]
-        if status=="NEEDS_REVIEW" or (calendar_timezone!="UTC" and not row["plan_current"]):
+        if status=="NEEDS_REVIEW" or not row["plan_current"]:
             state="REQUIRES_REASSESSMENT"
         elif status not in ("USER_REPORTED_DONE","USER_CONFIRMED"):
             state="NONE"
-        elif row["report"]!="DONE" or row["source_at"] is None or not row["source_current"]:
+        elif (row["report"]!="DONE" or row["source_at"] is None or not row["source_current"]
+              or unmet.get(row["task_id"])):
             state="REQUIRES_REASSESSMENT"
         elif not (left<=row["source_at"]<right
                   and row["source_at"]>=row["task_created_at"]):
@@ -129,11 +155,8 @@ def _plan_locked(cur,actor,goal,window_start=None,*,ignore_task_id=None):
     if calendar_timezone!="UTC":
         # Explicit user-approved root criteria only in this first local
         # slice. Do not silently inherit or translate another Goal's calendar.
-        from .goal_outcome import _goal_source_current
         if goal["parent_goal_id"] is not None:
             return RecurringGoalView(**base,decision="UNSUPPORTED")
-        if not _goal_source_current(cur,goal):
-            return RecurringGoalView(**base,decision="GOAL_ORIGIN_REASSESSMENT")
     # Delegation does not copy dates onto children. Their effective
     # evaluation window is the intersection of every approved ancestor's
     # constraints and their own. Read the authoritative chain rather than
@@ -141,26 +164,32 @@ def _plan_locked(cur,actor,goal,window_start=None,*,ignore_task_id=None):
     # validate lineage; task admission also locks the full ancestry.
     cur.execute(
         """WITH RECURSIVE chain AS (
-               SELECT goal_id,parent_goal_id,status,created_at,
-                      evaluation_start_at,evaluation_end_at,target_at
-               FROM goal_records
+               SELECT g.*,0 AS distance FROM goal_records g
                WHERE goal_id=%s AND user_id=%s AND instance_id=%s
                UNION ALL
-               SELECT g.goal_id,g.parent_goal_id,g.status,g.created_at,
-                      g.evaluation_start_at,g.evaluation_end_at,g.target_at
-               FROM goal_records g
+               SELECT g.*,c.distance+1 FROM goal_records g
                JOIN chain c ON g.goal_id=c.parent_goal_id
-               WHERE g.user_id=%s AND g.instance_id=%s
-           ) SELECT * FROM chain""",
+               WHERE g.user_id=%s AND g.instance_id=%s AND c.distance<5
+           ) SELECT * FROM chain ORDER BY distance""",
         (goal["goal_id"],actor.user_id,goal["instance_id"],actor.user_id,goal["instance_id"]),
     )
     chain=cur.fetchall()
-    if not chain or any(not _within_goal_window(row,left,right) for row in chain):
+    if (not chain or chain[-1]["parent_goal_id"] is not None
+        or len({row["goal_id"] for row in chain})!=len(chain)
+        or any(row["depth"]!=len(chain)-i-1 for i,row in enumerate(chain))):
+        raise VersionConflict("invalid recurring Goal ancestry")
+    if any(not _within_goal_window(row,left,right) for row in chain):
         return RecurringGoalView(**base,decision="OUTSIDE_APPROVED_WINDOW")
     rows=_occurrences(cur,actor,goal,start,end,left,right,calendar_timezone,
                       ignore_task_id=ignore_task_id)
-    if rows is None:
+    if rows is None or len(rows)>measure[3]:
         return RecurringGoalView(**base,decision="CALENDAR_REASSESSMENT_REQUIRED")
+    if not _origin_current(cur,chain):
+        # Keep raw occurrence IDs/statuses visible for audit and correction,
+        # but no eligible credit or new work follows from withdrawn origin.
+        return RecurringGoalView(**base,decision="GOAL_ORIGIN_REASSESSMENT",
+            occurrences=tuple(row.model_copy(update={"evidence_state":"REQUIRES_REASSESSMENT"})
+                              for row in rows))
     confirmed=sum(r.evidence_state=="USER_CONFIRMED" for r in rows)
     reported=sum(r.evidence_state in ("USER_REPORTED","USER_CONFIRMED") for r in rows)
     base.update(occurrences=rows,reported_count=reported,confirmed_count=confirmed)
@@ -228,7 +257,9 @@ def read_recurring_goal(connection,actor,instance_id,goal_id,*,window_start:date
         with connection.cursor(row_factory=dict_row) as cur:
             _read_selected(cur,actor,instance_id)
             _graph_read_lock(cur,actor,instance_id)
-            goal=_goal(cur,actor,instance_id,goal_id,lock="SHARE")
+            # Same sorted ancestry lock order as Task admission. No new
+            # Goal locks after the Memory fence.
+            goal=_locked_lineage(cur,actor,instance_id,goal_id,write=False)[0]
             _authorized_lineage(cur,actor,instance_id,goal)
             from .workflow_evidence import lock_scope
             lock_scope(cur,actor.user_id,instance_id)
