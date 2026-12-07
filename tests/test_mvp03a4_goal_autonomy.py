@@ -377,20 +377,21 @@ def test_no_proposal_result_is_atomic_with_p0_completion(dsn,monkeypatch):
 
 
 def test_expired_lease_after_ancestry_lock_cannot_commit(dsn,monkeypatch):
-    import persona_agent.goal_decomposition as decomposition
+    import persona_agent.goal_planning as planning
     user,instance,root=closed_goal(dsn,monkeypatch)
     ready(dsn,user,instance)
     staged=call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1)
     prioritize_goal_operation(dsn,staged.operation_id)
-    original=decomposition._locked_active_goal_ancestry
-    def expire_after_lock(cur,actor,instance_id,parent_id):
-        parent=original(cur,actor,instance_id,parent_id)
-        cur.execute(
-            "UPDATE operations SET lease_until=clock_timestamp()-interval '1 second' WHERE operation_id=%s",
-            (staged.operation_id,),
-        )
-        return parent
-    monkeypatch.setattr(decomposition,"_locked_active_goal_ancestry",expire_after_lock)
+    original=planning.prepare_legacy_admission
+    def expire_after_lock(cur,actor,instance_id,parent_id,*,write):
+        prepared=original(cur,actor,instance_id,parent_id,write=write)
+        if write:
+            cur.execute(
+                "UPDATE operations SET lease_until=clock_timestamp()-interval '1 second' WHERE operation_id=%s",
+                (staged.operation_id,),
+            )
+        return prepared
+    monkeypatch.setattr(planning,"prepare_legacy_admission",expire_after_lock)
     from persona_agent.operation_contracts import StaleOperation
     with pytest.raises(StaleOperation):
         call(dsn,run_one_goal_evaluation,OpportunityModel(outcome()),
@@ -405,7 +406,7 @@ def test_expired_lease_after_ancestry_lock_cannot_commit(dsn,monkeypatch):
             (staged.operation_id,),
         ).fetchone()[0]=="STAGED"
     # Do not strand the retry in the shared integration database.
-    monkeypatch.setattr(decomposition,"_locked_active_goal_ancestry",original)
+    monkeypatch.setattr(planning,"prepare_legacy_admission",original)
     with psycopg.connect(dsn,autocommit=True) as conn:
         assert conn.execute(
             "SELECT status FROM operations WHERE operation_id=%s",
@@ -779,7 +780,6 @@ def test_explicit_local_calendar_is_not_admitted_to_background_decomposition(dsn
 def test_legacy_leaf_goal_evaluation_rejects_materially_stale_delegated_ancestry(dsn,monkeypatch):
     from persona_agent.goal_semantic_review import review_pending_subgoal
     from persona_agent.lifecycle import record_primary_activity,PrimaryActivityCommand
-    from persona_agent.runtime import VersionConflict
     from test_goal_dependency_readiness import version
     user,instance,root=closed_goal(dsn,monkeypatch)
     proposal=goals.generalized_command(dsn,instance,root,outcome="Read 15 pages per day",
@@ -794,19 +794,12 @@ def test_legacy_leaf_goal_evaluation_rejects_materially_stale_delegated_ancestry
                          "The original daily schedule no longer works.","OBSTACLE")
     assert goals.alignment_projection(dsn,user,instance,child)[0]=="REVIEW"
     ready(dsn,user,instance)
-    staged=call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1)
-    assert staged.goal_id==child
-    prioritize_goal_operation(dsn,staged.operation_id)
-
-    class NeverInfer:
-        def generate(self,messages):
-            raise AssertionError("stale delegated ancestry must gate inference")
-
-    with pytest.raises(VersionConflict,match="Goal evaluation contribution requires reassessment"):
-        call(dsn,run_one_goal_evaluation,NeverInfer(),worker_id="stale-delegated-ancestry")
+    # F8.6 now rejects already stale ancestry during candidate selection,
+    # instead of allocating a P0 job solely for the worker to reject it.
+    assert call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1) is None
     with psycopg.connect(dsn,autocommit=True) as conn:
-        assert conn.execute("SELECT status,proposal_id FROM goal_autonomy_jobs WHERE operation_id=%s",
-                            (staged.operation_id,)).fetchone()==("STAGED",None)
+        assert conn.execute("SELECT count(*) FROM goal_autonomy_jobs WHERE user_id=%s",
+                            (user,)).fetchone()==(0,)
         assert conn.execute("SELECT count(*) FROM goal_records WHERE parent_goal_id=%s",
                             (child,)).fetchone()==(0,)
     call(dsn,record_primary_activity,user_actor(user),PrimaryActivityCommand(
