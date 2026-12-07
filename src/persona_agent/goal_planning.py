@@ -107,20 +107,26 @@ def _work(cur,goal,*,ignore_proposal_id=None):
     return work
 
 
-def _task_readiness(cur,actor,lineage,dependency,now,work,projections):
+def _task_readiness(cur,actor,lineage,dependency,now,work,projections,context=None):
     """Use the Task owner's exact projection once per node and time sample."""
     goal=lineage[0]
     gid=goal["goal_id"]
+    if context is not None:
+        context["procedures"][gid]=work["existing_procedures"]
     if gid in projections:
         return projections[gid]
     if not work["existing_tasks"]:
         projections[gid]=None
+        if context is not None:
+            context["tasks"][gid]=()
         return None
     remaining=_MAX_PLAN_TASKS-sum(r.task_count for r in projections.values() if r is not None)
     views=_project_task_views(cur,actor,goal["instance_id"],gid,
         active=all(g["status"]=="ACTIVE" for g in lineage),
         dependency=dependency if dependency.state not in ("NO_PREREQUISITES","SATISFIED") else None,
         now=now,limit=remaining+1,planning=True)
+    if context is not None:
+        context["tasks"][gid]=views
     complete=tuple(t for t in views if t.effective_completion)
     stale=tuple(t for t in views if not t.effective_completion and t.needs_reassessment)
     ready=tuple(t for t in views if t.executor=="USER" and t.actionable and not t.needs_reassessment)
@@ -154,7 +160,7 @@ def _within_window(goals,now):
                and (g["target_at"] is None or now<g["target_at"]) for g in goals)
 
 
-def _branch(cur,actor,lineage,child,dependency,now,projections):
+def _branch(cur,actor,lineage,child,dependency,now,projections,context=None):
     parent=lineage[0]
     decision,reason,_=goal_alignment(cur,actor.user_id,child["instance_id"],child["goal_id"])
     if child["creation_authority"]=="USER_APPROVED":
@@ -166,7 +172,10 @@ def _branch(cur,actor,lineage,child,dependency,now,projections):
         elif state=="CURRENT" and decision!="ELIGIBLE":
             state="REASSESSMENT_REQUIRED"
     work=_work(cur,child)
-    task_readiness=_task_readiness(cur,actor,(child,*lineage),dependency,now,work,projections)
+    task_readiness=_task_readiness(cur,actor,(child,*lineage),dependency,now,work,projections,context)
+    report_id=_latest_evidence_id(cur,child)
+    report_state=(None if report_id is None else
+                  "CURRENT" if _pins_current(cur,child,(report_id,)) else "REASSESSMENT_REQUIRED")
     if child["status"]!="ACTIVE" or any(g["status"]!="ACTIVE" for g in lineage):
         next_review="INACTIVE"
     elif state=="RETIRED":
@@ -177,6 +186,8 @@ def _branch(cur,actor,lineage,child,dependency,now,projections):
         next_review="PREREQUISITE_BLOCKED"
     elif not _within_window((child,*lineage),now):
         next_review="OUTSIDE_APPROVED_WINDOW"
+    elif report_state=="REASSESSMENT_REQUIRED":
+        next_review="EVIDENCE_REVIEW"
     elif work["pending_review"]:
         next_review="PENDING_REVIEW"
     elif _task_stop(task_readiness):
@@ -194,11 +205,13 @@ def _branch(cur,actor,lineage,child,dependency,now,projections):
         status=child["status"],contribution_state=state,contribution_review_id=rid,
         alignment_reason=reason,planning_state=next_review,
         existing_work=work["existing_work"],task_readiness=task_readiness,
+        latest_report_id=report_id,report_state=report_state,
+        has_procedure_work=True if work["existing_procedures"] else None,
         pending_review=work["pending_review"],has_children=work["children"])
 
 
 def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_proposal_id=None,
-              dependency=None,now=None,projections=None):
+              dependency=None,now=None,projections=None,context=None):
     goal=lineage[0]
     root,edges,prerequisites,subtree=dependency_context
     if dependency is None:
@@ -210,11 +223,11 @@ def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_propo
     if projections is None:
         projections={}
     work=_work(cur,goal,ignore_proposal_id=ignore_proposal_id)
-    task_readiness=_task_readiness(cur,actor,lineage,dependency,now,work,projections)
+    task_readiness=_task_readiness(cur,actor,lineage,dependency,now,work,projections,context)
     branches=[]
     for gid in children:
         child=goals[gid]
-        branch=_branch(cur,actor,lineage,child,dependency,now,projections)
+        branch=_branch(cur,actor,lineage,child,dependency,now,projections,context)
         # A nonleaf's structural existence does not establish sufficient
         # coverage. Recursively pin its current explicitly reviewed plan;
         # use the same locked Goal union, dependency and time projection.
@@ -223,7 +236,7 @@ def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_propo
             and branch.contribution_state in ("CURRENT","DELEGATED_CURRENT")):
             nested=_snapshot(cur,actor,(child,*lineage),goals,subtree[gid],
                              dependency_context,dependency=dependency,now=now,
-                             projections=projections)
+                             projections=projections,context=context)
             encoded=_encode(nested)
             row=_latest(cur,child)
             current=_current(cur,child,row,nested,encoded)
@@ -256,6 +269,8 @@ def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_propo
         next_review="PENDING_REVIEW"
     elif unresolved:
         next_review="CONTRIBUTION_REVIEW"
+    elif any(b.planning_state=="EVIDENCE_REVIEW" for b in branches):
+        next_review="EVIDENCE_REVIEW"
     elif _task_stop(task_readiness):
         next_review=_task_stop(task_readiness)
     elif any(b.planning_state in _TASK_STOPS.values() for b in branches):
@@ -279,23 +294,29 @@ def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_propo
         next_review="REVIEW_LEAF"
     reviewable=next_review in ("EXISTING_WORK_REVIEW","DEPTH_LIMIT","BUDGET_EXHAUSTED",
                               "REVIEW_REMAINING_OBJECTIVE","REVIEW_LEAF")
-    return GoalPlanSnapshot(goal_id=goal["goal_id"],goal_version=goal["version"],
+    snapshot=GoalPlanSnapshot(goal_id=goal["goal_id"],goal_version=goal["version"],
         desired_outcome=goal["desired_outcome"],success_criterion=goal["success_criterion"],
         lineage=versions,alignment_reason=reason,dependency=dependency,branches=branches,
         child_slots_remaining=slots,latest_parent_report_id=report_id,parent_report_state=report_state,
         existing_work=work["existing_work"],task_readiness=task_readiness,
+        has_procedure_work=True if work["existing_procedures"] else None,
         pending_review=pending,next_review=next_review,reviewable=reviewable,
         additional_branch_candidate=next_review in ("REVIEW_REMAINING_OBJECTIVE","REVIEW_LEAF"))
+    if context is not None:
+        context["plans"][goal["goal_id"]]=snapshot
+    return snapshot
 
 
 def _encode(snapshot):
     data=snapshot.model_dump(mode="json")
     # Preserve pre-F8.2 digests when no Task evidence is present. Existing
     # Task-bearing reviews must be refreshed, never silently reinterpreted.
-    if data["task_readiness"] is None:
-        del data["task_readiness"]
+    for key in ("task_readiness","has_procedure_work"):
+        if data[key] is None:
+            del data[key]
     for branch in data["branches"]:
-        for key in ("subplan_review_state","subplan_review_id","subplan_snapshot_sha256","task_readiness"):
+        for key in ("subplan_review_state","subplan_review_id","subplan_snapshot_sha256","task_readiness",
+                    "latest_report_id","report_state","has_procedure_work"):
             if branch[key] is None:
                 del branch[key]
     return json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=False)
