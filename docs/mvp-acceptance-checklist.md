@@ -3,7 +3,7 @@
 **Baseline:** 2 December 2026, `8452b83d455308d3934612d5cc3e43dc4e04a953` (merged PR #177). Prior scoped reconciliation: 28 November, #150. Historical initial checklist: PR #104, 24 November.  
 **Authority:** Architecture v2.5.1, §§14, 14.1, 14.2, 18, 24.1; reconciled master user-story backlog, 22 November 2026.  
 **Companions:** [Implementation matrix](user-story-implementation-matrix.md), initial runtime baseline `9c2ce5c47d7e6ba95192a45e146b1571fc591215`, scoped MVP-05 reassessment at PR #124; [Development roadmap](development-roadmap.md).  
-**Disposition:** [P3-F7.6 consolidated acceptance](p3-f76-consolidated-acceptance.md) is the current scoped Phase 3 checkpoint; [§2M](#2m-current-reconciliation-and-continuation-checkpoint-2-december-2026) remains the 2 December prior-phase reconciliation. A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED and Phase 3 formal exit OPEN with unmet prerequisite. No release certification or architecture amendment.
+**Disposition:** [P3-F8.5 consolidated acceptance](p3-f85-consolidated-goal-acceptance.md) is the current scoped Phase 3 checkpoint; [§2M](#2m-current-reconciliation-and-continuation-checkpoint-2-december-2026) remains the 2 December prior-phase reconciliation. A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED and Phase 3 formal exit OPEN with unmet prerequisite. No release certification or architecture amendment.
 
 ## 1. Scope and acceptance decisions
 
@@ -765,3 +765,21 @@ Merged baseline #217 (`a18e27f6421f6bdd749d959ae07b07beaea099ee`), tested PR hea
 | Phase 3 formal exit | OPEN, prerequisite BLOCKED; no acceptance checkbox closed by this report |
 
 No release certification, DEC-05 adoption, remote deployment or autonomy permission. After candidate CI, record its exact result and independent review, then resolve or explicitly defer applicable residual gaps under existing authority. No automatic transition to Phase 4 acceptance.
+
+## P3-F8.5 consolidated Goal decomposition and alignment acceptance
+
+Merged #222 main `fa3db81c8884500ce9f09518ab819a4c889c3014`, tested head `8044df62434a876475af56bed23631efdbbceb66`; [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47721975083) SUCCESS, **3,699 passed / 12 skipped / 1 warning**; [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47721975048) SUCCESS. Both workflows passed for all four F8 increments. No independent execution on merge SHA. Full-suite skip summary does not skip F7.6 or F8 regressions. See [P3-F8.5 consolidated acceptance](p3-f85-consolidated-goal-acceptance.md) for exact evidence and limitations.
+
+| Acceptance item | Evidence disposition |
+|---|---|
+| US-047 C1 depth/breadth, dependency DAG, bounded recursive review | Bounded technical PASS in merged suite; production planning cost/latency NOT RUN |
+| US-047 C2 stop at measurable actionable work or missing evidence/permissions | Partial; current reviewed-gap path and Task readiness covered; legacy derived admission consistency and Procedure-only work unresolved |
+| US-058 C1 material contribution/permission validation | Partial; exact delegated and revised linked Background-method reviews implemented; general method contribution scope/semantic context unresolved |
+| US-058 C2 B15 affected-only gate | Bounded technical PASS for registered Background paths; independently adjudicated semantic drift and broader method-use policy OPEN |
+| F7.6 integrated Goal→research→Procedure→learning→withdrawal | Included in passing full suite; synthetic provider/model, not independent live acceptance |
+| F8.4 contextual model advice and race regressions | Bounded technical PASS using synthetic findings; no target-model or independent label evaluation run |
+| Confirmed Phase 3 implementation | 12 I / 4 P; no story promotion; remaining 047/057/058/100 |
+| Real research providers / independent behavior / target host | Outstanding; opt-in probes not run in standard contracts suite |
+| Phase 2 / Phase 3 formal exit | BLOCKED / OPEN; prior prerequisites and A/B/Q/D decisions unchanged |
+
+No new runtime authorization, release certification, DEC-05 adoption or acceptance checkbox closure. Proposed F8.6 is a targeted admission-consistency correction and regression, pending operator approval; no assumption of a reachable lifecycle race without reproduction.
