@@ -118,6 +118,13 @@ def schedule_goal_evaluation(
                                  AND t.status<>'CANCELLED'
                              )
                              AND NOT EXISTS(
+                               SELECT 1 FROM procedure_runs r JOIN personalized_procedures p
+                                 ON p.variant_id=r.variant_id AND p.user_id=r.user_id
+                                AND p.instance_id=r.instance_id
+                               WHERE p.goal_id=g.goal_id AND p.user_id=g.user_id
+                                 AND p.instance_id=g.instance_id AND r.status<>'CANCELLED'
+                             )
+                             AND NOT EXISTS(
                                SELECT 1 FROM goal_subgoal_proposals pending
                                WHERE pending.parent_goal_id=g.goal_id
                                  AND pending.user_id=g.user_id
@@ -146,14 +153,27 @@ def schedule_goal_evaluation(
                            ORDER BY CASE g.horizon
                                     WHEN 'LONG' THEN 0 WHEN 'MEDIUM' THEN 1
                                     WHEN 'SHORT' THEN 2 ELSE 3 END,
-                                    g.created_at,g.goal_id LIMIT 1
-                           FOR SHARE OF g""",
+                                    g.created_at,g.goal_id LIMIT 8""",
                         (actor.user_id,instance_id,
                          len(LOCAL_CALENDAR_SUFFIX),LOCAL_CALENDAR_SUFFIX,
                          len(LOCAL_CALENDAR_SUFFIX),LOCAL_CALENDAR_SUFFIX,
                          background_epoch),
                     )
-                    candidate=cur.fetchone()
+                    # The SQL is only a cheap prefilter. Do not retain a
+                    # rejected candidate's Goal locks while probing another
+                    # sorted ancestry/prerequisite set. No Memory lock yet.
+                    from .goal_planning import prepare_legacy_admission,require_legacy_admission
+                    for row in cur.fetchall():
+                        try:
+                            with connection.transaction():
+                                prepared=prepare_legacy_admission(cur,actor,instance_id,row["goal_id"],write=False)
+                                if prepared[0][0]["version"]!=row["version"]:
+                                    raise VersionConflict("legacy Goal evaluation parent changed")
+                                require_legacy_admission(cur,actor,prepared,background=True)
+                                candidate={**row,"legacy_prepared":prepared}
+                            break
+                        except VersionConflict:
+                            continue
                 if candidate is None:
                     return None
                 operation_id=uuid5(
@@ -180,6 +200,11 @@ def schedule_goal_evaluation(
                 if job["plan_review_id"] is not None:
                     from .goal_reviewed_gap import check_gap
                     check_gap(cur,actor,instance_id,candidate["gap_prepared"],job["plan_review_id"])
+                else:
+                    from .goal_planning import require_legacy_admission
+                    from .workflow_evidence import lock_scope
+                    lock_scope(cur,actor.user_id,instance_id)
+                    require_legacy_admission(cur,actor,candidate["legacy_prepared"],background=True)
             elif job["status"]!="STAGED":
                 return None
             elif job["plan_review_id"] is not None:
@@ -188,6 +213,14 @@ def schedule_goal_evaluation(
                 from .goal_reviewed_gap import prepare_gap,check_gap
                 prepared=prepare_gap(cur,actor,instance_id,job["goal_id"],job["plan_review_id"],write=False)
                 check_gap(cur,actor,instance_id,prepared,job["plan_review_id"])
+            else:
+                from .goal_planning import prepare_legacy_admission,require_legacy_admission
+                from .workflow_evidence import lock_scope
+                prepared=prepare_legacy_admission(cur,actor,instance_id,job["goal_id"],write=False)
+                if prepared[0][0]["version"]!=job["parent_version"]:
+                    raise VersionConflict("legacy Goal evaluation parent changed")
+                lock_scope(cur,actor.user_id,instance_id)
+                require_legacy_admission(cur,actor,prepared,background=True)
 
     # P0 performs admission after a separately committed Goal stage.
     # A staged-but-not-enqueued job is recoverable via the same call.
@@ -299,16 +332,13 @@ def _work(connection:Connection,lease:OperationLease)->dict:
             prepared=prepare_gap(cur,actor,lease.instance_id,job["goal_id"],job["plan_review_id"],write=False)
             gap=check_gap(cur,actor,lease.instance_id,prepared,job["plan_review_id"])
             if prepared is None:
-                from .goal_outcome import _locked_lineage
-                from .goal_alignment import goal_alignment
+                from .goal_planning import prepare_legacy_admission,require_legacy_admission
                 from .workflow_evidence import lock_scope
-                lineage=_locked_lineage(cur,actor,lease.instance_id,job["goal_id"],write=False)
-                if lineage[0]["version"]!=job["parent_version"]:
+                legacy=prepare_legacy_admission(cur,actor,lease.instance_id,job["goal_id"],write=False)
+                if legacy[0][0]["version"]!=job["parent_version"]:
                     raise VersionConflict("goal opportunity became stale")
                 lock_scope(cur,lease.user_id,lease.instance_id)
-                decision,reason,_=goal_alignment(cur,lease.user_id,lease.instance_id,job["goal_id"])
-                if decision!="ELIGIBLE":
-                    raise VersionConflict("Goal evaluation contribution requires reassessment: "+reason)
+                require_legacy_admission(cur,actor,legacy,background=True)
             # Evidence stays bounded and user-reported, not model-as-fact.
             cur.execute(
                 """SELECT evidence_id,evidence_kind,source_quote FROM goal_evidence e
@@ -360,6 +390,7 @@ def _finalize_goal_evaluation_locked(
     cur,lease:OperationLease,*,status:str,model_id:str,
     proposal_id:UUID|None=None,proposed_goal_id:UUID|None=None,
     evidence_ids=(),evidence_goal_id:UUID|None=None,gap_prepared=None,gap_review_id=None,
+    legacy_prepared=None,
 )->None:
     """Atomically close the Goal job and its exact P0 lease.
 
@@ -409,10 +440,15 @@ def _finalize_goal_evaluation_locked(
             actor=TrustedPlatformActor(user_id=lease.user_id,source_id=GOAL_EVALUATION_SOURCE)
             require_reviewed_gap(cur,actor,gap_prepared,gap_review_id,ignore_proposal_id=proposal_id)
         else:
-            from .goal_alignment import goal_alignment
-            decision,reason,_=goal_alignment(cur,lease.user_id,lease.instance_id,evidence_goal_id)
-            if decision!="ELIGIBLE":
-                raise VersionConflict("Goal evaluation contribution requires reassessment: "+reason)
+            from .goal_planning import require_legacy_admission
+            actor=TrustedPlatformActor(user_id=lease.user_id,source_id=GOAL_EVALUATION_SOURCE)
+            if legacy_prepared is None:
+                raise VersionConflict("legacy Goal admission fence missing")
+            # A proposal already passed the empty-leaf guard before its
+            # own insert. Do not reject that insert as conflicting work.
+            # All other structural writers remain fenced by the parent.
+            require_legacy_admission(cur,actor,legacy_prepared,background=True,
+                                     candidate_inserted=proposal_id is not None)
     # A blocking Goal/selection/pool lock may have consumed the lease.
     # The P0 completion UPDATE repeats the live-clock fence after all locks.
     require_claim(cur,lease)
@@ -452,10 +488,12 @@ def _commit_job(connection:Connection,lease:OperationLease,*,status:str,
             gap_review_id=job_pin(cur,lease.user_id,lease.instance_id,lease.operation_id)
             actor=TrustedPlatformActor(user_id=lease.user_id,source_id=GOAL_EVALUATION_SOURCE)
             gap_prepared=prepare_gap(cur,actor,lease.instance_id,goal_id,gap_review_id,write=False)
+            legacy_prepared=None
             if goal_id is not None:
-                from .goal_outcome import _locked_lineage
-                goal=(gap_prepared[0][0] if gap_prepared is not None else
-                      _locked_lineage(cur,actor,lease.instance_id,goal_id,write=False)[0])
+                from .goal_planning import prepare_legacy_admission
+                if gap_prepared is None:
+                    legacy_prepared=prepare_legacy_admission(cur,actor,lease.instance_id,goal_id,write=False)
+                goal=(gap_prepared if gap_prepared is not None else legacy_prepared)[0][0]
                 if goal["version"]!=parent_version or goal["status"]!="ACTIVE":
                     raise VersionConflict("Goal evaluation parent changed")
             _finalize_goal_evaluation_locked(
@@ -463,6 +501,7 @@ def _commit_job(connection:Connection,lease:OperationLease,*,status:str,
                 proposal_id=proposal_id,proposed_goal_id=proposed_goal_id,
                 evidence_ids=evidence_ids,evidence_goal_id=goal_id,
                 gap_prepared=gap_prepared,gap_review_id=gap_review_id,
+                legacy_prepared=legacy_prepared,
             )
 
 

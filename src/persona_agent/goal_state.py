@@ -460,15 +460,14 @@ def derive_weekly_walking_milestone(
                 ).model_copy(update={"replayed":True})
 
             _selected(cur,actor,command)
-            parent = _locked_active_goal_ancestry(
-                cur,actor,command.instance_id,command.parent_goal_id,
-            )
+            from .goal_planning import prepare_legacy_admission,require_legacy_admission
+            prepared=prepare_legacy_admission(cur,actor,command.instance_id,command.parent_goal_id,write=True)
+            parent=prepared[0][0]
+            if any(g["status"]!="ACTIVE" for g in prepared[0]):
+                raise VersionConflict("goal or ancestor paused, abandoned or changed")
             _version(parent,command.expected_parent_version)
             if parent["depth"] >= _MAX_SUBGOAL_DEPTH:
                 raise VersionConflict("goal decomposition depth limit")
-            if _has_existing_goal_tasks(cur,actor,command.instance_id,command.parent_goal_id):
-                raise VersionConflict("goal decomposition stopped at existing tasks")
-
             # A platform-derived child may extend an earlier validated
             # delegation; a direct parent must have authentic approval.
             cur.execute(
@@ -497,6 +496,7 @@ def derive_weekly_walking_milestone(
             )
             if parent_target is None or command.weekly_walks >= parent_target:
                 raise PermissionDenied("unproven or noncontributing child milestone")
+            require_legacy_admission(cur,actor,prepared)
             title,outcome,criterion = milestone_fields(command.weekly_walks)
             from .goal_decomposition_contracts import verified_count_measure
             cur.execute(
@@ -565,6 +565,9 @@ def derive_weekly_walking_milestone(
                    WHERE receipt_id=%s""",
                 (event_id,result.model_dump_json(),receipt_id),
             )
+            from .workflow_evidence import lock_scope
+            lock_scope(cur,actor.user_id,command.instance_id)
+            require_legacy_admission(cur,actor,prepared)
             return result
 
 

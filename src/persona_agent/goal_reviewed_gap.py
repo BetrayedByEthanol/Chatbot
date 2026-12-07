@@ -29,13 +29,13 @@ def job_pin(cur,uid,iid,operation_id):
     return row["plan_review_id"]
 
 
-def proposal_pin(cur,uid,iid,proposal_id):
+def proposal_job(cur,uid,iid,proposal_id):
     cur.execute(
         """SELECT plan_review_id FROM goal_autonomy_jobs
            WHERE proposal_id=%s AND user_id=%s AND instance_id=%s""",
         (proposal_id,uid,iid))
     row=cur.fetchone()
-    return row["plan_review_id"] if row else None
+    return row
 
 
 def choose_gap(cur,connection,actor,instance_id,epoch):

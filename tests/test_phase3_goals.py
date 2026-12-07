@@ -1576,21 +1576,22 @@ def test_stale_retry_respects_receipt_before_parent_lock(dsn,monkeypatch):
     gateway=FakeSemanticGateway(
         semantic_finding(),callback=advance_parent,
     )
-    original_chain=review_module._locked_active_goal_ancestry
+    import persona_agent.goal_planning as planning
+    original_chain=planning.prepare_legacy_admission
     original_retire=review_module._retire_stale_before_inference
 
-    def pause_review_after_receipt(cur,who,instance_id,parent_id):
-        if who.source_id=="goal.semantic_review.v1":
+    def pause_review_after_receipt(cur,who,instance_id,parent_id,*,write):
+        if write and who.source_id=="goal.semantic_review.v1":
             first_receipt_owned.set()
             assert release_first.wait(12), "review finalization not released"
-        return original_chain(cur,who,instance_id,parent_id)
+        return original_chain(cur,who,instance_id,parent_id,write=write)
 
     def observe_stale_retirement(*args,**kwargs):
         retry_retirement_entered.set()
         return original_retire(*args,**kwargs)
 
     monkeypatch.setattr(
-        review_module,"_locked_active_goal_ancestry",
+        planning,"prepare_legacy_admission",
         pause_review_after_receipt,
     )
     monkeypatch.setattr(
