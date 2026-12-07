@@ -62,7 +62,7 @@ def _feasible_tasks(tasks):
     return len(feasible)==len(tasks)
 
 
-def _context(cur,actor,command,snapshot,captured,goals):
+def _context(cur,actor,command,snapshot,captured):
     # Traverse only current, active contribution edges reached by the existing
     # recursive snapshot. Retired/inactive siblings never become model evidence.
     nodes={snapshot.goal_id:(snapshot.desired_outcome,snapshot.success_criterion,
@@ -149,7 +149,7 @@ def _read(connection,actor,command):
                   snapshot_sha256=digest,latest_review_id=latest)
         if not snapshot.reviewable:
             return base,None,"OWNER_STOP",presence
-        context,reason=_context(cur,actor,command,snapshot,captured,prepared[1])
+        context,reason=_context(cur,actor,command,snapshot,captured)
         return base,context,reason,presence
 
 

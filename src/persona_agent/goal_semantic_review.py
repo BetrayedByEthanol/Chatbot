@@ -104,6 +104,9 @@ def _preview(connection:Connection,actor:TrustedPlatformActor,
                 from .workflow_evidence import lock_scope
                 lineage=_locked_lineage(cur,actor,command.instance_id,proposal["parent_goal_id"],write=False)
                 lock_scope(cur,actor.user_id,command.instance_id)
+                cur.execute("SELECT goal_proposal_evidence_current(%s,%s,%s) AS eligible",
+                            (actor.user_id,command.instance_id,command.proposal_id))
+                proposal["input_evidence_current"]=cur.fetchone()["eligible"]
                 proposal["alignment_current"]=(
                     lineage[0]["version"]==proposal["expected_parent_version"]
                     and goal_alignment(cur,actor.user_id,command.instance_id,

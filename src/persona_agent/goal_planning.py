@@ -309,8 +309,9 @@ def _snapshot(cur,actor,lineage,goals,children,dependency_context,*,ignore_propo
 
 def _encode(snapshot):
     data=snapshot.model_dump(mode="json")
-    # Preserve pre-F8.2 digests when no Task evidence is present. Existing
-    # Task-bearing reviews must be refreshed, never silently reinterpreted.
+    # Optional evidence pins preserve older digests when absent. Existing
+    # reviews that lacked now-relevant Task/report/Procedure facts require
+    # reassessment, never silent reinterpretation.
     for key in ("task_readiness","has_procedure_work"):
         if data[key] is None:
             del data[key]
