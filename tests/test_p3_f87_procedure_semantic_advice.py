@@ -273,3 +273,14 @@ def test_method_context_budget_stops_without_partial_input(dsn,monkeypatch):
     monkeypatch.setattr(advice,"MAX_ITEMS",1)
     result=call(dsn,assess_procedure_method,actor(user),assess_command(dsn,user,instance,variant),NeverInfer())
     assert result.reason_code=="CONTEXT_BUDGET" and result.finding is None
+
+def test_withdrawn_strategy_source_not_sent_to_method_model(dsn):
+    user,instance,conv,goal,template,variant,strategy=linked(dsn)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        source=conn.execute("SELECT source_turn_id FROM goal_strategies WHERE strategy_id=%s",
+                            (strategy,)).fetchone()[0]
+    saved=link_memory(dsn,user,instance,conv,source)
+    cmd=assess_command(dsn,user,instance,variant)
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    result=call(dsn,assess_procedure_method,actor(user),cmd,NeverInfer())
+    assert result.reason_code=="PROCEDURE_CONTEXT_REQUIRED" and result.finding is None

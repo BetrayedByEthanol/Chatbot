@@ -13,7 +13,7 @@ from .goal_plan_semantics import MAX_ITEMS,SemanticMethodStep,SemanticPlanItem
 from .procedure_contribution import _selection,_selection_current,_latest,_required,_current
 from .procedure_state import _definition,_render_plan
 from .runtime import PermissionDenied,VersionConflict
-from .workflow_evidence import current
+from .workflow_evidence import current,source_current
 
 
 class MethodContextUnavailable(ValueError):
@@ -58,6 +58,18 @@ def _pins(rows):
     return tuple((r["run_id"],r["version"],r["status"],r["steps_sha256"]) for r in rows)
 
 
+def _strategy(cur,goal,variant):
+    cur.execute(
+        """SELECT approach,source_conversation_id,source_turn_id FROM goal_strategies
+           WHERE strategy_id=%s AND goal_id=%s AND user_id=%s AND instance_id=%s""",
+        (variant["strategy_id"],goal["goal_id"],goal["user_id"],goal["instance_id"]))
+    strategy=cur.fetchone()
+    if strategy is None or not source_current(cur,goal["user_id"],goal["instance_id"],
+            strategy["source_conversation_id"],strategy["source_turn_id"]):
+        return None
+    return strategy
+
+
 def method_items(cur,actor,goal,variant,*,remaining,run=None,tasks=()):
     """Read materialized steps plus exact selection, revision and evidence.
 
@@ -73,11 +85,7 @@ def method_items(cur,actor,goal,variant,*,remaining,run=None,tasks=()):
     if not _selection_current(cur,variant,selection) or not current(
             cur,uid,iid,"variant",variant["variant_id"],revision):
         raise MethodContextUnavailable()
-    cur.execute(
-        """SELECT approach FROM goal_strategies WHERE strategy_id=%s
-           AND goal_id=%s AND user_id=%s AND instance_id=%s""",
-        (variant["strategy_id"],goal["goal_id"],uid,iid))
-    strategy=cur.fetchone()
+    strategy=_strategy(cur,goal,variant)
     if strategy is None:
         raise MethodContextUnavailable()
     cur.execute(
@@ -235,6 +243,7 @@ def procedure_work_pin(cur,actor,goal,*,remaining):
                                                  variant["current_revision"]),
                 selection_id=str(selection["selection_id"]) if selection else None,
                 selection_current=_selection_current(cur,variant,selection),
+                strategy_source_current=_strategy(cur,goal,variant) is not None,
                 review_id=str(review["review_id"]) if review else None,
                 review_current=_current(cur,variant,goal,selection,review) if _required(variant) else None)
         pins.append(dict(run_id=str(run["run_id"]),run_version=run["version"],
