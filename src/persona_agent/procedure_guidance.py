@@ -23,6 +23,10 @@ from .adaptive_procedure_guidance import (
 from .runtime import PermissionDenied,VersionConflict
 from .workflow_evidence import current as evidence_current
 from .task_state import _graph_read_lock,_graph_lock,_confirmation_state
+from .procedure_navigation import (
+    NAVIGATION_ACTIONS,focused_link,navigation_head,current_review,
+    prepare_navigation,validate_navigation_delivery,accept_navigation,
+)
 
 _FINISHED={"USER_CONFIRMED","VERIFIED","SKIPPED"}
 _TERMINAL={"USER_CONFIRMED","CANCELLED"}
@@ -66,20 +70,8 @@ def _previous(cur,*,user_id,instance_id,conversation_id,turn_id,generation):
 
 
 def _focused_run(cur,*,user_id,instance_id,conversation_id):
-    """Reuse the existing explicit Conversation/ProcedureRun link."""
-    cur.execute(
-        """SELECT r.run_id FROM conversations c
-           JOIN procedure_run_thread_links l ON l.conversation_id=c.conversation_id
-             AND l.thread_id=c.focus_thread_id AND l.user_id=c.user_id AND l.instance_id=c.instance_id
-           JOIN procedure_runs r ON r.run_id=l.run_id AND r.user_id=l.user_id
-             AND r.instance_id=l.instance_id
-           WHERE c.conversation_id=%s AND c.user_id=%s AND c.instance_id=%s
-             AND r.status IN ('ACTIVE','PAUSED','NEEDS_REVIEW')
-           ORDER BY r.run_id LIMIT 2""",
-        (conversation_id,user_id,instance_id),
-    )
-    rows=cur.fetchall()
-    return rows[0]["run_id"] if len(rows)==1 else None
+    link=focused_link(cur,user_id,instance_id,conversation_id)
+    return link["run_id"] if link else None
 
 
 def should_route_guidance(cur,*,user_id,instance_id,conversation_id,turn_id,generation,text):
@@ -349,7 +341,25 @@ def _correct_dialogue(cur,actor,context,scoped,response_id,run,prior,current,out
 
 def apply_guidance(cur,actor,context,scoped,response_id,action):
     if not action.contextual:
-        return _apply_guidance(cur,actor,context,scoped,response_id,action)
+        if action.kind not in NAVIGATION_ACTIONS:
+            return _apply_guidance(cur,actor,context,scoped,response_id,action)
+        # Capture the exact implicit referent before rendering. The same
+        # run/link or prior response must survive the late evidence fence.
+        prior=_previous(cur,user_id=actor.user_id,instance_id=context.instance_id,
+            conversation_id=context.conversation_id,turn_id=context.turn_id,
+            generation=context.selection_generation)
+        link=None
+        if action.title is None and prior is None:
+            link=focused_link(cur,actor.user_id,context.instance_id,context.conversation_id)
+        reference=dict(prior=prior if action.title is None else None,link=link,anchor=None)
+        try:
+            with cur.connection.transaction():
+                result=_apply_guidance(cur,actor,context,scoped,response_id,action,
+                                       navigation_reference=reference)
+                prepare_navigation(cur,actor,context,response_id,action.kind,reference)
+                return result
+        except VersionConflict:
+            return _STALE
     def previous():
         return _previous(cur,user_id=actor.user_id,instance_id=context.instance_id,
             conversation_id=context.conversation_id,turn_id=context.turn_id,
@@ -376,7 +386,7 @@ def apply_guidance(cur,actor,context,scoped,response_id,action):
         return _STALE
 
 
-def _apply_guidance(cur,actor,context,scoped,response_id,action):
+def _apply_guidance(cur,actor,context,scoped,response_id,action,*,navigation_reference=None):
     """Conversation already fences the selected generation/latest turn.
 
     Lock the run before reading steps, and never hold this lock over a model
@@ -389,12 +399,13 @@ def _apply_guidance(cur,actor,context,scoped,response_id,action):
     prior=_previous(cur,user_id=actor.user_id,instance_id=context.instance_id,
         conversation_id=context.conversation_id,turn_id=context.turn_id,
         generation=context.selection_generation)
-    run_id=(_named_run(cur,actor,context.instance_id,action.title) if action.title
-            else prior["run_id"] if prior else None)
-    if run_id is None and action.title is None and action.kind in (
-            "NEXT","REPEAT","BACK","SKIP","CLARIFY"):
-        run_id=_focused_run(cur,user_id=actor.user_id,instance_id=context.instance_id,
-                            conversation_id=context.conversation_id)
+    if navigation_reference is not None and action.title is None:
+        prior=navigation_reference["prior"]
+        link=navigation_reference["link"]
+        run_id=prior["run_id"] if prior else link["run_id"] if link else None
+    else:
+        run_id=(_named_run(cur,actor,context.instance_id,action.title) if action.title
+                else prior["run_id"] if prior else None)
     if run_id is None:
         return _UNBOUND
     # Graph before run: match the existing Task/AGENT lock order.
@@ -442,6 +453,19 @@ def _apply_guidance(cur,actor,context,scoped,response_id,action):
     current=next((s for s in steps if prior and prior["run_id"]==run_id
                   and s["step_id"]==prior["step_id"]),None)
     kind=action.kind
+    # Navigation may reuse a current delivered review, never a stale
+    # execution/approval binding. Named NEXT deliberately resumes execution.
+    review=None
+    if navigation_reference is not None and kind in ("BACK","REPEAT","CLARIFY","CONTINUE_REVIEW"):
+        head=navigation_head(cur,run)
+        review=current_review(cur,run,steps,head)
+        if review is not None:
+            navigation_reference["anchor"]=head["response_id"]
+        # Adjacent review from before migration has no durable cursor;
+        # do not invent one. Stale adjacent versions cannot select a step.
+        if current is not None and (prior["run_version"]!=run["version"]
+                                   or prior["step_version"]!=current["version"]):
+            current=None
 
     if run["status"] in _TERMINAL:
         if run["status"]=="USER_CONFIRMED" and run["runtime_optional_step_id"] is not None:
@@ -502,6 +526,8 @@ def _apply_guidance(cur,actor,context,scoped,response_id,action):
     if run["status"]=="PAUSED":
         _bind(cur,actor,context,response_id,run,"STATUS")
         return f"Procedure '{title}' is paused. Say 'Resume this procedure.' to request resumption."
+    if kind=="CONTINUE_REVIEW" and review is None:
+        return "There is no current delivered review position. Continue the named procedure to see its unresolved step."
     if kind in DIAGNOSTIC_ACTIONS:
         return apply_diagnostic_dialogue(cur,actor,context,scoped,response_id,
                                          run,prior,current,outstanding,action)
@@ -598,9 +624,8 @@ def _apply_guidance(cur,actor,context,scoped,response_id,action):
 
     if outstanding["status"]=="AWAITING_DECISION":
         return branch_prompt(cur,actor,context,response_id,run)
-    if kind=="BACK" or (kind in ("REPEAT","CLARIFY") and prior
-                         and prior["run_id"]==run_id and prior["kind"]=="REVIEW"):
-        anchor=current or outstanding
+    if kind=="BACK" or kind=="CONTINUE_REVIEW" or (kind in ("REPEAT","CLARIFY") and review is not None):
+        anchor=review or outstanding
         target=anchor
         if kind=="BACK":
             target=next((s for s in reversed(steps) if s["position"]<anchor["position"]
@@ -678,6 +703,8 @@ def bind_delivered_guidance(cur,actor,row,dependency_contexts):
     run=_run(cur,actor,row["instance_id"],binding["run_id"])
     if run["version"]!=binding["run_version"]:
         return
+    if not validate_navigation_delivery(cur,run,binding):
+        return
     if (binding["kind"] not in ("PAUSE","CANCEL","STATUS")
             and not evidence_current(cur,actor.user_id,row["instance_id"],"run_base",run["run_id"])):
         return
@@ -737,10 +764,11 @@ def bind_delivered_guidance(cur,actor,row,dependency_contexts):
             return
         binding["run_version"]=result.version
         binding["step_version"]=result.step_version
+    accept_navigation(cur,binding)
     cur.execute(
         """UPDATE procedure_guidance_responses SET bound_at=clock_timestamp(),
-                  run_version=%s,step_version=%s
+                  run_version=%s,step_version=%s,navigation_revision=%s
            WHERE response_id=%s AND user_id=%s AND instance_id=%s AND bound_at IS NULL""",
-        (binding["run_version"],binding["step_version"],row["response_id"],
-         actor.user_id,row["instance_id"]),
+        (binding["run_version"],binding["step_version"],binding["navigation_revision"],
+         row["response_id"],actor.user_id,row["instance_id"]),
     )
