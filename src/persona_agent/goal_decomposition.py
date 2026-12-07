@@ -16,7 +16,7 @@ from .goal_decomposition_contracts import (
     proven_count_milestone,verified_count_measure,proposal_digest,
 )
 from .goal_state import (
-    _MAX_CHILDREN,_MAX_SUBGOAL_DEPTH,_locked_active_goal_ancestry,_has_existing_goal_tasks,
+    _MAX_CHILDREN,_MAX_SUBGOAL_DEPTH,
     _read_selected,
     _publish,_selected,
 )
@@ -196,10 +196,13 @@ def propose_derived_subgoal(
                            if background else None)
             gap_prepared=prepare_gap(cur,actor,command.instance_id,command.parent_goal_id,
                                      gap_review_id,write=True)
-            parent=(gap_prepared[0][0] if gap_prepared is not None else
-                    _locked_active_goal_ancestry(cur,actor,command.instance_id,command.parent_goal_id))
-            if gap_review_id is not None and parent["status"]!="ACTIVE":
-                raise VersionConflict("reviewed Goal gap parent inactive")
+            from .goal_planning import prepare_legacy_admission,require_legacy_admission
+            legacy_prepared=(prepare_legacy_admission(cur,actor,command.instance_id,
+                command.parent_goal_id,write=True) if gap_prepared is None else None)
+            prepared=gap_prepared if gap_prepared is not None else legacy_prepared
+            parent=prepared[0][0]
+            if any(g["status"]!="ACTIVE" for g in prepared[0]):
+                raise VersionConflict("goal or ancestor paused, abandoned or changed")
             if parent["version"]!=command.expected_parent_version:
                 raise VersionConflict("parent version changed")
             if parent["depth"]>=_MAX_SUBGOAL_DEPTH:
@@ -207,8 +210,8 @@ def propose_derived_subgoal(
             if parent["created_event_id"]!=command.source_parent_event_id:
                 raise PermissionDenied("stale or forged parent source event")
             _authorized_lineage(cur,actor,command.instance_id,parent)
-            if _has_existing_goal_tasks(cur,actor,command.instance_id,command.parent_goal_id):
-                raise VersionConflict("goal decomposition stopped at existing tasks")
+            if legacy_prepared is not None:
+                require_legacy_admission(cur,actor,legacy_prepared,leaf_only=background)
 
             cur.execute("SELECT 1 FROM goal_records WHERE goal_id=%s",
                         (command.proposed_goal_id,))
@@ -383,7 +386,15 @@ def propose_derived_subgoal(
                     proposed_goal_id=command.proposed_goal_id,
                     evidence_ids=evidence_ids,evidence_goal_id=command.parent_goal_id,
                     gap_prepared=gap_prepared,gap_review_id=gap_review_id,
+                    legacy_prepared=legacy_prepared,
                 )
+            else:
+                # The parent UPDATE lock serializes new Tasks, linked run
+                # starts and coverage reviews. Recheck source/currentness
+                # after publishing under the existing late Memory fence.
+                from .workflow_evidence import lock_scope
+                lock_scope(cur,actor.user_id,command.instance_id)
+                require_legacy_admission(cur,actor,legacy_prepared)
             return result
 
 

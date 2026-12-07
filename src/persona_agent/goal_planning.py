@@ -64,7 +64,7 @@ def _subtree(cur,actor,instance_id,goal_id):
     return children
 
 
-def _prepare(cur,actor,instance_id,goal_id,*,write):
+def _prepare(cur,actor,instance_id,goal_id,*,write,include_subtree=True):
     # Shared Task/relationship graph, one sorted Goal union (ancestry,
     # bounded subtree, transitive prerequisites), then Memory. Never hold
     # a Goal row and acquire a second, unsorted branch or Operation lock.
@@ -73,10 +73,10 @@ def _prepare(cur,actor,instance_id,goal_id,*,write):
     chain=_read_lineage(cur,actor,instance_id,goal_id)
     root=chain[-1]["goal_id"]
     edges,prerequisites=_dependency_edges(cur,actor.user_id,instance_id,root)
-    subtree=_subtree(cur,actor,instance_id,goal_id)
+    subtree=_subtree(cur,actor,instance_id,goal_id) if include_subtree else {goal_id:()}
     lineage,goals=_lock_lineage_with_goals(cur,actor,instance_id,chain,write=write,
         additional_ids=(*subtree,*prerequisites))
-    if _subtree(cur,actor,instance_id,goal_id)!=subtree:
+    if include_subtree and _subtree(cur,actor,instance_id,goal_id)!=subtree:
         raise VersionConflict("Goal planning branches changed; reread")
     if any(goals[child]["parent_goal_id"]!=parent
            or goals[child]["depth"]!=goals[parent]["depth"]+1
@@ -105,6 +105,60 @@ def _work(cur,goal,*,ignore_proposal_id=None):
     work=cur.fetchone()
     work["existing_work"]=work["existing_tasks"] or work["existing_procedures"]
     return work
+
+
+def prepare_legacy_admission(cur,actor,instance_id,goal_id,*,write):
+    """Use existing graph and sorted Goal locks without scanning a subtree.
+
+    Legacy trusted local evaluators retain their bounded sibling-candidate
+    policy. Background fallback is restricted to an unreviewed empty leaf.
+    """
+    return _prepare(cur,actor,instance_id,goal_id,write=write,include_subtree=False)
+
+
+def require_legacy_admission(cur,actor,prepared,*,leaf_only=False,ignore_proposal_id=None):
+    """No-review derived admission, never an execution grant.
+
+    Caller owns the selected persona, graph and sorted Goal locks. For a
+    write, repeat under the late Memory fence; structural checks are already
+    serialized by the parent UPDATE lock. A new review never becomes an
+    implicit gap pin, even if its approval is later withdrawn.
+    """
+    lineage,goals,_,(root,edges,prerequisites,_)=prepared
+    goal=lineage[0]
+    if any(g["status"]!="ACTIVE" for g in lineage):
+        raise VersionConflict("goal or ancestor paused, abandoned or changed")
+    if goal["depth"]>=_MAX_SUBGOAL_DEPTH:
+        raise VersionConflict("goal decomposition depth limit")
+    cur.execute(
+        """SELECT 1 FROM goal_plan_reviews
+           WHERE goal_id=%s AND user_id=%s AND instance_id=%s LIMIT 1""",_scope(goal))
+    if cur.fetchone() is not None:
+        raise VersionConflict("goal decomposition requires current reviewed Goal gap")
+    work=_work(cur,goal,ignore_proposal_id=ignore_proposal_id)
+    if work["existing_tasks"]:
+        raise VersionConflict("goal decomposition stopped at existing tasks")
+    if work["existing_procedures"]:
+        raise VersionConflict("goal decomposition stopped at existing Procedure work")
+    if leaf_only and (work["children"] or work["pending_review"]):
+        raise VersionConflict("legacy Goal evaluation requires an unreviewed empty leaf")
+    if leaf_only:
+        from .goal_cycle_contracts import calendar_count_measure
+        _,timezone=calendar_count_measure(goal["desired_outcome"],goal["success_criterion"])
+        if timezone!="UTC":
+            raise VersionConflict("local recurring planner owns occurrences")
+    cur.execute("SELECT clock_timestamp() AS now")
+    if not _within_window(lineage,cur.fetchone()["now"]):
+        raise VersionConflict("goal decomposition outside approved window")
+    decision,reason,_=goal_alignment(cur,actor.user_id,goal["instance_id"],goal["goal_id"])
+    if decision!="ELIGIBLE":
+        raise VersionConflict("Goal evaluation contribution requires reassessment: "+reason)
+    dependency=_project_readiness(cur,actor,root,edges,prerequisites,goals)
+    if dependency.state not in ("NO_PREREQUISITES","SATISFIED"):
+        raise VersionConflict("Goal dependencies not satisfied: "+dependency.reason)
+    report_id=_latest_evidence_id(cur,goal)
+    if report_id is not None and not _pins_current(cur,goal,(report_id,)):
+        raise VersionConflict("Goal evaluation evidence invalidated")
 
 
 def _task_readiness(cur,actor,lineage,dependency,now,work,projections,context=None):

@@ -21,7 +21,7 @@ from .goal_semantic_review_contracts import (
     ReviewSubgoalCommand,SemanticSubgoalFinding,SemanticSubgoalReviewResult,
 )
 from .goal_state import (
-    _MAX_CHILDREN,_MAX_SUBGOAL_DEPTH,_locked_active_goal_ancestry,_has_existing_goal_tasks,
+    _MAX_CHILDREN,_MAX_SUBGOAL_DEPTH,
     _publish,_selected,
 )
 from .lifecycle import TrustedPlatformActor
@@ -86,8 +86,9 @@ def _preview(connection:Connection,actor:TrustedPlatformActor,
             proposal=cur.fetchone()
             if proposal is None:
                 raise PermissionDenied("semantic proposal outside persona scope")
-            from .goal_reviewed_gap import proposal_pin,prepare_gap,check_gap
-            gap_review_id=proposal_pin(cur,actor.user_id,command.instance_id,command.proposal_id)
+            from .goal_reviewed_gap import proposal_job,prepare_gap,check_gap
+            job=proposal_job(cur,actor.user_id,command.instance_id,command.proposal_id)
+            gap_review_id=job["plan_review_id"] if job else None
             proposal["reviewed_gap_current"]=True
             proposal["alignment_current"]=True
             if gap_review_id is not None and proposal["status"]=="PENDING_REVIEW":
@@ -99,18 +100,20 @@ def _preview(connection:Connection,actor:TrustedPlatformActor,
                 except VersionConflict:
                     proposal["reviewed_gap_current"]=False
             elif proposal["status"]=="PENDING_REVIEW":
-                from .goal_outcome import _locked_lineage
-                from .goal_alignment import goal_alignment
+                from .goal_planning import prepare_legacy_admission,require_legacy_admission
                 from .workflow_evidence import lock_scope
-                lineage=_locked_lineage(cur,actor,command.instance_id,proposal["parent_goal_id"],write=False)
+                legacy=prepare_legacy_admission(cur,actor,command.instance_id,proposal["parent_goal_id"],write=False)
                 lock_scope(cur,actor.user_id,command.instance_id)
                 cur.execute("SELECT goal_proposal_evidence_current(%s,%s,%s) AS eligible",
                             (actor.user_id,command.instance_id,command.proposal_id))
                 proposal["input_evidence_current"]=cur.fetchone()["eligible"]
-                proposal["alignment_current"]=(
-                    lineage[0]["version"]==proposal["expected_parent_version"]
-                    and goal_alignment(cur,actor.user_id,command.instance_id,
-                                       proposal["parent_goal_id"])[0]=="ELIGIBLE")
+                try:
+                    if legacy[0][0]["version"]!=proposal["expected_parent_version"]:
+                        raise VersionConflict("parent version changed")
+                    require_legacy_admission(cur,actor,legacy,leaf_only=job is not None,
+                                             ignore_proposal_id=command.proposal_id)
+                except VersionConflict:
+                    proposal["alignment_current"]=False
             return dict(proposal)
 
 
@@ -277,8 +280,9 @@ def _retire_stale_before_inference(
                 return saved
 
             _selected(cur,actor,command)
-            from .goal_reviewed_gap import proposal_pin,prepare_gap
-            gap_review_id=proposal_pin(cur,actor.user_id,command.instance_id,command.proposal_id)
+            from .goal_reviewed_gap import proposal_job,prepare_gap
+            job=proposal_job(cur,actor.user_id,command.instance_id,command.proposal_id)
+            gap_review_id=job["plan_review_id"] if job else None
             gap_prepared=None
             if gap_review_id is not None:
                 cur.execute(
@@ -302,8 +306,9 @@ def _retire_stale_before_inference(
                 binding=cur.fetchone()
                 if binding is None:
                     raise PermissionDenied("proposal outside persona scope")
-                from .goal_outcome import _locked_lineage
-                parent=_locked_lineage(cur,actor,command.instance_id,binding["parent_goal_id"],write=True)[0]
+                from .goal_planning import prepare_legacy_admission
+                legacy_prepared=prepare_legacy_admission(cur,actor,command.instance_id,binding["parent_goal_id"],write=True)
+                parent=legacy_prepared[0][0]
             if parent is None:
                 raise PermissionDenied("proposal parent outside persona scope")
             cur.execute(
@@ -345,8 +350,15 @@ def _retire_stale_before_inference(
                         reason="PLAN_REVIEW_INVALIDATED"
                 else:
                     from .goal_alignment import goal_alignment
+                    from .goal_planning import require_legacy_admission
                     if goal_alignment(cur,actor.user_id,command.instance_id,parent["goal_id"])[0]!="ELIGIBLE":
                         reason="PARENT_ALIGNMENT_REASSESSMENT"
+                    else:
+                        try:
+                            require_legacy_admission(cur,actor,legacy_prepared,leaf_only=job is not None,
+                                                     ignore_proposal_id=command.proposal_id)
+                        except VersionConflict:
+                            reason="PLAN_ADMISSION_INVALIDATED"
             if reason is None:
                 # Preview changed between read and locked recheck: abort,
                 # rolling back the newly claimed receipt rather than leaving
@@ -451,12 +463,18 @@ def review_pending_subgoal(
                 return result
 
             _selected(cur,actor,command)
-            from .goal_reviewed_gap import proposal_pin,prepare_gap
-            gap_review_id=proposal_pin(cur,actor.user_id,command.instance_id,command.proposal_id)
+            from .goal_reviewed_gap import proposal_job,prepare_gap
+            job=proposal_job(cur,actor.user_id,command.instance_id,command.proposal_id)
+            gap_review_id=job["plan_review_id"] if job else None
             gap_prepared=prepare_gap(cur,actor,command.instance_id,proposal["parent_goal_id"],
                                      gap_review_id,write=True)
-            parent=(gap_prepared[0][0] if gap_prepared is not None else
-                    _locked_active_goal_ancestry(cur,actor,command.instance_id,proposal["parent_goal_id"]))
+            from .goal_planning import prepare_legacy_admission,require_legacy_admission
+            legacy_prepared=(prepare_legacy_admission(cur,actor,command.instance_id,
+                proposal["parent_goal_id"],write=True) if gap_prepared is None else None)
+            prepared=gap_prepared if gap_prepared is not None else legacy_prepared
+            parent=prepared[0][0]
+            if any(g["status"]!="ACTIVE" for g in prepared[0]):
+                raise VersionConflict("goal or ancestor paused, abandoned or changed")
             _authorized_lineage(cur,actor,command.instance_id,parent)
             cur.execute(
                 """SELECT * FROM goal_subgoal_proposals
@@ -490,6 +508,12 @@ def review_pending_subgoal(
                                          ignore_proposal_id=command.proposal_id)
                 except VersionConflict:
                     stale=True
+            if legacy_prepared is not None and not stale:
+                try:
+                    require_legacy_admission(cur,actor,legacy_prepared,leaf_only=job is not None,
+                                             ignore_proposal_id=command.proposal_id)
+                except VersionConflict:
+                    stale=True
             if not stale:
                 # The original candidate's parent version alone cannot
                 # establish current contribution through deeper ancestors.
@@ -500,8 +524,7 @@ def review_pending_subgoal(
             final_decision="SUPERSEDED" if stale else decision
             accepted_event=None
             if final_decision=="ACCEPTED":
-                if (parent["depth"]>=_MAX_SUBGOAL_DEPTH
-                        or _has_existing_goal_tasks(cur,actor,command.instance_id,parent["goal_id"])):
+                if parent["depth"]>=_MAX_SUBGOAL_DEPTH:
                     final_decision="DEFERRED"
                 else:
                     cur.execute(
