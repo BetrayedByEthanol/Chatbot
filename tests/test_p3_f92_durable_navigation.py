@@ -7,7 +7,7 @@ psycopg=pytest.importorskip("psycopg")
 from persona_agent.conversation import acknowledge_text_delivery
 from persona_agent.procedure_navigation import read_procedure_navigation
 from persona_agent.procedure_state import publish_shared_procedure
-from persona_agent.runtime import VersionConflict
+from persona_agent.conversation_contracts import InvalidatedResponse
 from test_phase3_procedures import actor,call,publication
 from test_phase3_runs import record
 from test_mvp06b_guided_procedures import (
@@ -172,18 +172,26 @@ def test_focused_link_is_pinned_before_delivery(dsn):
             (pending.response_id,)).fetchone()
         assert pin[0] is not None and pin[1:]==(0,None)
     invalidate(dsn,user,instance,saved,"EXPIRE")
-    # Conversation may reject the stale offer outright rather than retain
-    # historical delivery. Neither case may bind it or instruct the step.
-    try:
+    # The Conversation owner's broad historical evidence fence rejects
+    # this stale response before the navigation delivery callback. This is
+    # not a ProcedureRun version conflict and must not be silently ignored.
+    with pytest.raises(InvalidatedResponse,match="response evidence no longer current"):
         call(dsn,acknowledge_text_delivery,actor(user),pending.response_id)
-    except VersionConflict:
-        pass
     assert navigation(dsn,user,instance,run).revision==0
     assert view(dsn,user,instance,run).steps[0].status=="NOT_STARTED"
     with psycopg.connect(dsn,autocommit=True) as conn:
         assert conn.execute(
             "SELECT bound_at,navigation_revision FROM procedure_guidance_responses WHERE response_id=%s",
             (pending.response_id,)).fetchone()==(None,None)
+        assert conn.execute(
+            "SELECT delivery_status,delivered_at FROM conversation_responses WHERE response_id=%s",
+            (pending.response_id,)).fetchone()==("GENERATED",None)
+    # A fresh explicit named instruction is still eligible. Rejecting
+    # the stale implicit offer must not block unrelated valid recovery.
+    _,fresh=answer(dsn,user,instance,conv,CONTINUE)
+    assert "Step 1" in fresh.text
+    assert navigation(dsn,user,instance,run).revision==1
+    assert view(dsn,user,instance,run).steps[0].status=="INSTRUCTED"
 
 
 def test_pure_task_bound_review_does_not_stale_goal_coverage(dsn):
