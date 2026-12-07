@@ -226,7 +226,8 @@ def _validate_guidance_approval(cur,actor,cmd,source):
         if (action.kind!="CONFIRM_CORRECTION" or prior["kind"]!="CORRECTION"
                 or prior["step_id"]!=cmd.step_id or prior["step_version"]!=step["version"]
                 or cmd.expected_step_version!=step["version"] or step["executor"]!="USER"
-                or step["status"]!="USER_REPORTED_DONE"
+                or step["status"] not in ("USER_REPORTED_DONE","USER_CONFIRMED")
+                or (step["status"]=="USER_CONFIRMED" and not _confirmed_review_current(cur,run,step,prior))
                 or step["last_step_event_id"]!=cmd.superseded_step_event_id
                 or proposal is None or proposal.kind!="CORRECTION" or proposal.detail!=cmd.reason
                 or cmd.evidence_turn_id!=prior["turn_id"] or cmd.evidence_quote!=prior["prior_input"]
@@ -296,25 +297,49 @@ def _correction_challenge(step,reason):
             "No progress has changed yet.")
 
 
+def _confirmed_review_current(cur,run,step,binding):
+    """Exact delivered review head, not an arbitrary earlier step reference."""
+    head=navigation_head(cur,run)
+    if head is None:
+        return False
+    anchor=(binding["response_id"] if binding["kind"]=="REVIEW"
+            else binding["navigation_anchor_response_id"])
+    if anchor!=head["response_id"]:
+        return False
+    selected=current_review(cur,run,_steps(cur,run),head)
+    return (selected is not None and selected["step_id"]==step["step_id"]
+            and selected["version"]==step["version"])
+
+
 def _correct_dialogue(cur,actor,context,scoped,response_id,run,prior,current,outstanding,action):
     from .procedure_run_state import _correct_step_apply,_run
     from .workflow_evidence import lock_scope,require_command_source
     if (run["status"] not in ("ACTIVE","NEEDS_REVIEW") or prior is None
-            or prior["run_version"]!=run["version"] or current is None or outstanding is None
-            or current["step_id"]!=outstanding["step_id"] or prior["step_version"]!=current["version"]
-            or current["executor"]!="USER" or current["status"]!="USER_REPORTED_DONE"
+            or prior["run_id"]!=run["run_id"] or prior["run_version"]!=run["version"] or current is None
+            or prior["step_version"]!=current["version"]
+            or current["executor"]!="USER" or current["status"] not in ("USER_REPORTED_DONE","USER_CONFIRMED")
             or current["last_step_event_id"] is None
             or scoped["turn_at"]>prior["prior_at"]+timedelta(days=1)):
         return "I need the current delivered completion report before correcting it. Continue the named procedure."
+    confirmed=current["status"]=="USER_CONFIRMED"
+    if not confirmed and (outstanding is None or current["step_id"]!=outstanding["step_id"]):
+        return "Request the current completion report before proposing a correction."
     if action.kind=="CORRECTION":
-        if prior["kind"]!="REPORT":
-            return "Request the current completion report before proposing a correction."
+        if prior["kind"]!=("REVIEW" if confirmed else "REPORT"):
+            return "Request a delivered review of the confirmed step or the current completion report before proposing a correction."
         lock_scope(cur,actor.user_id,context.instance_id)
+        if confirmed and not _confirmed_review_current(cur,run,current,prior):
+            return _STALE
         cur.execute("SELECT response_lineage_current(%s,%s,%s) AS eligible",
                     (prior["response_id"],actor.user_id,context.instance_id))
         if not cur.fetchone()["eligible"]:
             return _STALE
         _bind(cur,actor,context,response_id,run,"CORRECTION",current)
+        if confirmed:
+            cur.execute(
+                """UPDATE procedure_guidance_responses SET navigation_anchor_response_id=%s
+                   WHERE response_id=%s AND user_id=%s AND instance_id=%s""",
+                (prior["response_id"],response_id,actor.user_id,context.instance_id))
         return _correction_challenge(current,action.detail)
     proposal=parse_guidance(prior["prior_input"])
     if prior["kind"]!="CORRECTION" or proposal is None or proposal.kind!="CORRECTION":
@@ -328,6 +353,14 @@ def _correct_dialogue(cur,actor,context,scoped,response_id,run,prior,current,out
             _owner_command(cur,actor,cmd,"correct",_correct_step_apply,approval=True)
             lock_scope(cur,actor.user_id,context.instance_id)
             require_command_source(cur,actor,cmd)
+            # The owner correction already changed the run/step versions;
+            # recheck the original review source without demanding old versions.
+            if confirmed:
+                from .procedure_navigation import _sources_current
+                head=navigation_head(cur,run)
+                if (head is None or head["response_id"]!=prior["navigation_anchor_response_id"]
+                        or not _sources_current(cur,run,head)):
+                    raise VersionConflict("correction review withdrawn")
             cur.execute("SELECT response_lineage_current(%s,%s,%s) AS eligible",
                         (prior["response_id"],actor.user_id,context.instance_id))
             if not cur.fetchone()["eligible"]:
@@ -531,6 +564,29 @@ def _apply_guidance(cur,actor,context,scoped,response_id,action,*,navigation_ref
     if kind in DIAGNOSTIC_ACTIONS:
         return apply_diagnostic_dialogue(cur,actor,context,scoped,response_id,
                                          run,prior,current,outstanding,action)
+    if kind=="BACK" or kind=="CONTINUE_REVIEW" or (kind in ("REPEAT","CLARIFY") and review is not None):
+        anchor=review or outstanding
+        selected=[s for s in steps if s["status"] not in ("SKIPPED","AWAITING_DECISION")]
+        if not selected:
+            return "There is no selected step available for review. No instruction was issued."
+        target=anchor
+        if kind=="BACK":
+            target=next((s for s in reversed(selected)
+                         if anchor is None or s["position"]<anchor["position"]),
+                        anchor)
+        if target is None:
+            return "There is no earlier selected step. No instruction was issued."
+        if target["status"] in ("SKIPPED","AWAITING_DECISION"):
+            return "This optional step is not on the current executable path. No instruction was issued."
+        from .procedure_navigation import _step_source_current
+        if not _step_source_current(cur,run,target):
+            return "The recorded step evidence requires reassessment. No step was changed."
+        blocked=blocked_instruction()
+        if blocked is not None:
+            return blocked
+        _bind(cur,actor,context,response_id,run,"REVIEW",target)
+        boundary="There is no earlier selected step.\n" if kind=="BACK" and target==anchor else ""
+        return boundary+_guide_text(target,review=True)+"\nReview only; recorded progress is unchanged."
     if outstanding is None:
         _bind(cur,actor,context,response_id,run,"STATUS")
         if any(s["status"]=="SKIPPED" for s in steps):
@@ -624,23 +680,10 @@ def _apply_guidance(cur,actor,context,scoped,response_id,action,*,navigation_ref
 
     if outstanding["status"]=="AWAITING_DECISION":
         return branch_prompt(cur,actor,context,response_id,run)
-    if kind=="BACK" or kind=="CONTINUE_REVIEW" or (kind in ("REPEAT","CLARIFY") and review is not None):
-        anchor=review or outstanding
-        target=anchor
-        if kind=="BACK":
-            target=next((s for s in reversed(steps) if s["position"]<anchor["position"]
-                         and s["status"] not in ("SKIPPED","AWAITING_DECISION")),anchor)
-        if target["status"] in ("SKIPPED","AWAITING_DECISION"):
-            return "This optional step is not on the current executable path. No instruction was issued."
-        from .procedure_navigation import _step_source_current
-        if not _step_source_current(cur,run,target):
-            return "The recorded step evidence requires reassessment. No step was changed."
-        blocked=blocked_instruction()
-        if blocked is not None:
-            return blocked
-        _bind(cur,actor,context,response_id,run,"REVIEW",target)
-        boundary="There is no earlier selected step.\n" if kind=="BACK" and target==anchor else ""
-        return boundary+_guide_text(target,review=True)+"\nReview only; recorded progress is unchanged."
+    if kind=="SKIP" and (outstanding["executor"]=="AGENT"
+            or outstanding["status"]=="USER_REPORTED_DONE"
+            or outstanding["step_id"]==run["runtime_optional_step_id"]):
+        return "Skipping cannot complete this step. Use the existing completion check, authorized execution, or explicit optional-step decision."
     if outstanding["status"]=="USER_REPORTED_DONE" and outstanding["executor"]=="USER":
         _bind(cur,actor,context,response_id,run,"REPORT",outstanding)
         return _report_text(outstanding)
@@ -728,6 +771,17 @@ def bind_delivered_guidance(cur,actor,row,dependency_contexts):
         if step["version"]!=binding["step_version"]:
             return
         from .procedure_runtime_branch import branch_state
+        if binding["kind"]=="CORRECTION" and step["status"]=="USER_CONFIRMED":
+            from .workflow_evidence import lock_scope
+            lock_scope(cur,actor.user_id,row["instance_id"])
+            if not _confirmed_review_current(cur,run,step,binding):
+                return
+        if binding["kind"]=="REVIEW":
+            from .procedure_navigation import _step_source_current
+            from .workflow_evidence import lock_scope
+            lock_scope(cur,actor.user_id,row["instance_id"])
+            if not _step_source_current(cur,run,step):
+                return
         if binding["kind"] in BRANCH_BINDINGS:
             # Decision questions/challenges are NOT instructions for the
             # optional step. Bind pending choices only while their prefix

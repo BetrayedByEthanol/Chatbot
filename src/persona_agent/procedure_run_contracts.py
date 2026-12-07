@@ -150,7 +150,7 @@ class ProcedureRunStepView(BaseModel):
     last_step_event_id: UUID | None
     evidence_current: bool = True
     # Neither an instruction nor a user report is verified external execution.
-    independently_verified: Literal[False] = False
+    independently_verified: bool = False
 
 
 class ProcedureRunThreadLink(BaseModel):
