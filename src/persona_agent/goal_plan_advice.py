@@ -1,0 +1,173 @@
+"""Explicit, read-only contextual Goal plan advice on exact owner evidence.
+
+No new ordinary-turn inference, background job, grant or authoritative model
+decision. Existing ReviewGoalPlanCommand is the independent approval boundary.
+"""
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel,ConfigDict,Field
+from psycopg.rows import dict_row
+
+from .conversation import _require_actor
+from .goal_state import _selected
+from .goal_planning import _prepare,_snapshot,_latest,_encode,_digest
+from .goal_plan_semantics import (
+    MAX_ITEMS,MAX_CONTEXT_CHARS,Recommendation,SemanticPlanItem,SemanticPlanReport,
+    SemanticPlanContext,SemanticPlanFinding,encode_context,context_digest,evaluate_context,
+)
+from .operation_contracts import require_idle
+from .runtime import VersionConflict
+from .workflow_evidence import lock_scope
+
+
+class AssessGoalPlanCommand(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    instance_id:UUID
+    goal_id:UUID
+    expected_generation:int=Field(ge=1)
+    snapshot_sha256:str=Field(pattern=r"^[0-9a-f]{64}$")
+    expected_previous_review_id:UUID|None=None
+
+
+class GoalPlanAdvice(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    goal_id:UUID
+    goal_version:int
+    snapshot_sha256:str
+    latest_review_id:UUID|None
+    context_sha256:str|None=None
+    model_id:str|None=None
+    finding:SemanticPlanFinding|None=None
+    recommendation:Recommendation
+    reason_code:Literal["MODEL_ADVICE","OWNER_STOP","PROCEDURE_CONTEXT_REQUIRED",
+                        "TASK_CONTEXT_UNRESOLVED","CONTEXT_BUDGET"]
+    parent_outcome_assessed:Literal[False]=False
+    dispatch_authorized:Literal[False]=False
+    approval_required:Literal[True]=True
+
+
+def _feasible_tasks(tasks):
+    """Conservative path through known USER dependencies, no new authority."""
+    feasible={t.task_id for t in tasks if t.effective_completion or t.actionable}
+    waiting={t.task_id:t for t in tasks
+             if t.executor=="USER" and t.status=="PLANNED" and not t.needs_reassessment
+             and t.blockers==("PREREQUISITE_NOT_CONFIRMED",) and t.unmet_dependencies}
+    # Each iteration grows a bounded set; unknown/blocked dependencies stay out.
+    for _ in range(len(waiting)):
+        new={key for key,t in waiting.items() if set(t.unmet_dependencies)<=feasible}
+        if new<=feasible:
+            break
+        feasible.update(new)
+    return len(feasible)==len(tasks)
+
+
+def _context(cur,actor,command,snapshot,captured):
+    # Traverse only current, active contribution edges reached by the existing
+    # recursive snapshot. Retired/inactive siblings never become model evidence.
+    nodes={snapshot.goal_id:(snapshot.desired_outcome,snapshot.success_criterion,
+                             snapshot.latest_parent_report_id)}
+    children={}
+    items=[]
+    pending=[snapshot.goal_id]
+    for gid in pending:
+        plan=captured["plans"].get(gid)
+        children[gid]=[]
+        if plan is None:
+            continue
+        for b in plan.branches:
+            if b.status!="ACTIVE" or b.contribution_state=="RETIRED":
+                continue
+            if (b.alignment_reason!="VALIDATED" or b.contribution_state not in ("CURRENT","DELEGATED_CURRENT")
+                or b.planning_state not in ("EXISTING_WORK_REVIEW","REVIEW_LEAF","REVIEW_SUBPLAN")):
+                return None,"OWNER_STOP"
+            nodes[b.goal_id]=(b.desired_outcome,b.success_criterion,b.latest_report_id)
+            children[gid].append(b.goal_id)
+            pending.append(b.goal_id)
+            items.append(SemanticPlanItem(kind="BRANCH",entity_id=b.goal_id,parent_goal_id=gid,
+                description=b.desired_outcome,criterion=b.success_criterion,
+                parent_outcome=nodes[gid][0],parent_criterion=nodes[gid][1],status=b.status))
+    if any(captured["procedures"].get(gid) for gid in nodes):
+        # A run's existence alone supplies no method feasibility/semantic proof.
+        return None,"PROCEDURE_CONTEXT_REQUIRED"
+    tasks=[t for gid in nodes for t in captured["tasks"].get(gid,())]
+    if len(items)+len(tasks)>MAX_ITEMS:
+        return None,"CONTEXT_BUDGET"
+    if any(t.needs_reassessment or "SOURCE_EVIDENCE_REQUIRES_REASSESSMENT" in t.blockers for t in tasks):
+        return None,"TASK_CONTEXT_UNRESOLVED"
+    if not _feasible_tasks(tasks):
+        return None,"TASK_CONTEXT_UNRESOLVED"
+    for t in tasks:
+        items.append(SemanticPlanItem(kind="TASK",entity_id=t.task_id,parent_goal_id=t.goal_id,
+            description=t.action_description,criterion=t.completion_criterion,
+            parent_outcome=nodes[t.goal_id][0],parent_criterion=nodes[t.goal_id][1],
+            executor=t.executor,status=t.status,evidence_requirement=t.evidence_requirement,
+            actionable=t.actionable,effective_completion=t.effective_completion,
+            independently_verified=t.independently_verified,blockers=t.blockers,
+            unmet_dependencies=t.unmet_dependencies))
+    reports=[]
+    for gid,(_,_,report_id) in nodes.items():
+        if report_id is None:
+            continue
+        cur.execute(
+            """SELECT evidence_kind,source_quote FROM goal_evidence
+               WHERE goal_id=%s AND user_id=%s AND instance_id=%s AND evidence_id=%s""",
+            (gid,actor.user_id,command.instance_id,report_id))
+        report=cur.fetchone()
+        if report is None:
+            raise VersionConflict("semantic planning report changed")
+        reports.append(SemanticPlanReport(goal_id=gid,evidence_id=report_id,
+            kind=report["evidence_kind"],user_reported_quote=report["source_quote"]))
+    coverage=bool(tasks) and all(captured["tasks"].get(gid) for gid in nodes if not children[gid])
+    context=SemanticPlanContext(goal_id=snapshot.goal_id,desired_outcome=snapshot.desired_outcome,
+        success_criterion=snapshot.success_criterion,next_review=snapshot.next_review,
+        additional_branch_candidate=snapshot.additional_branch_candidate,
+        coverage_supported=coverage,items=tuple(items),reports=tuple(reports))
+    if len(encode_context(context))>MAX_CONTEXT_CHARS:
+        return None,"CONTEXT_BUDGET"
+    return context,"MODEL_ADVICE"
+
+
+def _read(connection,actor,command):
+    with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
+        _selected(cur,actor,command)
+        if actor.application_session_id is not None:
+            from .application_auth import check_application_actor
+            check_application_actor(cur,actor,command.instance_id,command.expected_generation)
+        cur.execute("SELECT presence_revision FROM persona_selection WHERE user_id=%s",(actor.user_id,))
+        presence=cur.fetchone()["presence_revision"]
+        prepared=_prepare(cur,actor,command.instance_id,command.goal_id,write=False)
+        lock_scope(cur,actor.user_id,command.instance_id)
+        captured={"tasks":{},"plans":{},"procedures":{}}
+        snapshot=_snapshot(cur,actor,*prepared,context=captured)
+        digest=_digest(_encode(snapshot))
+        row=_latest(cur,prepared[0][0])
+        latest=row["review_id"] if row else None
+        if digest!=command.snapshot_sha256 or latest!=command.expected_previous_review_id:
+            raise VersionConflict("semantic planning snapshot or review head changed")
+        base=dict(goal_id=snapshot.goal_id,goal_version=snapshot.goal_version,
+                  snapshot_sha256=digest,latest_review_id=latest)
+        if not snapshot.reviewable:
+            return base,None,"OWNER_STOP",presence
+        context,reason=_context(cur,actor,command,snapshot,captured)
+        return base,context,reason,presence
+
+
+def assess_goal_plan(connection,actor,command:AssessGoalPlanCommand,gateway):
+    """Explicit trusted USER request. Snapshot and final recheck are short reads."""
+    require_idle(connection)
+    _require_actor(actor)
+    if type(command) is not AssessGoalPlanCommand:
+        raise TypeError("expected validated semantic planning request")
+    base,context,reason,presence=_read(connection,actor,command)
+    if context is None:
+        return GoalPlanAdvice(**base,reason_code=reason,recommendation="NEEDS_CLARIFICATION")
+    require_idle(connection)
+    model_id,finding,recommendation=evaluate_context(context,gateway)
+    require_idle(connection)
+    after,current,current_reason,current_presence=_read(connection,actor,command)
+    if (after!=base or current is None or current_reason!=reason or current_presence!=presence
+        or context_digest(current)!=context_digest(context)):
+        raise VersionConflict("semantic planning context changed during inference")
+    return GoalPlanAdvice(**base,context_sha256=context_digest(context),model_id=model_id,
+        finding=finding,recommendation=recommendation,reason_code="MODEL_ADVICE")

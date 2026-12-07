@@ -89,6 +89,7 @@ def _preview(connection:Connection,actor:TrustedPlatformActor,
             from .goal_reviewed_gap import proposal_pin,prepare_gap,check_gap
             gap_review_id=proposal_pin(cur,actor.user_id,command.instance_id,command.proposal_id)
             proposal["reviewed_gap_current"]=True
+            proposal["alignment_current"]=True
             if gap_review_id is not None and proposal["status"]=="PENDING_REVIEW":
                 try:
                     prepared=prepare_gap(cur,actor,command.instance_id,proposal["parent_goal_id"],
@@ -97,6 +98,19 @@ def _preview(connection:Connection,actor:TrustedPlatformActor,
                         gap_review_id,ignore_proposal_id=command.proposal_id)
                 except VersionConflict:
                     proposal["reviewed_gap_current"]=False
+            elif proposal["status"]=="PENDING_REVIEW":
+                from .goal_outcome import _locked_lineage
+                from .goal_alignment import goal_alignment
+                from .workflow_evidence import lock_scope
+                lineage=_locked_lineage(cur,actor,command.instance_id,proposal["parent_goal_id"],write=False)
+                lock_scope(cur,actor.user_id,command.instance_id)
+                cur.execute("SELECT goal_proposal_evidence_current(%s,%s,%s) AS eligible",
+                            (actor.user_id,command.instance_id,command.proposal_id))
+                proposal["input_evidence_current"]=cur.fetchone()["eligible"]
+                proposal["alignment_current"]=(
+                    lineage[0]["version"]==proposal["expected_parent_version"]
+                    and goal_alignment(cur,actor.user_id,command.instance_id,
+                                       proposal["parent_goal_id"])[0]=="ELIGIBLE")
             return dict(proposal)
 
 
@@ -278,20 +292,18 @@ def _retire_stale_before_inference(
                                          gap_review_id,write=True)
                 parent=gap_prepared[0][0]
             else:
-                # FOR UPDATE serializes parent changes; the proposal lock below
-                # follows the same parent-before-proposal order as adoption.
+                # Lock the ancestry in the established sorted order before
+                # proposal and Memory. An unchanged immediate parent can
+                # still carry a materially stale ancestor contribution.
                 cur.execute(
-                    """SELECT goal_id,version,status,created_event_id
-                       FROM goal_records
-                       WHERE goal_id=(
-                           SELECT parent_goal_id FROM goal_subgoal_proposals
-                           WHERE proposal_id=%s AND user_id=%s AND instance_id=%s
-                       ) AND user_id=%s AND instance_id=%s
-                       FOR UPDATE""",
-                    (command.proposal_id,actor.user_id,command.instance_id,
-                     actor.user_id,command.instance_id),
-                )
-                parent=cur.fetchone()
+                    """SELECT parent_goal_id FROM goal_subgoal_proposals
+                       WHERE proposal_id=%s AND user_id=%s AND instance_id=%s""",
+                    (command.proposal_id,actor.user_id,command.instance_id))
+                binding=cur.fetchone()
+                if binding is None:
+                    raise PermissionDenied("proposal outside persona scope")
+                from .goal_outcome import _locked_lineage
+                parent=_locked_lineage(cur,actor,command.instance_id,binding["parent_goal_id"],write=True)[0]
             if parent is None:
                 raise PermissionDenied("proposal parent outside persona scope")
             cur.execute(
@@ -331,6 +343,10 @@ def _retire_stale_before_inference(
                                              ignore_proposal_id=command.proposal_id)
                     except VersionConflict:
                         reason="PLAN_REVIEW_INVALIDATED"
+                else:
+                    from .goal_alignment import goal_alignment
+                    if goal_alignment(cur,actor.user_id,command.instance_id,parent["goal_id"])[0]!="ELIGIBLE":
+                        reason="PARENT_ALIGNMENT_REASSESSMENT"
             if reason is None:
                 # Preview changed between read and locked recheck: abort,
                 # rolling back the newly claimed receipt rather than leaving
@@ -393,7 +409,8 @@ def review_pending_subgoal(
         or proposal["expected_parent_version"]!=proposal["current_parent_version"]
         or proposal["source_parent_event_id"]!=proposal["current_parent_event"]
         or not proposal["input_evidence_current"]
-        or not proposal["reviewed_gap_current"]):
+        or not proposal["reviewed_gap_current"]
+        or not proposal["alignment_current"]):
         # Stale proposals must not occupy the review queue or its finite
         # candidate budget indefinitely. This path records SUPERSEDED with
         # its own source-linked event and receipt, without model inference.
