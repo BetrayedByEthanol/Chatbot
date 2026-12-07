@@ -89,20 +89,21 @@ def _prepare(cur,actor,instance_id,goal_id,*,write,include_subtree=True):
 def _work(cur,goal,*,ignore_proposal_id=None):
     # Structural existence and Task readiness are separate. Procedure-only
     # work remains a structural stop, not an asserted actionable Task.
+    from .procedure_semantic_context import GOAL_RUN_BINDINGS
     scope=_scope(goal)
     cur.execute(
-        """SELECT EXISTS(SELECT 1 FROM goal_records
+        f"""SELECT EXISTS(SELECT 1 FROM goal_records
                    WHERE parent_goal_id=%s AND user_id=%s AND instance_id=%s) AS children,
            EXISTS(SELECT 1 FROM goal_tasks WHERE goal_id=%s AND user_id=%s AND instance_id=%s
                    AND status<>'CANCELLED') AS existing_tasks,
-           EXISTS(SELECT 1 FROM procedure_runs r JOIN personalized_procedures p
-                        ON p.variant_id=r.variant_id AND p.user_id=r.user_id AND p.instance_id=r.instance_id
-                        WHERE p.goal_id=%s AND p.user_id=%s AND p.instance_id=%s
+           EXISTS(SELECT 1 {GOAL_RUN_BINDINGS}
+                        WHERE (p.goal_id=%s OR t.goal_id=%s)
+                          AND r.user_id=%s AND r.instance_id=%s
                           AND r.status<>'CANCELLED') AS existing_procedures,
            EXISTS(SELECT 1 FROM goal_subgoal_proposals WHERE parent_goal_id=%s
                    AND user_id=%s AND instance_id=%s AND status='PENDING_REVIEW'
                    AND (%s::uuid IS NULL OR proposal_id<>%s::uuid)) AS pending_review""",
-        (*scope,*scope,*scope,*scope,ignore_proposal_id,ignore_proposal_id))
+        (*scope,*scope,goal["goal_id"],*scope,*scope,ignore_proposal_id,ignore_proposal_id))
     work=cur.fetchone()
     work["existing_work"]=work["existing_tasks"] or work["existing_procedures"]
     return work
