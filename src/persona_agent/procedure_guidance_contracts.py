@@ -10,9 +10,10 @@ class GuidanceAction:
     cause: str | None=None
     contextual: bool=False
 
-_NAMED=re.compile(r"(?P<action>guide me through|continue|resume|pause|cancel) procedure:\s*(?P<title>[^.!?;\r\n\t]{1,120})[.!]?",re.I)
+_NAMED=re.compile(r"(?P<action>guide me through|continue review of|continue|resume|pause|cancel) procedure:\s*(?P<title>[^.!?;\r\n\t]{1,120})[.!]?",re.I)
 _ACTIONS={
     "next":"NEXT","continue":"NEXT","repeat":"REPEAT","back":"BACK","skip":"SKIP",
+    "continue review":"CONTINUE_REVIEW",
     "clarify":"CLARIFY","pause":"PAUSE","resume":"RESUME","cancel":"CANCEL",
     "next step":"NEXT","repeat step":"REPEAT","repeat this step":"REPEAT",
     "previous step":"BACK","back one step":"BACK","skip step":"SKIP",
@@ -49,7 +50,7 @@ def parse_guidance(text: str) -> GuidanceAction | None:
         title=named["title"].strip()
         if not title:
             return None
-        kind={"guide me through":"NEXT","continue":"NEXT","resume":"RESUME",
+        kind={"guide me through":"NEXT","continue review of":"CONTINUE_REVIEW","continue":"NEXT","resume":"RESUME",
               "pause":"PAUSE","cancel":"CANCEL"}[named["action"].casefold()]
         return GuidanceAction(kind,title=title)
     for regex in (_BRANCH,_CAUSE,_NATURAL_OBSTACLE):
