@@ -9,6 +9,7 @@ from pydantic import BaseModel,ConfigDict,Field,StrictBool,ValidationError,model
 
 from .conversation_contracts import ModelMessage,TextModelGateway
 from .goal_contracts import GoalArbitrationView
+from .task_contracts import TaskRecurringWindow
 
 MAX_ITEMS=24
 MAX_CONTEXT_CHARS=24000
@@ -77,6 +78,8 @@ class SemanticGoalContext(BaseModel):
     goal_id:UUID
     parent_goal_id:UUID|None=None
     goal_version:int=Field(ge=1)
+    status:Literal["ACTIVE","PAUSED","ABANDONED","ACHIEVED"]
+    creation_authority:Literal["USER_APPROVED","DELEGATED_MILESTONE","DELEGATED_VERIFIED","DELEGATED_REVIEWED"]
     horizon:Literal["SHORT","MEDIUM","LONG","OPEN"]
     target_at:datetime|None=None
     evaluation_start_at:datetime|None=None
@@ -104,6 +107,7 @@ class SemanticTaskConstraints(BaseModel):
     run_after:tuple[UUID,...]=()
     exclusive_only:bool=False
     prerequisite_ids:tuple[UUID,...]=()
+    recurring_window:TaskRecurringWindow|None=None
 
 
 class SemanticPlanItem(BaseModel):
@@ -230,8 +234,9 @@ def messages(context:SemanticPlanContext)->tuple[ModelMessage,...]:
         "TASK_SHARED and TASK_PRIVATE steps are bound through the named task_id; absent strategy or "
         "contribution text is not an implicit approved Goal-private link. "
         "Goal context contains recorded evaluation dates, horizon and source-current strategy choices. "
-        "Task constraints contain recorded deadlines, sequencing, preferences and exclusivity. "
+        "Task constraints contain recorded deadlines, recurring occurrence windows, sequencing, preferences and exclusivity. "
         "Goal priorities are owner-projected pairwise root conflicts, not a global rank. "
+        "Do not override an unresolved conflict or deadline; consider independent work separately. "
         "Preferences are not exclusivity; horizons are not deadlines. Do not infer available time, "
         "duration, willingness or new commitments from these facts. "
         "Assess feasibility conservatively: unknown resources, unconfirmed preconditions, blocked steps, "
