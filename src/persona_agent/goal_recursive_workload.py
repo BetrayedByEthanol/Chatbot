@@ -74,7 +74,7 @@ def _bounds(window):
             window.end_at.astimezone(timezone.utc))
 
 
-def task_demand(task, root_id, fact, budget_window):
+def task_demand(task, root_id, fact, budget_window, *, now=None):
     """Project a single unfinished USER occurrence, without proration."""
     if task.executor != "USER" or task.effective_completion or task.status == "CANCELLED":
         return None
@@ -100,7 +100,8 @@ def task_demand(task, root_id, fact, budget_window):
         return TaskDemand(**base, window=window, state="OUTSIDE_WINDOW")
     if left < start or right > end:
         return TaskDemand(**base, window=window, state="WINDOW_CONFLICT")
-    if task.needs_reassessment or task.status == "USER_REPORTED_DONE":
+    if (task.needs_reassessment or task.status == "USER_REPORTED_DONE"
+        or (now is not None and right <= now.astimezone(timezone.utc))):
         return TaskDemand(**base, window=window, state="EVIDENCE_REVIEW")
     if value is None or value.expected_task_version != task.version:
         return TaskDemand(**base, window=window, state="ESTIMATE_UNKNOWN")
@@ -259,47 +260,75 @@ def project(cur, actor, instance_id, root, goals, budget, roots, ids, *, now):
             cur,actor,instance_id,subjects[offset:offset+100],now=now))
     facts["efforts"] = [p.model_dump(mode="json") for p in efforts.values()]
     demands = tuple(d for rid,t in views
-                    if (d:=task_demand(t,rid,efforts.get(t.task_id),window)) is not None)
+                    if (d:=task_demand(t,rid,efforts.get(t.task_id),window,now=now)) is not None)
     return summarize(root=root,budget=budget,committed=base["assessed_root_committed"],
                      demands=demands,unresolved_roots=len(uncertain),facts=facts)
 
 
-def require_expansion(cur, actor, prepared, *, candidate_goal_id=None):
-    """Owner gate only for derived expansion, not explicit user work or dispatch."""
+def expansion_context(cur, actor, prepared, *, candidate_goal_id=None):
+    """Stable owner evidence pin plus optional reason to stop derived expansion.
+
+    An unrecorded input is not consent, but preserves the legacy bounded
+    planning path. Only explicit recorded scope and resource facts constrain
+    expansion here. A structural gap can be reviewed without granting work.
+    """
     from .goal_planning_inputs import _now, project_planning_inputs, project_planning_input
     lineage, goals, _, (root, _, _, _) = prepared
     instance_id = lineage[0]["instance_id"]
     now = _now(cur)
     pursuits = project_planning_inputs(cur,actor,instance_id,
         [("PURSUIT",g["goal_id"]) for g in lineage],now=now)
+    budget = project_planning_input(cur,actor,instance_id,"AVAILABILITY",instance_id,now=now)
+    if not pursuits and budget.state=="UNRECORDED":
+        return None, None
+    facts = {"goal_id":str(lineage[0]["goal_id"]),
+             "pursuits":[p.model_dump(mode="json") for p in pursuits],
+             "budget":budget.model_dump(mode="json")}
+
+    def finish(reason=None):
+        digest=hashlib.sha256(json.dumps(facts,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        return digest, reason
+
     if any(p.state!="CURRENT" or p.value.commitment!="COMMITTED"
            or p.value.conditions is not None for p in pursuits):
-        raise VersionConflict("derived Goal expansion requires pursuit clarification")
-    budget = project_planning_input(cur,actor,instance_id,"AVAILABILITY",instance_id,now=now)
+        return finish("derived Goal expansion requires pursuit clarification")
     root_committed = any(p.subject_id==root for p in pursuits)
     if not root_committed or budget.state=="UNRECORDED":
-        return
+        return finish()
     if budget.value is None:
-        raise VersionConflict("derived Goal expansion requires current availability")
+        return finish("derived Goal expansion requires current availability")
     roots = workload_root_ids(cur,actor,instance_id)
     ids = inventory_ids(cur,actor,instance_id,roots)
     # A deterministic legacy proposal may already have inserted its own
     # new child. Exclude that exact owner-created ID only on finalization.
     if ids is not None and candidate_goal_id is not None:
         ids = tuple(gid for gid in ids if gid != candidate_goal_id or gid in goals)
+    if roots is not None and not set(roots) <= goals.keys():
+        raise VersionConflict("cross-goal workload inventory changed; reread")
     result = project(cur,actor,instance_id,root,goals,budget,roots,ids,now=now)
+    facts["recursive_workload"] = result.model_dump(mode="json")
     if not result.assessed_root_committed:
-        raise VersionConflict("derived Goal expansion requires full-window pursuit clarification")
+        return finish("derived Goal expansion requires full-window pursuit clarification")
     if result.requires_review():
-        raise VersionConflict("derived Goal expansion requires recursive workload clarification: "+result.comparison)
+        return finish("derived Goal expansion requires recursive workload clarification: "+result.comparison)
     # Reuse the existing independently calculated root Strategy scenario.
     # Never add it to the Task scenario or claim spare capacity.
     from .goal_plan_advice import _workload
     strategy = _workload(cur,actor,instance_id,root,goals,(),(budget,),
                          {"root_ids":roots},now=now)
+    facts["root_workload"] = strategy.model_dump(mode="json") if strategy is not None else None
     if (strategy is not None and strategy.affects_existing_user_work()
         and strategy.expansion_requires_clarification):
-        raise VersionConflict("derived Goal expansion requires root workload clarification: "+strategy.comparison)
+        return finish("derived Goal expansion requires root workload clarification: "+strategy.comparison)
     if result.comparison=="INCOMPLETE" and (
         strategy is None or strategy.comparison!="KNOWN_SUM_FITS"):
-        raise VersionConflict("derived Goal expansion requires workload evidence")
+        return finish("derived Goal expansion requires workload evidence")
+    return finish()
+
+
+def require_expansion(cur, actor, prepared, *, candidate_goal_id=None):
+    """Owner gate only for derived expansion, not explicit user work or dispatch."""
+    digest, reason = expansion_context(cur,actor,prepared,candidate_goal_id=candidate_goal_id)
+    if reason is not None:
+        raise VersionConflict(reason)
+    return digest
