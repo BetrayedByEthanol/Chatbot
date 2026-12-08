@@ -7,8 +7,9 @@ ALTER TABLE goal_outcome_assessments
 -- 0079 used unnamed CHECKs. Locate precisely its two basis constraints
 -- by their expression, rather than relying on generated constraint names.
 DO $$
-DECLARE item record;
-DECLARE n integer := 0;
+DECLARE
+    item record;
+    n integer := 0;
 BEGIN
     FOR item IN SELECT conname FROM pg_constraint
         WHERE conrelid='goal_outcome_assessments'::regclass AND contype='c'

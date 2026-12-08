@@ -296,3 +296,49 @@ def test_legacy_direct_report_review_is_not_relabelled_as_metric(dsn,monkeypatch
     assert direct.state=="CURRENT" and direct.recurring_metric is None
     assert "recurring_metric" not in direct.model_dump()
     assert candidate(dsn,user,request).previous_assessment_id is None
+
+
+def test_metric_basis_flows_into_strategy_and_learning_without_automatic_effectiveness(dsn,monkeypatch):
+    from persona_agent.goal_learning import read_goal_learning
+    from persona_agent.strategy_effectiveness import read_strategy_effectiveness
+    from test_strategy_effectiveness import _candidate,_selection,_review,_accept
+    actor,call,_,_,_=helpers()
+    user,instance,conv,goal,request,slots=past_cycle(dsn,monkeypatch,"UTC")
+    sid,_=_candidate(dsn,user,instance,conv,goal,"Plan regular walks")
+    selection,_=_selection(dsn,user,instance,conv,goal,sid)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        # Same explicit synthetic clock fixture as past_cycle: a selected
+        # strategy already existed before the measured full cycle. Real
+        # selection and source identities are unchanged.
+        before=request.window.start_at-timedelta(hours=2)
+        conn.execute("UPDATE goal_records SET created_at=%s WHERE goal_id=%s",
+                     (before-timedelta(hours=1),goal))
+        conn.execute("UPDATE goal_strategy_selections SET recorded_at=%s WHERE selection_id=%s",
+                     (before,selection))
+    cand=candidate(dsn,user,request)
+    assert not cand.snapshot.partial_initial_cycle
+    result=accept(dsn,user,authorize(dsn,user,instance,review_command(dsn,user,instance,conv,cand)))
+    initial=call(dsn,read_goal_learning,actor(user),instance,goal).snapshot
+    observation,=initial.outcome_observations
+    assert observation.assessment_id==result.entity_id and observation.state=="CURRENT"
+    assert observation.basis=="RECURRING_USER_COUNT" and observation.disposition=="MET"
+    assert observation.strategy_review_id is None and not initial.strategy_reviews
+    assert initial.recommendation=="COLLECT_EVIDENCE"
+    feedback=_review(dsn,user,instance,conv,goal,sid,selection,request.window,result.entity_id)
+    reviewed=_accept(dsn,user,instance,feedback)
+    view=call(dsn,read_strategy_effectiveness,actor(user),instance,goal)
+    item,=view.reviews
+    assert item.review_id==reviewed.entity_id and item.state=="CURRENT"
+    assert item.outcome_basis=="RECURRING_USER_COUNT" and item.outcome=="MET"
+    assert not item.independently_verified_effectiveness
+    saved=call(dsn,read_goal_learning,actor(user),instance,goal).snapshot
+    assert saved.outcome_observations[0].strategy_review_id==reviewed.entity_id
+    cmd,_,_=slots[0]
+    invalidate(dsn,user,instance,link_memory(dsn,user,instance,conv,cmd.approval_turn_id),"EXPIRE")
+    stale=call(dsn,read_strategy_effectiveness,actor(user),instance,goal)
+    assert stale.reviews[0].state=="REQUIRES_REASSESSMENT"
+    assert stale.reviews[0].outcome=="UNKNOWN" and stale.selected_strategy_id==sid
+    learned=call(dsn,read_goal_learning,actor(user),instance,goal).snapshot
+    assert learned.outcome_observations[0].state=="REQUIRES_REASSESSMENT"
+    assert learned.outcome_observations[0].disposition=="UNKNOWN"
+    assert learned.recommendation=="REASSESS_EVIDENCE"
