@@ -22,7 +22,7 @@ from .task_contracts import (
     AddTaskDependencyCommand, CancelTaskCommand, ConfirmCancellationProvenanceCommand,
     ConfirmUserTaskCommand,
     CorrectTaskOutcomeCommand, CreateTaskCommand, CreateRecurringTaskCommand, CreateGoalDrivenResearchTaskCommand, ReportTaskOutcomeCommand,
-    SetTaskPriorityCommand, ReopenVerifiedAgentTaskCommand, TaskCommandResult, TaskUserCommand, TaskView,
+    SetTaskPriorityCommand, ReopenVerifiedAgentTaskCommand, TaskCommandResult, TaskUserCommand, TaskView, TaskRecurringWindow,
     task_approval_phrase,
 )
 
@@ -1054,6 +1054,7 @@ def _project_task_views(cur,actor,instance_id,goal_id,*,active,dependency,now,li
     cur.execute(
         """SELECT t.*,s.window_start AS recurring_start,s.window_end AS recurring_end,
                   s.window_start_at AS recurring_start_at,s.window_end_at AS recurring_end_at,
+                  s.calendar_timezone AS recurring_calendar_timezone,
                   workflow_task_plan_current(t.user_id,t.instance_id,t.task_id) AS plan_current
            FROM goal_tasks t LEFT JOIN goal_recurring_task_slots s
              ON s.task_id=t.task_id AND s.goal_id=t.goal_id
@@ -1158,6 +1159,13 @@ def _project_task_views(cur,actor,instance_id,goal_id,*,active,dependency,now,li
                 if task["run_after_task_id"] else (),
             deadline=task["deadline"],
             exclusive_only=task["exclusive_only"],
+            recurring_window=(TaskRecurringWindow(
+                start_at=task["recurring_start_at"] or datetime.combine(
+                    task["recurring_start"],datetime.min.time(),tzinfo=timezone.utc),
+                end_at=task["recurring_end_at"] or datetime.combine(
+                    task["recurring_end"],datetime.min.time(),tzinfo=timezone.utc),
+                calendar_timezone=task["recurring_calendar_timezone"] or "UTC")
+                if task["recurring_start"] is not None else None),
             unmet_dependencies=unmet,
             effective_completion=effective_by_task.get(
                 task["task_id"],False,
