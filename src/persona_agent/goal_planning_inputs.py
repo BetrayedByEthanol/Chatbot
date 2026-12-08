@@ -100,9 +100,7 @@ def _state(value, now):
     return "CURRENT"
 
 
-def project_planning_input(cur, actor, instance_id, kind, subject_id, *, now):
-    """Caller owns Task graph read fence and late Memory fence."""
-    row = _head(cur, actor.user_id, instance_id, kind, subject_id)
+def _project_row(cur, actor, instance_id, kind, subject_id, row, now):
     if row is None:
         return PlanningInputView(kind=kind, subject_id=subject_id,
                                  revision=0, state="UNRECORDED")
@@ -113,6 +111,43 @@ def project_planning_input(cur, actor, instance_id, kind, subject_id, *, now):
     return PlanningInputView(kind=kind, subject_id=subject_id, revision=revision,
         event_id=row["event_id"], state=state,
         value=value if state in ("CURRENT", "FUTURE_WINDOW") else None)
+
+
+def project_planning_input(cur, actor, instance_id, kind, subject_id, *, now):
+    """Caller owns Task graph read fence and late Memory fence."""
+    return _project_row(cur, actor, instance_id, kind, subject_id,
+                        _head(cur, actor.user_id, instance_id, kind, subject_id), now)
+
+
+def project_planning_inputs(cur, actor, instance_id, subjects):
+    """Bounded batch of recorded heads for semantic context, in stable order.
+
+    Missing subjects are unknown, not zero. No historical fallback, no
+    unbounded inventory, and no new locks under the caller's Memory fence.
+    """
+    subjects = sorted(set(subjects))
+    if not subjects:
+        return ()
+    if len(subjects) > 100:
+        raise VersionConflict("planning input context exceeds subject budget")
+    now = _now(cur)
+    cur.execute(
+        """SELECT wanted.kind, wanted.subject_id, head.*
+           FROM unnest(%s::text[], %s::uuid[]) AS wanted(kind, subject_id)
+           CROSS JOIN LATERAL (
+               SELECT event_id, payload, trust_level, schema_version
+               FROM events
+               WHERE user_id=%s AND instance_id=%s
+                 AND event_type='goal.planning.input.recorded.v1'
+                 AND payload->>'kind'=wanted.kind
+                 AND payload->>'subject_id'=wanted.subject_id::text
+               ORDER BY stream_sequence DESC LIMIT 1
+           ) head ORDER BY wanted.kind, wanted.subject_id""",
+        ([kind for kind, _ in subjects], [subject for _, subject in subjects],
+         actor.user_id, instance_id))
+    rows = cur.fetchall()
+    return tuple(_project_row(cur, actor, instance_id, row["kind"], row["subject_id"],
+                              row, now) for row in rows)
 
 
 def read_planning_input(connection, actor, instance_id, kind, subject_id):
