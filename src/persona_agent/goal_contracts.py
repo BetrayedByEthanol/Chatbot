@@ -179,14 +179,14 @@ class RecordGoalEvidenceCommand(GoalUserCommand):
 
 
 class RecordMethodObstacleCommand(RecordGoalEvidenceCommand):
-    """Explicitly approved obstacle limited to one Goal-linked private method.
+    """Explicitly approved obstacle limited to one revised Goal-linked private method.
 
     The scope is the whole variant, not an inferred Task/run/step or a
     declaration that the approved Goal's objective has changed.
     """
     evidence_kind:Literal["OBSTACLE"]="OBSTACLE"
     variant_id:UUID
-    expected_variant_revision:int=Field(ge=1)
+    expected_variant_revision:int=Field(ge=2)
 
 
 class GoalOutcomeWindow(BaseModel):
