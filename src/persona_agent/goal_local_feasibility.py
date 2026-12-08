@@ -4,7 +4,7 @@ All calculations concern bounded, already approved planning evidence.
 They do not measure actual remaining effort, certify resources, authorize
 execution or mutate the owner's durable coverage review.
 """
-from datetime import timezone
+from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
@@ -18,21 +18,30 @@ class PlanningMaturity(BaseModel):
     owner_next_review: str
     owner_reviewable: bool
     additional_branch_candidate: bool
+    defined_branch_count: int = Field(ge=0, le=12)
     current_branch_count: int = Field(ge=0, le=12)
+
+    @model_validator(mode="after")
+    def branch_counts(self):
+        if self.current_branch_count > self.defined_branch_count:
+            raise ValueError("current contributions cannot exceed defined branches")
+        return self
     dispatch_authorized: Literal[False] = False
 
 
 def maturity(snapshot):
+    defined = sum(b.status == "ACTIVE" and b.contribution_state != "RETIRED"
+                  for b in snapshot.branches)
     current = sum(b.status == "ACTIVE" and b.alignment_reason == "VALIDATED"
         and b.contribution_state in ("CURRENT", "DELEGATED_CURRENT")
         for b in snapshot.branches)
     return PlanningMaturity(
         structure=("LOCAL_WORK_DEFINED" if snapshot.existing_work else
-                   "BRANCHES_DEFINED" if current else "OBJECTIVE_ONLY"),
+                   "BRANCHES_DEFINED" if defined else "OBJECTIVE_ONLY"),
         owner_next_review=snapshot.next_review,
         owner_reviewable=snapshot.reviewable,
         additional_branch_candidate=snapshot.additional_branch_candidate,
-        current_branch_count=current)
+        defined_branch_count=defined,current_branch_count=current)
 
 
 PursuitState = Literal["UNRECORDED", "UNKNOWN", "EXPLORING", "COMMITTED",
@@ -55,10 +64,10 @@ class PursuitAssessment(BaseModel):
 
 
 def assess_pursuit(goal_id, fact):
+    if fact is not None and (fact.kind != "PURSUIT" or fact.subject_id != goal_id):
+        raise ValueError("pursuit fact does not match Goal")
     if fact is None or fact.state == "UNRECORDED":
         return PursuitAssessment(goal_id=goal_id, state="UNRECORDED")
-    if fact.kind != "PURSUIT" or fact.subject_id != goal_id:
-        raise ValueError("pursuit fact does not match Goal")
     state = fact.state
     if state == "CURRENT":
         value = fact.value
@@ -81,6 +90,10 @@ class TaskContextAssessment(BaseModel):
                             "REASSESSMENT_REQUIRED", "NOT_APPLICABLE"]
     estimate_event_id: UUID | None = None
     availability_event_id: UUID | None = None
+    availability_state: Literal["UNRECORDED", "CURRENT", "FUTURE_WINDOW", "UNKNOWN",
+        "EXPIRED", "REASSESSMENT_REQUIRED", "NOT_APPLICABLE"] = "NOT_APPLICABLE"
+    explicit_start_at: datetime | None = None
+    limiting_end_at: datetime | None = None
     elapsed_fit: BoundFit = "UNKNOWN"
     budget_fit: BoundFit = "UNKNOWN"
     budget_relation: Literal["NO_CURRENT_BUDGET", "NO_COMPARABLE_INTERVAL",
@@ -172,12 +185,16 @@ def assess_task(item, goals, pursuits, effort_fact, availability, *, now):
                if end is not None else None)
     elapsed_fit = _fit(estimate, elapsed)
     availability_event_id = None
+    availability_state = "NOT_APPLICABLE"
     budget_fit = "UNKNOWN"
     if item.executor != "USER":
         budget_relation = budget_fit = "NOT_APPLICABLE"
     elif availability is None or availability.value is None:
         budget_relation = "NO_CURRENT_BUDGET"
+        availability_state = availability.state if availability is not None else "UNRECORDED"
+        availability_event_id = availability.event_id if availability is not None else None
     else:
+        availability_state = availability.state
         availability_event_id = availability.event_id
         budget = availability.value.budget
         if end is None or earliest >= end:
@@ -194,7 +211,8 @@ def assess_task(item, goals, pursuits, effort_fact, availability, *, now):
     return TaskContextAssessment(task_id=item.entity_id, readiness=readiness,
         window_state=window_state, estimate_state=estimate_state,
         estimate_event_id=effort_fact.event_id if effort_fact else None,
-        availability_event_id=availability_event_id, elapsed_fit=elapsed_fit,
+        availability_event_id=availability_event_id, availability_state=availability_state,
+        explicit_start_at=start, limiting_end_at=end, elapsed_fit=elapsed_fit,
         budget_fit=budget_fit, budget_relation=budget_relation,
         pursuit_review_goals=review)
 
@@ -229,7 +247,7 @@ def assess_local(context, *, now):
     procedure_pursuit_review = any(
         any(pursuits[gid].state in _REVIEW_PURSUIT for gid in _lineage(i.parent_goal_id, goals))
         for i in context.items if i.kind == "PROCEDURE_STEP" and not i.effective_completion)
-    time_review = any(t.window_state in ("CLOSED", "CONTRADICTORY", "FUTURE")
+    time_review = any(t.window_state in ("CLOSED", "CONTRADICTORY")
         or t.elapsed_fit in _OVERAGE or t.budget_fit in _OVERAGE for t in tasks)
     evidence_review = any(t.estimate_state in ("EXPIRED", "REASSESSMENT_REQUIRED")
                           for t in tasks)
