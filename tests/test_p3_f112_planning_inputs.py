@@ -212,3 +212,47 @@ def test_selected_strategy_effort_does_not_transfer_to_new_selection(dsn):
         assess_goal_plan(conn, actor(user), request(instance, plan(dsn, user, instance, root)), gateway)
         assert gateway.data["planning_inputs"] == []
         assert gateway.data["goal_contexts"][0]["selection_id"] == str(new_selection)
+
+
+def test_future_window_expiry_and_no_old_budget_fallback(dsn, monkeypatch):
+    # Synthetic clock isolates projection boundaries; no sleep or real
+    # workload measurement. Records are committed through the owner.
+    import persona_agent.goal_planning_inputs as owner
+    user, instance, conv, (root,) = setup(dsn, 1)
+    now = datetime.now(timezone.utc)
+    old, _ = record(dsn, user, instance, conv, budget(100))
+    w = PlanningWindow(start_at=now + timedelta(days=1), end_at=now + timedelta(days=2))
+    newer, _ = record(dsn, user, instance, conv, budget(40, w), 1)
+    assert read(dsn, user, instance, "AVAILABILITY", instance).state == "FUTURE_WINDOW"
+    monkeypatch.setattr(owner, "_now", lambda cur: w.start_at)
+    active = read(dsn, user, instance, "AVAILABILITY", instance)
+    assert active.state == "CURRENT" and active.value.budget.available_minutes == 40
+    monkeypatch.setattr(owner, "_now", lambda cur: w.end_at)
+    expired = read(dsn, user, instance, "AVAILABILITY", instance)
+    assert expired.state == "EXPIRED" and expired.value is None
+    assert expired.event_id == newer.event_id and expired.event_id != old.event_id
+
+
+def test_concurrent_approved_revisions_have_one_winner(dsn):
+    from concurrent.futures import ThreadPoolExecutor
+
+    user, instance, conv, (root,) = setup(dsn, 1)
+    w = window()
+    proposals = [approve(dsn, user, instance, command(dsn, user, instance, conv, budget(n, w)))
+                 for n in (30, 60)]
+
+    def commit(cmd):
+        try:
+            return call(dsn, record_planning_input, actor(user), cmd)
+        except VersionConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(commit, proposals))
+    winners = [r for r in results if r is not None]
+    assert len(winners) == 1
+    assert read(dsn, user, instance, "AVAILABILITY", instance).event_id == winners[0].event_id
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM events WHERE user_id=%s AND event_type='goal.planning.input.recorded.v1'",
+            (user,)).fetchone() == (1,)
