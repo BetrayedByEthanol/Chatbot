@@ -3,7 +3,7 @@
 **Baseline:** 2 December 2026, `8452b83d455308d3934612d5cc3e43dc4e04a953` (merged PR #177). Prior scoped reconciliation: 28 November, #150. Historical initial checklist: PR #104, 24 November.  
 **Authority:** Architecture v2.5.1, §§14, 14.1, 14.2, 18, 24.1; reconciled master user-story backlog, 22 November 2026.  
 **Companions:** [Implementation matrix](user-story-implementation-matrix.md), initial runtime baseline `9c2ce5c47d7e6ba95192a45e146b1571fc591215`, scoped MVP-05 reassessment at PR #124; [Development roadmap](development-roadmap.md).  
-**Disposition:** [P3-F12.2 US-058 alignment review](p3-f122-us058-alignment-review.md) static contract review on verified merged #242; US-047/057 I, US-058 P, F12.3–5 proposed pending approval. [F12.1](p3-f121-us057-reconciliation.md) merged and Phase 0 verified. [F9.4](#p3-f94-consolidated-us-100-acceptance), [F8.8](#p3-f88-consolidated-acceptance), and [§2M](#2m-current-reconciliation-and-continuation-checkpoint-2-december-2026) retain earlier evidence. A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED and Phase 3 formal exit OPEN with unmet prerequisite. No release certification or architecture amendment.
+**Disposition:** [P3-F12.3 affected-method evidence](p3-f123-affected-method-evidence.md) runtime candidate on verified merged #243; US-047/057 I, US-058 P, candidate CI/review pending. F12.4–5 proposed pending approval. [F12.2](p3-f122-us058-alignment-review.md) merged and Phase 0 verified. [F9.4](#p3-f94-consolidated-us-100-acceptance), [F8.8](#p3-f88-consolidated-acceptance), and [§2M](#2m-current-reconciliation-and-continuation-checkpoint-2-december-2026) retain earlier evidence. A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED and Phase 3 formal exit OPEN with unmet prerequisite. No release certification or architecture amendment.
 
 ## 1. Scope and acceptance decisions
 
@@ -879,3 +879,7 @@ Merged #235 head `82e9365fe9fed34efdd9d9904ffaf1e978bfd767`, [Phase 0](https://g
 ## P3-F12.2 US-058 alignment review
 
 [F12.2](p3-f122-us058-alignment-review.md) on merged #242 exact-head Phase 0 3,939 PostgreSQL / 1,628 no-driver passed; US-057 I. US-058 C1 P; C2 bounded registered P2 core with affected-method isolation residual. A1–A6 static findings, not executed reproduction. F12.3–5 proposed, no runtime/test/authority changes or new checkmark. Confirmed Phase 3 **15 I / 1 P / 0 M**, canonical **53 I / 56 P / 15 M**. Independent semantic/target-host and formal exits unchanged.
+
+## P3-F12.3 affected-method evidence
+
+[F12.3](p3-f123-affected-method-evidence.md) on verified merged #243, exact-head Phase 0 3,939 PostgreSQL / 1,628 no-driver passed. Candidate A1/A2/A4: explicit scoped obstacle, exact obstacle-context review, live strategy selection currentness. Migration 0109, five pure and eight PostgreSQL cases pending execution in CI. No local/pre-fix reproduction, formal checkmark or classification change. US-058 P; confirmed Phase 3 **15 I / 1 P / 0 M**, canonical **53 I / 56 P / 15 M**. F12.4/5 and independent acceptance remain open.

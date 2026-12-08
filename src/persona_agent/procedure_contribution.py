@@ -2,8 +2,9 @@
 
 Reviewing a method is neither a new Goal nor an execution grant. Historical
 versions and runs stay pinned. Only new autonomous use of a revised linked
-variant requires this additional proof; independently approved Foreground
-guidance and initial/standalone methods retain existing policy.
+variant requires this additional contribution review; linked initial
+methods also require current selection evidence. Independently approved
+Foreground guidance and standalone contribution policy are unchanged.
 """
 from uuid import UUID,uuid4
 
