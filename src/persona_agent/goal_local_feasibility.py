@@ -20,13 +20,13 @@ class PlanningMaturity(BaseModel):
     additional_branch_candidate: bool
     defined_branch_count: int = Field(ge=0, le=12)
     current_branch_count: int = Field(ge=0, le=12)
+    dispatch_authorized: Literal[False] = False
 
     @model_validator(mode="after")
     def branch_counts(self):
         if self.current_branch_count > self.defined_branch_count:
             raise ValueError("current contributions cannot exceed defined branches")
         return self
-    dispatch_authorized: Literal[False] = False
 
 
 def maturity(snapshot):
@@ -229,6 +229,21 @@ class LocalPlanningAssessment(BaseModel):
                          "CLARIFY_OR_DECOMPOSE"]
     blocks_positive_advice: bool
     dispatch_authorized: Literal[False] = False
+
+    @model_validator(mode="after")
+    def consistent_projection(self):
+        goals = {p.goal_id for p in self.pursuits}
+        if len(goals) != len(self.pursuits) or len({t.task_id for t in self.tasks}) != len(self.tasks):
+            raise ValueError("duplicate contextual assessment identity")
+        if (len(set(self.assessed_lineage)) != len(self.assessed_lineage)
+            or not set(self.assessed_lineage) <= goals
+            or not set(self.scope_pursuit_review) <= set(self.assessed_lineage)
+            or any(not set(t.pursuit_review_goals) <= goals for t in self.tasks)):
+            raise ValueError("contextual assessment lineage mismatch")
+        if self.blocks_positive_advice != (self.disposition in (
+            "DEFER_PURSUIT", "CLARIFY_PURSUIT", "REVIEW_RECORDED_EVIDENCE", "REVIEW_TIME_FIT")):
+            raise ValueError("contextual assessment disposition mismatch")
+        return self
 
 
 def assess_local(context, *, now):
