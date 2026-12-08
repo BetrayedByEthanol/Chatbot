@@ -8,7 +8,7 @@ import json
 from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
-from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator, model_serializer
 
 Executor = Literal["USER", "AGENT"]
 TaskStatus = Literal["PLANNED", "USER_REPORTED_DONE", "USER_CONFIRMED", "NEEDS_REVIEW", "CANCELLED", "AGENT_VERIFIED"]
@@ -195,6 +195,21 @@ class TaskCommandResult(BaseModel):
     correction_id: UUID | None = None
     replayed: bool = False
 
+class TaskRecurringWindow(BaseModel):
+    """Existing immutable slot instants; not an ordinary-task scheduling rule."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    start_at: datetime
+    end_at: datetime
+    calendar_timezone: Literal["UTC", "Europe/Berlin"]
+
+    @model_validator(mode="after")
+    def valid_window(self):
+        if (self.start_at.utcoffset() is None or self.end_at.utcoffset() is None
+            or self.end_at <= self.start_at):
+            raise ValueError("invalid recurring task window")
+        return self
+
+
 class TaskView(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     task_id: UUID
@@ -215,6 +230,16 @@ class TaskView(BaseModel):
     run_after: tuple[UUID, ...]
     deadline: datetime | None
     exclusive_only: bool = False
+    recurring_window: TaskRecurringWindow | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_view(self, handler):
+        # Ordinary Task planning snapshot digests retain their existing shape.
+        data = handler(self)
+        if self.recurring_window is None:
+            data.pop("recurring_window", None)
+        return data
+
     # Includes transitive prerequisites: a corrected ancestor invalidates
     # descendant readiness without rewriting anyone else's confirmation.
     unmet_dependencies: tuple[UUID, ...] = ()

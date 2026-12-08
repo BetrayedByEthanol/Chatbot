@@ -797,6 +797,9 @@ class GoalView(BaseModel):
     desired_outcome:str
     success_criterion:str
     horizon:GoalHorizon
+    target_at:datetime|None=None
+    evaluation_start_at:datetime|None=None
+    evaluation_end_at:datetime|None=None
     status:GoalStatus
     completion_policy:Literal["UNSPECIFIED","ONE_TIME"]="UNSPECIFIED"
     related_group_id:UUID|None=None

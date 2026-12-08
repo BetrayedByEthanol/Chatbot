@@ -1,12 +1,15 @@
 """F8.4 bounded, untrusted semantic advice. No database or authority here."""
 import hashlib
 import json
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel,ConfigDict,Field,StrictBool,ValidationError,model_validator
 
 from .conversation_contracts import ModelMessage,TextModelGateway
+from .goal_contracts import GoalArbitrationView
+from .task_contracts import TaskRecurringWindow
 
 MAX_ITEMS=24
 MAX_CONTEXT_CHARS=24000
@@ -69,6 +72,44 @@ class SemanticMethodStep(BaseModel):
         return self
 
 
+class SemanticGoalContext(BaseModel):
+    """Existing owner facts; a selected strategy is not a new commitment."""
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    goal_id:UUID
+    parent_goal_id:UUID|None=None
+    goal_version:int=Field(ge=1)
+    status:Literal["ACTIVE","PAUSED","ABANDONED","ACHIEVED"]
+    creation_authority:Literal["USER_APPROVED","DELEGATED_MILESTONE","DELEGATED_VERIFIED","DELEGATED_REVIEWED"]
+    horizon:Literal["SHORT","MEDIUM","LONG","OPEN"]
+    target_at:datetime|None=None
+    evaluation_start_at:datetime|None=None
+    evaluation_end_at:datetime|None=None
+    selection_id:UUID|None=None
+    strategy_id:UUID|None=None
+    strategy_state:Literal["NOT_SELECTED","CURRENT","REASSESSMENT_REQUIRED"]
+    strategy_approach:str|None=Field(default=None,max_length=600)
+
+
+class SemanticGoalPriority(BaseModel):
+    """Owner-projected conflict/priority for a competing root, not a rank."""
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    arbitration:GoalArbitrationView
+    competing_goal_id:UUID
+    competing_outcome:str=Field(min_length=1,max_length=600)
+    competing_criterion:str=Field(min_length=1,max_length=600)
+
+
+class SemanticTaskConstraints(BaseModel):
+    """Task-owner temporal and priority facts, not a resource estimate."""
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    deadline:datetime|None=None
+    preferred_over:tuple[UUID,...]=()
+    run_after:tuple[UUID,...]=()
+    exclusive_only:bool=False
+    prerequisite_ids:tuple[UUID,...]=()
+    recurring_window:TaskRecurringWindow|None=None
+
+
 class SemanticPlanItem(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
     kind:ItemKind
@@ -87,9 +128,12 @@ class SemanticPlanItem(BaseModel):
     blockers:tuple[str,...]=()
     unmet_dependencies:tuple[UUID,...]=()
     method:SemanticMethodStep|None=None
+    task_constraints:SemanticTaskConstraints|None=None
 
     @model_validator(mode="after")
     def method_binding(self):
+        if self.task_constraints is not None and self.kind!="TASK":
+            raise ValueError("task constraints require a Task item")
         if (self.kind=="PROCEDURE_STEP")!=(self.method is not None):
             raise ValueError("procedure step requires exact method context")
         if self.method is not None and (self.executor is None
@@ -119,11 +163,15 @@ class SemanticPlanContext(BaseModel):
     coverage_supported:bool
     items:tuple[SemanticPlanItem,...]=Field(max_length=MAX_ITEMS)
     reports:tuple[SemanticPlanReport,...]=Field(max_length=32)
+    goal_contexts:tuple[SemanticGoalContext,...]=Field(default=(),max_length=37)
+    goal_priorities:tuple[SemanticGoalPriority,...]=Field(default=(),max_length=512)
 
     @model_validator(mode="after")
     def unique_items(self):
         if len({(i.kind,i.entity_id) for i in self.items})!=len(self.items):
             raise ValueError("duplicate semantic context item")
+        if len({g.goal_id for g in self.goal_contexts})!=len(self.goal_contexts):
+            raise ValueError("duplicate semantic Goal context")
         return self
 
 
@@ -185,6 +233,12 @@ def messages(context:SemanticPlanContext)->tuple[ModelMessage,...]:
         "tasks without counting a task's supporting procedure as separate achievement. "
         "TASK_SHARED and TASK_PRIVATE steps are bound through the named task_id; absent strategy or "
         "contribution text is not an implicit approved Goal-private link. "
+        "Goal context contains recorded evaluation dates, horizon and source-current strategy choices. "
+        "Task constraints contain recorded deadlines, recurring occurrence windows, sequencing, preferences and exclusivity. "
+        "Goal priorities are owner-projected pairwise root conflicts, not a global rank. "
+        "Do not override an unresolved conflict or deadline; consider independent work separately. "
+        "Preferences are not exclusivity; horizons are not deadlines. Do not infer available time, "
+        "duration, willingness or new commitments from these facts. "
         "Assess feasibility conservatively: unknown resources, unconfirmed preconditions, blocked steps, "
         "unresolved choices or missing permissions are not evidence of feasibility. "
         "For assessment_scope METHOD, SUFFICIENT_FOR_NOW means this method is suitable for human review, "
