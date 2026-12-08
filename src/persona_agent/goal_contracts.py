@@ -178,6 +178,17 @@ class RecordGoalEvidenceCommand(GoalUserCommand):
     evidence_id:UUID
 
 
+class RecordMethodObstacleCommand(RecordGoalEvidenceCommand):
+    """Explicitly approved obstacle limited to one Goal-linked private method.
+
+    The scope is the whole variant, not an inferred Task/run/step or a
+    declaration that the approved Goal's objective has changed.
+    """
+    evidence_kind:Literal["OBSTACLE"]="OBSTACLE"
+    variant_id:UUID
+    expected_variant_revision:int=Field(ge=1)
+
+
 class GoalOutcomeWindow(BaseModel):
     """Closed observation window (source timestamps, end exclusive)."""
     model_config=ConfigDict(extra="forbid",frozen=True)
@@ -864,7 +875,7 @@ def goal_action_approval_phrase(command:GoalUserCommand)->str:
     """
     if not isinstance(command,(
         CreateGoalCommand,SetGoalStatusCommand,SelectGoalStrategyCommand,SetPlanningInputCommand,
-        ResearchGoalStrategiesCommand,ResearchSynthesisCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,ReviewGoalOutcomeCommand,
+        RecordMethodObstacleCommand,ResearchGoalStrategiesCommand,ResearchSynthesisCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
         SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
         ReviewGoalLearningCommand,ReviewGoalContributionCommand,ReviewGoalPlanCommand,ReviewResearchSuitabilityCommand,
