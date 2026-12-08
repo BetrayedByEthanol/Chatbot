@@ -264,7 +264,7 @@ def project(cur, actor, instance_id, root, goals, budget, roots, ids, *, now):
                      demands=demands,unresolved_roots=len(uncertain),facts=facts)
 
 
-def require_expansion(cur, actor, prepared):
+def require_expansion(cur, actor, prepared, *, candidate_goal_id=None):
     """Owner gate only for derived expansion, not explicit user work or dispatch."""
     from .goal_planning_inputs import _now, project_planning_inputs, project_planning_input
     lineage, goals, _, (root, _, _, _) = prepared
@@ -283,7 +283,13 @@ def require_expansion(cur, actor, prepared):
         raise VersionConflict("derived Goal expansion requires current availability")
     roots = workload_root_ids(cur,actor,instance_id)
     ids = inventory_ids(cur,actor,instance_id,roots)
+    # A deterministic legacy proposal may already have inserted its own
+    # new child. Exclude that exact owner-created ID only on finalization.
+    if ids is not None and candidate_goal_id is not None:
+        ids = tuple(gid for gid in ids if gid != candidate_goal_id or gid in goals)
     result = project(cur,actor,instance_id,root,goals,budget,roots,ids,now=now)
+    if not result.assessed_root_committed:
+        raise VersionConflict("derived Goal expansion requires full-window pursuit clarification")
     if result.requires_review():
         raise VersionConflict("derived Goal expansion requires recursive workload clarification: "+result.comparison)
     # Reuse the existing independently calculated root Strategy scenario.
