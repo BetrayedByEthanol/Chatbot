@@ -164,6 +164,7 @@ def read_procedure_contribution(connection,actor,instance_id,variant_id):
             selection_id=selection["selection_id"] if selection else None,
             latest_review_id=row["review_id"] if row else None,state=state,
             latest_decision=row["decision"] if row else None,
+            reviewed_selection_id=row["selection_id"] if row else None,
             reviewed_report_id=row["reviewed_report_id"] if row else None,
             latest_goal_report_id=_latest_evidence_id(cur,goal) if goal else None,
             obstacle_context_sha256=obstacle_digest(context) if goal else None,

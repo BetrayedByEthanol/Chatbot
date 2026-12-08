@@ -167,3 +167,35 @@ def test_obstacle_inventory_bound_abstains_instead_of_truncating(dsn):
     assert issue(dsn,user,instance,goal,ar)==issue(dsn,user,instance,goal,br)=="PROCEDURE_CONTRIBUTION_REVIEW"
     assert call(dsn,assess_procedure_method,actor(user),assess_command(dsn,user,instance,a),
                 NeverInfer()).reason_code=="CONTEXT_BUDGET"
+
+def test_linked_method_retirement_is_negative_even_after_source_withdrawal(dsn):
+    user,instance,conv,goal,a,b,ar,br=two_methods(dsn)
+    before=call(dsn,read_procedure_contribution,actor(user),instance,a)
+    stale=approve_contribution(dsn,user,instance,conv,a)
+    draft=approve_contribution(dsn,user,instance,conv,a).model_copy(update={
+        "decision":"RETIRE","approval_turn_id":None,
+        "selection_id":before.reviewed_selection_id})
+    with pytest.raises(PermissionDenied):
+        call(dsn,review_procedure_contribution,actor(user),draft)
+    negative=procedures.approve(dsn,user,instance,draft)
+    retired=call(dsn,review_procedure_contribution,actor(user),negative)
+    assert call(dsn,review_procedure_contribution,actor(user),negative).replayed
+    view=call(dsn,read_procedure_contribution,actor(user),instance,a)
+    assert view.latest_review_id==retired.entity_id and view.latest_decision=="RETIRE"
+    assert view.state=="REASSESSMENT_REQUIRED" and not view.dispatch_authorized
+    assert issue(dsn,user,instance,goal,ar)=="PROCEDURE_CONTRIBUTION_REVIEW"
+    assert issue(dsn,user,instance,goal,br) is None
+    with pytest.raises(VersionConflict,match="review head changed"):
+        call(dsn,review_procedure_contribution,actor(user),stale)
+    saved=link_memory(dsn,user,instance,conv,negative.approval_turn_id)
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    assert issue(dsn,user,instance,goal,ar)=="PROCEDURE_CONTRIBUTION_REVIEW"
+    assert issue(dsn,user,instance,goal,br) is None
+    fresh=call(dsn,review_procedure_contribution,actor(user),
+               approve_contribution(dsn,user,instance,conv,a))
+    assert fresh.entity_id!=retired.entity_id
+    assert issue(dsn,user,instance,goal,ar) is None
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT decision FROM procedure_contribution_reviews WHERE variant_id=%s ORDER BY review_revision",
+                            (a,)).fetchall()==[("ACCEPT",),("RETIRE",),("ACCEPT",)]
+        assert conn.execute("SELECT count(*) FROM operations WHERE user_id=%s",(user,)).fetchone()==(0,)

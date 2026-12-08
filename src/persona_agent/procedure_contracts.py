@@ -347,6 +347,7 @@ class ProcedureContributionView(BaseModel):
     goal_version:int|None
     selection_id:UUID|None
     latest_review_id:UUID|None=None
+    reviewed_selection_id:UUID|None=None
     reviewed_report_id:UUID|None=None
     latest_goal_report_id:UUID|None=None
     latest_decision:Literal["ACCEPT","RETIRE"]|None=None
