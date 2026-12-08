@@ -394,7 +394,8 @@ def propose_derived_subgoal(
                 # after publishing under the existing late Memory fence.
                 from .workflow_evidence import lock_scope
                 lock_scope(cur,actor.user_id,command.instance_id)
-                require_legacy_admission(cur,actor,legacy_prepared)
+                require_legacy_admission(cur,actor,legacy_prepared,
+                    candidate_goal_id=command.proposed_goal_id if checked else None)
             return result
 
 
