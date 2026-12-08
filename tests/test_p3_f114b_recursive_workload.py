@@ -128,3 +128,53 @@ def test_permissive_context_revision_during_semantic_inference_supersedes_propos
     with psycopg.connect(dsn,autocommit=True) as conn:
         assert conn.execute("SELECT count(*) FROM goal_records WHERE goal_id=%s",
                             (draft.proposed_goal_id,)).fetchone()==(0,)
+
+
+@pytest.mark.parametrize("candidate,advance",[(True,False),(True,True),(False,True)])
+def test_background_exact_context_rechecked_at_atomic_finalization(dsn,monkeypatch,candidate,advance):
+    from datetime import datetime,timedelta,timezone
+    import persona_agent.goal_planning_inputs as owner
+    import test_p3_f112_planning_inputs as inputs
+    from persona_agent.goal_autonomy import schedule_goal_evaluation,run_one_goal_evaluation
+    from persona_agent.planning_input_contracts import PlanningWindow
+    from test_mvp03a4_goal_autonomy import (
+        closed_goal,ready,stage_actor,prioritize_goal_operation,OpportunityModel,outcome,
+    )
+    user,instance,root=closed_goal(dsn,monkeypatch)
+    # The source-turn helper used by planning-input commands must also
+    # deliver each turn; do not bypass the real Background readiness barrier.
+    monkeypatch.setattr(inputs,"turn",goals.turn)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conv=conn.execute("SELECT source_conversation_id FROM goal_records WHERE goal_id=%s",
+                          (root,)).fetchone()[0]
+    now=datetime.now(timezone.utc)
+    w=PlanningWindow(start_at=now+timedelta(minutes=5),end_at=now+timedelta(days=1))
+    monkeypatch.setattr(owner,"_now",lambda cur: now)
+    record(dsn,user,instance,conv,GoalPursuitInput(goal_id=root,
+        expected_goal_version=version(dsn,user,instance,root),commitment="COMMITTED"))
+    record(dsn,user,instance,conv,budget(120,w))
+    ready(dsn,user,instance)
+    job=call(dsn,schedule_goal_evaluation,stage_actor(user),instance,1)
+    assert job.goal_id==root
+    prioritize_goal_operation(dsn,job.operation_id)
+    def change():
+        if advance:
+            # FUTURE_WINDOW -> CURRENT is still permissible, but it is
+            # different evidence from the exact pre-inference context.
+            monkeypatch.setattr(owner,"_now",lambda cur: now+timedelta(minutes=10))
+    gateway=OpportunityModel(outcome() if candidate else None,callback=change)
+    if advance:
+        with pytest.raises(VersionConflict,match="expansion context changed during inference"):
+            call(dsn,run_one_goal_evaluation,gateway,worker_id="f114b-context-race")
+    else:
+        assert call(dsn,run_one_goal_evaluation,gateway,worker_id="f114b-exact-context")=="PROPOSED"
+    assert gateway.calls==1
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM goal_records WHERE parent_goal_id=%s",
+                            (root,)).fetchone()==(0 if advance else 1,)
+        assert conn.execute("SELECT count(*) FROM goal_subgoal_proposals WHERE parent_goal_id=%s",
+                            (root,)).fetchone()==(0 if advance else 1,)
+        status,proposal=conn.execute(
+            "SELECT status,proposal_id FROM goal_autonomy_jobs WHERE operation_id=%s",
+            (job.operation_id,)).fetchone()
+        assert (status=="STAGED" and proposal is None) if advance else (status=="PROPOSED" and proposal is not None)
