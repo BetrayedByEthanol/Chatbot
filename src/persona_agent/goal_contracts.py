@@ -12,6 +12,8 @@ from typing import Literal
 from uuid import UUID
 from pydantic import BaseModel,ConfigDict,Field,model_validator,field_validator,model_serializer
 
+from .planning_input_contracts import PlanningInput,PlanningInputKind
+
 GoalHorizon=Literal["SHORT","MEDIUM","LONG","OPEN"]
 GoalStatus=Literal["ACTIVE","PAUSED","ABANDONED","ACHIEVED"]
 EvidenceKind=Literal["UNCLASSIFIED","PROGRESS","OBSTACLE","SUCCESS_REPORTED"]
@@ -34,6 +36,22 @@ class GoalUserCommand(BaseModel):
         if not value.strip():
             raise ValueError("goal evidence quote is blank")
         return value
+
+
+class SetPlanningInputCommand(GoalUserCommand):
+    """Explicit approval of planning evidence, not a Task or execution grant."""
+    planning_input:PlanningInput
+    expected_revision:int=Field(ge=0)
+
+
+class PlanningInputResult(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    kind:PlanningInputKind
+    subject_id:UUID
+    revision:int=Field(ge=1)
+    event_id:UUID
+    replayed:bool=False
+    dispatch_authorized:Literal[False]=False
 
 
 class CreateGoalCommand(GoalUserCommand):
@@ -837,7 +855,7 @@ def goal_action_approval_phrase(command:GoalUserCommand)->str:
     action-specific payload. Retry and selection metadata are excluded.
     """
     if not isinstance(command,(
-        CreateGoalCommand,SetGoalStatusCommand,SelectGoalStrategyCommand,
+        CreateGoalCommand,SetGoalStatusCommand,SelectGoalStrategyCommand,SetPlanningInputCommand,
         ResearchGoalStrategiesCommand,ResearchSynthesisCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
         SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
