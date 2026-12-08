@@ -13,7 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validat
 
 from .goal_workload import workload_root_ids, root_estimate, project_root_workload
 from .planning_input_contracts import PlanningWindow
-from .runtime import VersionConflict
+
+# Keep contracts importable without Psycopg; owner exceptions are imported
+# only inside the database-backed helpers below.
 
 MAX_NODES = 64
 MAX_TASKS = 128
@@ -23,6 +25,7 @@ _OVERAGE = frozenset(("SINGLE_MIN_EXCEEDS", "ADDITIVE_MIN_EXCEEDS",
 
 def inventory_ids(cur, actor, instance_id, roots):
     """Bound the complete structural inventory before the sorted Goal locks."""
+    from .runtime import VersionConflict
     if roots is None:
         return None
     if not roots:
@@ -183,6 +186,7 @@ def summarize(*, root, budget, committed, demands, unresolved_roots, facts):
 
 
 def _lineage(gid, goals):
+    from .runtime import VersionConflict
     ids = []
     while gid is not None:
         if gid in ids or len(ids) >= 6 or gid not in goals:
@@ -199,6 +203,7 @@ def project(cur, actor, instance_id, root, goals, budget, roots, ids, *, now):
     Current recurrence slots only; no speculative future occurrences.
     """
     from .goal_alignment import goal_alignment
+    from .runtime import VersionConflict
     from .goal_outcome import _goal_source_current
     from .goal_planning_inputs import project_planning_input, project_planning_inputs
     from .task_state import _project_task_views
@@ -283,6 +288,7 @@ def expansion_context(cur, actor, prepared, *, candidate_goal_id=None):
     expansion here. A structural gap can be reviewed without granting work.
     """
     from .goal_planning_inputs import _now, project_planning_inputs, project_planning_input
+    from .runtime import VersionConflict
     lineage, goals, _, (root, _, _, _) = prepared
     instance_id = lineage[0]["instance_id"]
     now = _now(cur)
@@ -344,6 +350,7 @@ def expansion_context(cur, actor, prepared, *, candidate_goal_id=None):
 
 def require_expansion(cur, actor, prepared, *, candidate_goal_id=None):
     """Owner gate only for derived expansion, not explicit user work or dispatch."""
+    from .runtime import VersionConflict
     digest, reason = expansion_context(cur,actor,prepared,candidate_goal_id=candidate_goal_id)
     if reason is not None:
         raise VersionConflict(reason)

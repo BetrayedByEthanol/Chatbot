@@ -1,4 +1,6 @@
 """F11.4b: explicit occurrence membership, no invented remaining capacity."""
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
@@ -131,3 +133,21 @@ def test_limited_inventory_never_exposes_partial_totals():
         window=WINDOW,available_minutes=120,assessed_root_committed=True,inventory_limited=True)
     assert result.comparison=="INVENTORY_LIMIT" and result.requires_review()
     assert result.known_min_minutes is None and result.known_max_minutes is None
+
+
+def test_workload_and_semantic_contracts_import_without_psycopg():
+    """Exercise a fresh import graph even when the parent suite has Psycopg."""
+    code = """
+import sys
+sys.modules["psycopg"] = None
+from persona_agent.goal_recursive_workload import RecursiveWorkload, TaskDemand
+from persona_agent.goal_plan_semantics import SemanticPlanContext
+assert "persona_agent.runtime" not in sys.modules
+assert "recursive_workload" in SemanticPlanContext.model_json_schema()["properties"]
+assert RecursiveWorkload.model_json_schema()
+assert TaskDemand.model_json_schema()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
