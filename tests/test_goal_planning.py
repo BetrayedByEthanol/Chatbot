@@ -65,7 +65,8 @@ def plan_command(dsn,user,instance,conv,view,decision):
         conversation_id=conv,evidence_turn_id=src.turn_id,evidence_quote=text,
         goal_id=view.snapshot.goal_id,expected_goal_version=view.snapshot.goal_version,
         expected_previous_review_id=view.latest_review_id,snapshot_sha256=view.snapshot_sha256,
-        decision=decision,reason="Review remaining work against the original success criterion.")
+        decision=decision,reason="Review remaining work against the original success criterion.",
+        expansion_context_sha256=view.expansion_context_sha256 if decision=="ADDITIONAL_BRANCH_NEEDED" else None)
 
 
 def accept_plan(dsn,user,instance,cmd):
