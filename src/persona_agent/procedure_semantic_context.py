@@ -373,6 +373,12 @@ def procedure_work_pin(cur,actor,goal,*,remaining):
         raise VersionConflict("Goal planning Procedure review budget exceeded") from exc
     if _pins(fresh)!=_pins(rows):
         raise VersionConflict("procedure run context changed")
+    for run,pin in zip(fresh,pins):
+        if "task_method_review_state" in pin:
+            state,head=task_method_state(cur,uid,iid,run["run_id"],goal["goal_id"])
+            if (state!=pin["task_method_review_state"]
+                    or (str(head["event_id"]) if head else None)!=pin["task_method_review_id"]):
+                raise VersionConflict("Task method contribution context changed")
     # Compare heads too, without acquiring the variant's earlier lock.
     for variant_id,before in variants.items():
         variant=read_variant(cur,actor,iid,variant_id)
