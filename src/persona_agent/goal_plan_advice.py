@@ -49,7 +49,7 @@ class GoalPlanAdvice(BaseModel):
     practical_feasibility_established:Literal[False]=False
     recommendation:Recommendation
     reason_code:Literal["MODEL_ADVICE","OWNER_STOP","PROCEDURE_CONTEXT_REQUIRED",
-                        "TASK_CONTEXT_UNRESOLVED","CONTEXT_BUDGET"]
+                        "TASK_CONTEXT_UNRESOLVED","CONTEXT_BUDGET","CONTEXTUAL_STOP"]
     parent_outcome_assessed:Literal[False]=False
     dispatch_authorized:Literal[False]=False
     approval_required:Literal[True]=True
@@ -295,6 +295,13 @@ def assess_goal_plan(connection,actor,command:AssessGoalPlanCommand,gateway):
     base,context,reason,presence=_read(connection,actor,command)
     if context is None:
         return GoalPlanAdvice(**base,reason_code=reason,recommendation="NEEDS_CLARIFICATION")
+    # Explicit deferral of the assessed Goal or an actual ancestor is
+    # already an adequate answer. Do not spend inference or pressure the
+    # user to justify the decision. Independent branches remain reviewable.
+    if context.local_assessment.disposition=="DEFER_PURSUIT":
+        return GoalPlanAdvice(**base,reason_code="CONTEXTUAL_STOP",
+            recommendation="NEEDS_CLARIFICATION",context_sha256=context_digest(context),
+            workload=context.workload,local_assessment=context.local_assessment)
     require_idle(connection)
     model_id,finding,recommendation=evaluate_context(context,gateway)
     require_idle(connection)
