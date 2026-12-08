@@ -29,7 +29,7 @@ from .goal_contracts import (
     SelectGoalStrategyCommand,SetGoalStatusCommand,StrategyView,ReviewGoalOutcomeCommand,
     DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
     SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
-    ReviewGoalLearningCommand,ReviewGoalContributionCommand,ReviewGoalPlanCommand,ReviewResearchSuitabilityCommand,goal_action_approval_phrase,
+    ReviewGoalLearningCommand,ReviewGoalContributionCommand,ReviewGoalPlanCommand,ReviewResearchSuitabilityCommand,SetPlanningInputCommand,goal_action_approval_phrase,
 )
 from .operation_contracts import require_idle
 from .runtime import (
@@ -185,8 +185,8 @@ def _version(goal:dict,expected:int)->None:
 
 def _command_in_transaction(
     cur,actor:TrustedActor,command:GoalUserCommand,command_type:str,
-    apply:Callable,*,conversational:bool=False,
-)->GoalCommandResult:
+    apply:Callable,*,conversational:bool=False,result_model=GoalCommandResult,
+):
     _require_actor(actor)
     receipt_id=uuid4()
     fingerprint=_fingerprint(command)
@@ -219,13 +219,13 @@ def _command_in_transaction(
         if (prior is None or prior["request_fingerprint"]!=fingerprint
             or prior["result_json"] is None):
             raise IdempotencyConflict("goal idempotency key reused differently")
-        return GoalCommandResult.model_validate(
+        return result_model.model_validate(
             prior["result_json"]
         ).model_copy(update={"replayed":True})
     _selected(cur,actor,command)
     source=_source(cur,actor,command)
     if isinstance(command,(
-        CreateGoalCommand,SetGoalStatusCommand,
+        CreateGoalCommand,SetGoalStatusCommand,SetPlanningInputCommand,
         SelectGoalStrategyCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,
         ResearchExternalStrategiesCommand,ResearchSynthesisCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
@@ -250,13 +250,13 @@ def _command_in_transaction(
 
 def _command(
     connection:Connection,actor:TrustedActor,command:GoalUserCommand,
-    command_type:str,apply:Callable,
-)->GoalCommandResult:
+    command_type:str,apply:Callable,*,result_model=GoalCommandResult,
+):
     require_idle(connection)
     _require_actor(actor)
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cur:
-            return _command_in_transaction(cur,actor,command,command_type,apply)
+            return _command_in_transaction(cur,actor,command,command_type,apply,result_model=result_model)
 
 
 def _create_goal_apply(cur,who,cmd,receipt):
