@@ -486,9 +486,10 @@ def create_task(connection: Connection, actor: TrustedActor,
             # Re-evaluate the exact pre-creation Goal and learning evidence,
             # ignoring only the new Task in this transaction. No new locks.
             validate_proposal(cur,actor,command,lineage,research_inputs,ignore_task_id=command.task_id)
-        if recurring and local_calendar:
-            # Recheck the approved draft/evidence at the late Memory fence,
-            # excluding only the new slot in this uncommitted transaction.
+        if recurring:
+            # Recheck the approved draft/evidence for either calendar at
+            # the late Memory fence, excluding only the new slot in this
+            # uncommitted transaction. Preserve legacy UTC storage/hash.
             validate_recurring_task(cur,actor,goal,command,ignore_task_id=command.task_id)
         return TaskCommandResult(task_id=command.task_id,version=1,
                                  event_id=event,action="TASK_CREATED")
