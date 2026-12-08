@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 
 class PlanningWindow(BaseModel):
@@ -103,6 +103,23 @@ class TaskEffortInput(BaseModel):
     task_id: UUID
     expected_task_version: int = Field(ge=1)
     estimate: EffortRange | None
+    # Explicit membership for workload comparison, not a scheduled slot.
+    # Absent preserves the legacy per-occurrence estimate/approval shape.
+    window: PlanningWindow | None = None
+
+    @model_validator(mode="after")
+    def window_requires_estimate(self):
+        if self.window is not None and (self.estimate is None
+            or self.estimate.max_minutes > self.window.minutes):
+            raise ValueError("windowed Task estimate requires effort fitting its stated window")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_effort(self, handler):
+        data = handler(self)
+        if self.window is None:
+            data.pop("window", None)
+        return data
 
 
 class StrategyEffortInput(BaseModel):
