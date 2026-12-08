@@ -221,3 +221,39 @@ def test_empty_objective_is_not_mature_work_or_certified_feasible():
     a=assess_local(context(g),now=NOW)
     assert a.tasks==() and a.disposition=="CLARIFY_OR_DECOMPOSE"
     assert a.pursuits[0].state=="UNRECORDED" and not a.dispatch_authorized
+
+
+def test_contradictory_planning_bounds_require_review_without_an_estimate():
+    g=goal(evaluation_start_at=NOW+timedelta(hours=2))
+    t=task(g,deadline=NOW+timedelta(hours=1))
+    a=assess_local(context(g,items=(t,)),now=NOW)
+    entry,=a.tasks
+    assert entry.window_state=="CONTRADICTORY"
+    assert entry.elapsed_fit=="UNKNOWN"
+    assert a.disposition=="REVIEW_TIME_FIT" and a.blocks_positive_advice
+    assert entry.readiness=="ACTIONABLE"
+
+
+def test_withdrawn_task_estimate_requires_evidence_review():
+    g=goal()
+    t=task(g)
+    f=effort(t,30,40,state="REASSESSMENT_REQUIRED")
+    a=assess_local(context(g,items=(t,),facts=(f,availability(120))),now=NOW)
+    entry,=a.tasks
+    assert entry.estimate_event_id==f.event_id
+    assert entry.estimate_state=="REASSESSMENT_REQUIRED"
+    assert entry.elapsed_fit==entry.budget_fit=="UNKNOWN"
+    assert a.disposition=="REVIEW_RECORDED_EVIDENCE" and a.blocks_positive_advice
+
+
+def test_withdrawn_availability_does_not_imply_zero_time():
+    g=goal()
+    t=task(g)
+    b=PlanningInputView(kind="AVAILABILITY",subject_id=uuid4(),revision=2,
+        event_id=uuid4(),state="REASSESSMENT_REQUIRED")
+    a=assess_local(context(g,items=(t,),facts=(effort(t,30,40),b)),now=NOW)
+    entry,=a.tasks
+    assert entry.availability_event_id==b.event_id
+    assert entry.availability_state=="REASSESSMENT_REQUIRED"
+    assert entry.budget_fit=="UNKNOWN" and entry.budget_relation=="NO_CURRENT_BUDGET"
+    assert not a.blocks_positive_advice  # structural advice only; no feasibility claim
