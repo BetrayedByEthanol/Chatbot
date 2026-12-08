@@ -10,6 +10,7 @@ from pydantic import BaseModel,ConfigDict,Field,StrictBool,ValidationError,model
 from .conversation_contracts import ModelMessage,TextModelGateway
 from .goal_contracts import GoalArbitrationView
 from .task_contracts import TaskRecurringWindow
+from .planning_input_contracts import PlanningInputView
 
 MAX_ITEMS=24
 MAX_CONTEXT_CHARS=24000
@@ -165,6 +166,7 @@ class SemanticPlanContext(BaseModel):
     reports:tuple[SemanticPlanReport,...]=Field(max_length=32)
     goal_contexts:tuple[SemanticGoalContext,...]=Field(default=(),max_length=37)
     goal_priorities:tuple[SemanticGoalPriority,...]=Field(default=(),max_length=512)
+    planning_inputs:tuple[PlanningInputView,...]=Field(default=(),max_length=100)
 
     @model_validator(mode="after")
     def unique_items(self):
@@ -172,6 +174,8 @@ class SemanticPlanContext(BaseModel):
             raise ValueError("duplicate semantic context item")
         if len({g.goal_id for g in self.goal_contexts})!=len(self.goal_contexts):
             raise ValueError("duplicate semantic Goal context")
+        if len({(p.kind,p.subject_id) for p in self.planning_inputs})!=len(self.planning_inputs):
+            raise ValueError("duplicate semantic planning input")
         return self
 
 
@@ -238,7 +242,14 @@ def messages(context:SemanticPlanContext)->tuple[ModelMessage,...]:
         "Goal priorities are owner-projected pairwise root conflicts, not a global rank. "
         "Do not override an unresolved conflict or deadline; consider independent work separately. "
         "Preferences are not exclusivity; horizons are not deadlines. Do not infer available time, "
-        "duration, willingness or new commitments from these facts. "
+        "duration, willingness or new commitments from those timing and priority facts. "
+        "Explicit planning_inputs are separately approved facts, not permission. Missing, UNKNOWN, "
+        "EXPIRED or REASSESSMENT_REQUIRED values are unknown, not zero or consent. "
+        "FUTURE_WINDOW applies only to its stated window. USER availability is net of outside "
+        "commitments and shared across persona goals, not a budget for each goal. Task effort is per "
+        "occurrence for its executor; strategy effort is total USER effort in its stated window. "
+        "Do not double count strategy effort and implementing tasks or count AGENT effort as USER time. "
+        "Commitment to pursue an objective is not consent to a particular workload or execution. "
         "Assess feasibility conservatively: unknown resources, unconfirmed preconditions, blocked steps, "
         "unresolved choices or missing permissions are not evidence of feasibility. "
         "For assessment_scope METHOD, SUFFICIENT_FOR_NOW means this method is suitable for human review, "
