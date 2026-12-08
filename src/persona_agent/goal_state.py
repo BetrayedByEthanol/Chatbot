@@ -567,7 +567,7 @@ def derive_weekly_walking_milestone(
             )
             from .workflow_evidence import lock_scope
             lock_scope(cur,actor.user_id,command.instance_id)
-            require_legacy_admission(cur,actor,prepared)
+            require_legacy_admission(cur,actor,prepared,candidate_goal_id=command.goal_id)
             return result
 
 
