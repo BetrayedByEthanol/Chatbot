@@ -91,6 +91,7 @@ def _payload(row):
                if row.get("reviewed_report_id") is not None else {}),
             **({"obstacle_context_sha256":row["obstacle_context_sha256"]}
                if row.get("obstacle_context_sha256") is not None else {}),
+            **({"decision":"RETIRE"} if row.get("decision")=="RETIRE" else {}),
             "goal_changed":False,"procedure_changed":False,"dispatch_authorized":False}
 
 
@@ -121,7 +122,7 @@ def _report_context_current(cur,variant,goal,row):
 
 
 def _current(cur,variant,goal,selection,row):
-    return bool(row and goal and selection
+    return bool(row and row.get("decision","ACCEPT")=="ACCEPT" and goal and selection
         and row["goal_id"]==variant["goal_id"]==goal["goal_id"]
         and row["variant_revision"]==variant["current_revision"]
         and row["selection_id"]==selection["selection_id"]
@@ -162,6 +163,7 @@ def read_procedure_contribution(connection,actor,instance_id,variant_id):
             goal_id=variant["goal_id"],goal_version=goal["version"] if goal else None,
             selection_id=selection["selection_id"] if selection else None,
             latest_review_id=row["review_id"] if row else None,state=state,
+            latest_decision=row["decision"] if row else None,
             reviewed_report_id=row["reviewed_report_id"] if row else None,
             latest_goal_report_id=_latest_evidence_id(cur,goal) if goal else None,
             obstacle_context_sha256=obstacle_digest(context) if goal else None,
@@ -182,11 +184,15 @@ def review_procedure_contribution(connection,actor,command:ReviewProcedureContri
         if goal["version"]!=command.expected_goal_version:
             raise VersionConflict("procedure contribution goal version changed")
         selection=_selection(cur,variant)
-        if selection is None or selection["selection_id"]!=command.selection_id:
-            raise VersionConflict("procedure contribution selection changed")
         prior=_latest(cur,variant)
         if (prior["review_id"] if prior else None)!=command.expected_previous_review_id:
             raise VersionConflict("procedure contribution review head changed")
+        retiring=command.decision=="RETIRE"
+        if retiring:
+            if prior is None or prior["decision"]!="ACCEPT" or prior["selection_id"]!=command.selection_id:
+                raise VersionConflict("retirement requires exact accepted method review")
+        elif selection is None or selection["selection_id"]!=command.selection_id:
+            raise VersionConflict("procedure contribution selection changed")
         cur.execute(
             """SELECT count(*) AS n FROM conversation_turns
                WHERE user_id=%s AND instance_id=%s AND conversation_id=%s
@@ -205,26 +211,28 @@ def review_procedure_contribution(connection,actor,command:ReviewProcedureContri
         definition=_definition(cur,variant["template_id"],revision["template_version"],variant["persona_id"])
         steps,_=_render_plan(cur,definition,variant["persona_id"],revision["parameters"],
                              revision["step_text_overrides"],revision["adaptation_reason"])
-        if (not any(command.goal_quote.casefold() in goal[k].casefold()
+        if not retiring and (not any(command.goal_quote.casefold() in goal[k].casefold()
                     for k in ("desired_outcome","success_criterion"))
             or not any(command.method_quote.casefold() in text.casefold()
                        for step in steps for text in (step.instruction,step.success_test))):
             raise VersionConflict("procedure contribution needs exact goal and rendered method quotes")
-        context=obstacle_context(cur,goal,variant)
         digest=command.obstacle_context_sha256
-        if context is None:
-            raise VersionConflict("procedure obstacle context exceeds budget")
-        report=_latest_evidence_id(cur,goal)
-        if digest is not None:
-            if digest!=obstacle_digest(context):
-                raise VersionConflict("procedure obstacle context changed")
-            report=latest_relevant_report(cur,goal,context,goal["version"])
-        elif not legacy_context_covered(context,goal["version"],report):
-            raise VersionConflict("explicit procedure obstacle context review required")
+        report=None
+        if not retiring:
+            context=obstacle_context(cur,goal,variant)
+            if context is None:
+                raise VersionConflict("procedure obstacle context exceeds budget")
+            report=_latest_evidence_id(cur,goal)
+            if digest is not None:
+                if digest!=obstacle_digest(context):
+                    raise VersionConflict("procedure obstacle context changed")
+                report=latest_relevant_report(cur,goal,context,goal["version"])
+            elif not legacy_context_covered(context,goal["version"],report):
+                raise VersionConflict("explicit procedure obstacle context review required")
         row=dict(review_id=uuid4(),variant_id=command.variant_id,variant_revision=command.expected_revision,
                  goal_id=command.goal_id,selection_id=command.selection_id,
                  reviewed_goal_version=goal["version"],goal_signature=_signature(goal),
-                 reviewed_report_id=report,obstacle_context_sha256=digest,
+                 reviewed_report_id=report,obstacle_context_sha256=digest,decision=command.decision,
                  review_revision=prior["review_revision"]+1 if prior else 1,
                  previous_review_id=command.expected_previous_review_id,goal_quote=command.goal_quote,
                  method_quote=command.method_quote,reason=command.reason,
@@ -236,16 +244,16 @@ def review_procedure_contribution(connection,actor,command:ReviewProcedureContri
                  review_id,variant_id,variant_revision,user_id,instance_id,goal_id,selection_id,
                  reviewed_goal_version,goal_signature,review_revision,previous_review_id,goal_quote,
                  method_quote,reason,source_conversation_id,source_turn_id,approval_turn_id,event_id,
-                 reviewed_report_id,obstacle_context_sha256)
-               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                 reviewed_report_id,obstacle_context_sha256,decision)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (row["review_id"],row["variant_id"],row["variant_revision"],actor.user_id,command.instance_id,
              row["goal_id"],row["selection_id"],row["reviewed_goal_version"],row["goal_signature"],
              row["review_revision"],row["previous_review_id"],row["goal_quote"],row["method_quote"],
              row["reason"],row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"],event,
-             row["reviewed_report_id"],row["obstacle_context_sha256"]))
+             row["reviewed_report_id"],row["obstacle_context_sha256"],row["decision"]))
         lock_scope(cur,actor.user_id,command.instance_id)
         require_command_source(cur,actor,command)
-        if (goal_alignment(cur,actor.user_id,command.instance_id,command.goal_id)[0]!="ELIGIBLE"
+        if not retiring and (goal_alignment(cur,actor.user_id,command.instance_id,command.goal_id)[0]!="ELIGIBLE"
             or not _current(cur,variant,goal,selection,_latest(cur,variant))):
             raise VersionConflict("procedure contribution evidence requires reassessment")
         return ProcedureChangeResult(entity_id=row["review_id"],revision=command.expected_revision,
@@ -280,6 +288,11 @@ def procedure_revision_issue(cur,uid,iid,run_id,goal_id):
     if not _required(variant):
         if variant["goal_id"] is not None and not _selection_current(cur,variant,_selection(cur,variant)):
             return "STRATEGY_CHANGED"
+        if variant["goal_id"] is None and variant["current_revision"]>=2:
+            from .procedure_task_contribution import task_method_state
+            state,_=task_method_state(cur,uid,iid,run_id,goal_id)
+            if state!="CURRENT":
+                return "PROCEDURE_CONTRIBUTION_REVIEW"
         return None
     cur.execute("SELECT * FROM goal_records WHERE goal_id=%s AND user_id=%s AND instance_id=%s",
                 (goal_id,uid,iid))

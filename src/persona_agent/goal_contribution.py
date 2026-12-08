@@ -96,6 +96,27 @@ def _pins_current(cur,parent,ids,*,require_latest=True):
         for r in rows)
 
 
+def _edge_obstacles(cur,parent):
+    # A currently authenticated whole-method obstacle is not evidence that
+    # a different Goal edge diverges. Unknown scope remains Goal-wide.
+    from .procedure_obstacle_context import obstacle_context
+    return obstacle_context(cur,parent,{"variant_id":None})
+
+
+def _edge_pins_current(cur,parent,ids):
+    from .procedure_obstacle_context import latest_relevant_report
+    context=_edge_obstacles(cur,parent)
+    if context is None:
+        return False
+    latest=latest_relevant_report(cur,parent,context,parent["version"])
+    # Withdrawal of previously excluded attribution can make an older
+    # obstacle relevant again, even if a newer ordinary report exists.
+    if any(x.scope=="UNRESOLVED_SCOPE" and x.evidence_id not in ids for x in context):
+        return False
+    return (latest is None or latest in ids) and _pins_current(
+        cur,parent,ids,require_latest=False)
+
+
 def _material_changed(cur,row,child,parent,*,contextual=True):
     # Parent evidence, reviewed outcome or strategy selection after the
     # review can change the contribution's suitability. Selecting a child
@@ -107,7 +128,7 @@ def _material_changed(cur,row,child,parent,*,contextual=True):
     cur.execute(
         """SELECT (%s AND (
               EXISTS(SELECT 1 FROM goal_evidence WHERE goal_id=%s AND user_id=%s
-                   AND instance_id=%s AND goal_version>%s)
+                   AND instance_id=%s AND goal_version>%s AND evidence_kind<>'OBSTACLE')
            OR EXISTS(SELECT 1 FROM goal_outcome_assessments WHERE goal_id=%s AND user_id=%s
                    AND instance_id=%s AND goal_version>%s)))
            OR EXISTS(SELECT 1 FROM goal_strategy_selections WHERE goal_id=%s AND user_id=%s
@@ -121,7 +142,12 @@ def _material_changed(cur,row,child,parent,*,contextual=True):
            AS changed""",
         (contextual,*scope,version,*scope,version,*scope,version,*scope,version,
          *_scope(child),row["reviewed_child_version"],*_scope(child),row["reviewed_child_version"]))
-    return cur.fetchone()["changed"]
+    if cur.fetchone()["changed"]:
+        return True
+    if not contextual:
+        return False
+    context=_edge_obstacles(cur,parent)
+    return context is None or any(x.goal_version>version for x in context)
 
 
 def contribution_review_state(cur,child,parent):
@@ -158,7 +184,7 @@ def contribution_review_state(cur,child,parent):
         or row["child_signature"]!=_signature(child)
         or not _quotes_match(row,child,parent)
         or _material_changed(cur,row,child,parent)
-        or not _pins_current(cur,parent,row["parent_evidence_ids"])):
+        or not _edge_pins_current(cur,parent,row["parent_evidence_ids"])):
         return "REASSESSMENT_REQUIRED",rid
     return "CURRENT",rid
 
@@ -253,7 +279,7 @@ def review_goal_contribution(connection,actor,command:ReviewGoalContributionComm
             origin_current=(_goal_source_current(cur,child) if child["creation_authority"]=="USER_APPROVED"
                             else delegated_original_issue(cur,child,parent) is None)
             if (decision!="ELIGIBLE" or not origin_current
-                or not _pins_current(cur,parent,row["parent_evidence_ids"])):
+                or not _edge_pins_current(cur,parent,row["parent_evidence_ids"])):
                 raise VersionConflict("contribution evidence requires reassessment")
             state,_=contribution_review_state(cur,{**child,"version":version},parent)
             if state!="CURRENT":
