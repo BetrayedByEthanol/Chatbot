@@ -80,6 +80,7 @@ def _goal_context(cur,goal):
     return SemanticGoalContext(
         goal_id=goal["goal_id"],parent_goal_id=goal["parent_goal_id"],
         goal_version=goal["version"],horizon=goal["horizon"],
+        status=goal["status"],creation_authority=goal["creation_authority"],
         target_at=goal["target_at"],evaluation_start_at=goal["evaluation_start_at"],
         evaluation_end_at=goal["evaluation_end_at"],
         selection_id=selection["selection_id"] if selection else None,
@@ -131,7 +132,8 @@ def _context(cur,actor,command,snapshot,captured,goals,arbitration_rows):
             unmet_dependencies=t.unmet_dependencies,
             task_constraints=SemanticTaskConstraints(deadline=t.deadline,
                 preferred_over=t.preferred_over,run_after=t.run_after,
-                exclusive_only=t.exclusive_only,prerequisite_ids=t.prerequisite_ids)))
+                exclusive_only=t.exclusive_only,prerequisite_ids=t.prerequisite_ids,
+                recurring_window=t.recurring_window)))
     from .procedure_semantic_context import linked_method_items,MethodContextUnavailable
     methods={}
     for gid in nodes:
