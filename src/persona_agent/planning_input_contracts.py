@@ -147,6 +147,21 @@ class PlanningInputView(BaseModel):
             raise ValueError("unrecorded input must have revision zero")
         if (self.value is not None) != (self.state in ("CURRENT", "FUTURE_WINDOW")):
             raise ValueError("only current or future facts expose a value")
-        if self.value is not None and self.value.kind != self.kind:
-            raise ValueError("planning fact kind mismatch")
+        if self.value is not None:
+            value = self.value
+            if value.kind != self.kind:
+                raise ValueError("planning fact kind mismatch")
+            if value.kind == "PURSUIT":
+                if value.goal_id != self.subject_id or value.commitment == "UNKNOWN":
+                    raise ValueError("pursuit fact identity or value mismatch")
+            elif value.kind == "TASK_EFFORT":
+                if value.task_id != self.subject_id or value.estimate is None:
+                    raise ValueError("Task effort identity or value mismatch")
+            elif value.kind == "STRATEGY_EFFORT":
+                if value.selection_id != self.subject_id or value.estimate is None:
+                    raise ValueError("strategy effort identity or value mismatch")
+            elif value.budget is None:
+                raise ValueError("availability requires a known budget")
+            if self.state == "FUTURE_WINDOW" and value.kind not in ("AVAILABILITY", "STRATEGY_EFFORT"):
+                raise ValueError("only a windowed input can have a future window")
         return self
