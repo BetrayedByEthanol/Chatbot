@@ -141,12 +141,13 @@ def _work(cur,goal,*,ignore_proposal_id=None):
 
 
 def prepare_legacy_admission(cur,actor,instance_id,goal_id,*,write):
-    """Use existing graph and sorted Goal locks without scanning a subtree.
+    """Use the bounded subtree and the same sorted Goal lock union.
 
-    Legacy trusted local evaluators retain their bounded sibling-candidate
-    policy. Background fallback is restricted to an unreviewed empty leaf.
+    Empty branches do not alone prove planning sufficiency. Existing
+    descendant work/reviews require explicit coverage assessment before
+    unreviewed sibling expansion.
     """
-    return _prepare(cur,actor,instance_id,goal_id,write=write,include_subtree=False,authoritative_workload=True)
+    return _prepare(cur,actor,instance_id,goal_id,write=write,authoritative_workload=True)
 
 
 def require_legacy_admission(cur,actor,prepared,*,background=False,
@@ -163,7 +164,7 @@ def require_legacy_admission(cur,actor,prepared,*,background=False,
     may prepare future (or reassess past) milestones; inherited execution
     and recurring Task windows are enforced by their existing owners.
     """
-    lineage,goals,_,(root,edges,prerequisites,_)=prepared
+    lineage,goals,_,(root,edges,prerequisites,subtree)=prepared
     goal=lineage[0]
     if any(g["status"]!="ACTIVE" for g in lineage):
         raise VersionConflict("goal or ancestor paused, abandoned or changed")
@@ -179,6 +180,21 @@ def require_legacy_admission(cur,actor,prepared,*,background=False,
         raise VersionConflict("goal decomposition stopped at existing tasks")
     if work["existing_procedures"]:
         raise VersionConflict("goal decomposition stopped at existing Procedure work")
+    # Traverse only ongoing nonretired branches. An empty branch is not
+    # itself evidence of sufficient coverage, but existing work or review
+    # must not be bypassed by the unreviewed legacy sibling path.
+    pending=list(subtree[goal["goal_id"]])
+    for gid in pending:
+        branch=goals[gid]
+        if branch["status"]!="ACTIVE":
+            continue
+        state,_=contribution_review_state(cur,branch,goals[branch["parent_goal_id"]])
+        if state=="RETIRED":
+            continue
+        descendant=_work(cur,branch)
+        if descendant["existing_work"] or descendant["pending_review"] or _latest(cur,branch) is not None:
+            raise VersionConflict("goal decomposition requires descendant coverage review")
+        pending.extend(subtree[gid])
     if background:
         # Only the finalizer of an already checked, newly inserted candidate
         # can skip the empty-leaf test. It cannot skip the time window.
