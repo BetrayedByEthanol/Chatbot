@@ -448,7 +448,7 @@ def _finalize_goal_evaluation_locked(
             # own insert. Do not reject that insert as conflicting work.
             # All other structural writers remain fenced by the parent.
             require_legacy_admission(cur,actor,legacy_prepared,background=True,
-                                     candidate_inserted=proposal_id is not None)
+                                     candidate_inserted=proposal_id is not None,candidate_goal_id=proposed_goal_id)
     # A blocking Goal/selection/pool lock may have consumed the lease.
     # The P0 completion UPDATE repeats the live-clock fence after all locks.
     require_claim(cur,lease)
