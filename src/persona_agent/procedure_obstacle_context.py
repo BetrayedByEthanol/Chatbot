@@ -28,7 +28,7 @@ def _scope(cur,goal,row,source_valid):
         variant=UUID(method["variant_id"])
         revision=method["variant_revision"]
         approval=UUID(payload["scope_approval_turn_id"])
-        if type(revision) is not int or revision<1:
+        if type(revision) is not int or revision<2:
             return "UNRESOLVED_SCOPE",None
     except (ValueError,TypeError,KeyError,AttributeError):
         return "UNRESOLVED_SCOPE",None

@@ -634,6 +634,8 @@ def _record_goal_evidence_apply(cur,who,cmd,receipt,*,reference_evidence_id=None
         raise VersionConflict("identical goal evidence already recorded")
     scoped=isinstance(cmd,RecordMethodObstacleCommand)
     if scoped:
+        if cmd.evidence_kind!="OBSTACLE" or cmd.expected_variant_revision<2:
+            raise VersionConflict("affected method requires a revised private obstacle scope")
         # Variant revisions take the variant lock before this Goal lock.
         # Read identity without acquiring a new variant lock in reverse order.
         # A concurrent linked revision cannot commit until this Goal releases.
