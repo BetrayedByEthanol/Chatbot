@@ -11,7 +11,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
-from .goal_workload import workload_root_ids, root_estimate
+from .goal_workload import workload_root_ids, root_estimate, project_root_workload
 from .planning_input_contracts import PlanningWindow
 from .runtime import VersionConflict
 
@@ -202,6 +202,7 @@ def project(cur, actor, instance_id, root, goals, budget, roots, ids, *, now):
     from .goal_outcome import _goal_source_current
     from .goal_planning_inputs import project_planning_input, project_planning_inputs
     from .task_state import _project_task_views
+    from .procedure_semantic_context import GOAL_RUN_BINDINGS
 
     if budget is None or budget.value is None:
         return None
@@ -243,6 +244,15 @@ def project(cur, actor, instance_id, root, goals, budget, roots, ids, *, now):
         if gid != rid and goal_alignment(cur,actor.user_id,instance_id,gid)[0]!="ELIGIBLE":
             uncertain.add(rid)
             continue
+        # A standalone unfinished Procedure is not another Task estimate.
+        # Its demand is unknown; a bound Task is already represented once.
+        cur.execute(
+            f"""SELECT EXISTS(SELECT 1 {GOAL_RUN_BINDINGS}
+                WHERE p.goal_id=%s AND r.user_id=%s AND r.instance_id=%s
+                  AND r.task_id IS NULL AND r.status IN ('ACTIVE','PAUSED','NEEDS_REVIEW')) AS present""",
+            (gid,actor.user_id,instance_id))
+        if cur.fetchone()["present"]:
+            uncertain.add(rid)
         try:
             tasks = _project_task_views(cur,actor,instance_id,gid,active=True,
                 dependency=None,now=now,limit=MAX_TASKS-len(views)+1,planning=True)
@@ -289,6 +299,8 @@ def expansion_context(cur, actor, prepared, *, candidate_goal_id=None):
         digest=hashlib.sha256(json.dumps(facts,sort_keys=True,separators=(",",":")).encode()).hexdigest()
         return digest, reason
 
+    if any(g["status"]!="ACTIVE" for g in lineage):
+        return finish("derived Goal expansion requires active lineage")
     if any(p.state!="CURRENT" or p.value.commitment!="COMMITTED"
            or p.value.conditions is not None for p in pursuits):
         return finish("derived Goal expansion requires pursuit clarification")
@@ -313,8 +325,7 @@ def expansion_context(cur, actor, prepared, *, candidate_goal_id=None):
         return finish("derived Goal expansion requires recursive workload clarification: "+result.comparison)
     # Reuse the existing independently calculated root Strategy scenario.
     # Never add it to the Task scenario or claim spare capacity.
-    from .goal_plan_advice import _workload
-    strategy = _workload(cur,actor,instance_id,root,goals,(),(budget,),
+    strategy = project_root_workload(cur,actor,instance_id,root,goals,(),(budget,),
                          {"root_ids":roots},now=now)
     facts["root_workload"] = strategy.model_dump(mode="json") if strategy is not None else None
     if (strategy is not None and strategy.affects_existing_user_work()
