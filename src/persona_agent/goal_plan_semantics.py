@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel,ConfigDict,Field,StrictBool,ValidationError,model_validator
 
 from .conversation_contracts import ModelMessage,TextModelGateway
+from .goal_contracts import GoalArbitrationView
 
 MAX_ITEMS=24
 MAX_CONTEXT_CHARS=24000
@@ -86,6 +87,15 @@ class SemanticGoalContext(BaseModel):
     strategy_approach:str|None=Field(default=None,max_length=600)
 
 
+class SemanticGoalPriority(BaseModel):
+    """Owner-projected conflict/priority for a competing root, not a rank."""
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    arbitration:GoalArbitrationView
+    competing_goal_id:UUID
+    competing_outcome:str=Field(min_length=1,max_length=600)
+    competing_criterion:str=Field(min_length=1,max_length=600)
+
+
 class SemanticTaskConstraints(BaseModel):
     """Task-owner temporal and priority facts, not a resource estimate."""
     model_config=ConfigDict(extra="forbid",frozen=True)
@@ -150,6 +160,7 @@ class SemanticPlanContext(BaseModel):
     items:tuple[SemanticPlanItem,...]=Field(max_length=MAX_ITEMS)
     reports:tuple[SemanticPlanReport,...]=Field(max_length=32)
     goal_contexts:tuple[SemanticGoalContext,...]=Field(default=(),max_length=37)
+    goal_priorities:tuple[SemanticGoalPriority,...]=Field(default=(),max_length=512)
 
     @model_validator(mode="after")
     def unique_items(self):
@@ -220,6 +231,7 @@ def messages(context:SemanticPlanContext)->tuple[ModelMessage,...]:
         "contribution text is not an implicit approved Goal-private link. "
         "Goal context contains recorded evaluation dates, horizon and source-current strategy choices. "
         "Task constraints contain recorded deadlines, sequencing, preferences and exclusivity. "
+        "Goal priorities are owner-projected pairwise root conflicts, not a global rank. "
         "Preferences are not exclusivity; horizons are not deadlines. Do not infer available time, "
         "duration, willingness or new commitments from these facts. "
         "Assess feasibility conservatively: unknown resources, unconfirmed preconditions, blocked steps, "
