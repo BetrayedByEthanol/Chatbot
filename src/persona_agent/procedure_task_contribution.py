@@ -166,6 +166,8 @@ def read_task_method_contribution(connection,actor,instance_id,run_id):
             raise VersionConflict("Task method review requires a current revised standalone AGENT method")
         run,task,variant,goal=binding
         state,head=task_method_state(cur,actor.user_id,instance_id,run_id,gid)
+        if state=="CURRENT" and goal_alignment(cur,actor.user_id,instance_id,gid)[0]!="ELIGIBLE":
+            state="REASSESSMENT_REQUIRED"
         context=obstacle_context(cur,goal,variant)
         decision=head["payload"].get("command",{}).get("decision") if head else None
         return TaskMethodContributionView(run_id=run_id,run_version=run["version"],

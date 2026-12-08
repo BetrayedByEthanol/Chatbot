@@ -1,10 +1,10 @@
 """Procedure-owned exact contribution review of material private revisions.
 
 Reviewing a method is neither a new Goal nor an execution grant. Historical
-versions and runs stay pinned. Only new autonomous use of a revised linked
-variant requires this additional contribution review; linked initial
-methods also require current selection evidence. Independently approved
-Foreground guidance and standalone contribution policy are unchanged.
+versions and runs stay pinned. Revised Goal-linked and Task-bound standalone
+methods require their appropriate contribution review for autonomous use;
+linked initial methods also require current selection evidence. Independently
+approved Foreground guidance and shared pinned methods retain prior policy.
 """
 from uuid import UUID,uuid4
 
