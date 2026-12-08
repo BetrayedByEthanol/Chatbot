@@ -69,10 +69,17 @@ class SemanticMethodStep(BaseModel):
                 raise ValueError("Goal-private method requires exact strategy and variant")
         elif (self.task_id is None or self.run_id is None or self.run_version is None
               or any(x is not None for x in linked)
-              or self.contribution_state!="NOT_REQUIRED"
-              or self.contribution_review_id is not None or self.reviewed_report_id is not None
               or (self.binding=="TASK_SHARED")!=(self.variant_id is None)):
             raise ValueError("Task-bound method must not invent a Goal-private link")
+        elif self.binding=="TASK_SHARED" or self.variant_revision==1:
+            if (self.contribution_state!="NOT_REQUIRED" or self.contribution_review_id is not None
+                    or self.reviewed_report_id is not None):
+                raise ValueError("unchanged Task-bound method does not require revised-method review")
+        elif (self.contribution_state in ("NOT_REQUIRED","UNREVIEWED")
+              and (self.contribution_review_id is not None or self.reviewed_report_id is not None)):
+            raise ValueError("Task method review identity has no matching state")
+        elif self.contribution_state=="CURRENT" and self.contribution_review_id is None:
+            raise ValueError("current Task method requires exact review identity")
         return self
 
 
