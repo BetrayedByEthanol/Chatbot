@@ -27,7 +27,7 @@ class RootEstimate(BaseModel):
     estimate: EffortRange | None = None
     reason: Literal["EXACT_WINDOW", "NOT_COMMITTED", "INACTIVE", "PURSUIT_UNKNOWN",
                     "GOAL_SOURCE_UNCURRENT", "NO_CURRENT_STRATEGY",
-                    "ESTIMATE_UNKNOWN", "WINDOW_MISMATCH"]
+                    "ESTIMATE_UNKNOWN", "WINDOW_MISMATCH", "PURSUIT_CONDITIONAL"]
 
     @model_validator(mode="after")
     def valid_estimate(self):
@@ -138,6 +138,12 @@ def root_estimate(*, goal_id, goal_version, title, active, source_valid,
         return RootEstimate(**fields, participation="UNKNOWN", reason="PURSUIT_UNKNOWN")
     if pursuit.value.commitment != "COMMITTED":
         return RootEstimate(**fields, participation="NOT_COMMITTED", reason="NOT_COMMITTED")
+    # A conditional commitment or one expiring before the end of the
+    # budget cannot establish full-window pursuit. Never resolve free text.
+    if (pursuit.value.conditions is not None or
+        (pursuit.value.expires_at is not None and
+         pursuit.value.expires_at.astimezone(timezone.utc) < window.end_at.astimezone(timezone.utc))):
+        return RootEstimate(**fields, participation="UNKNOWN", reason="PURSUIT_CONDITIONAL")
     if selection_id is None:
         return RootEstimate(**fields, participation="COMMITTED", reason="NO_CURRENT_STRATEGY")
     if effort is None or effort.state not in ("CURRENT", "FUTURE_WINDOW") or effort.value is None:
