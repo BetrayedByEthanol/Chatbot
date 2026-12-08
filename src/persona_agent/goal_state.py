@@ -826,6 +826,7 @@ def list_goals(
             cur.execute(
                 """SELECT g.goal_id,g.parent_goal_id,g.depth,g.title,
                           g.desired_outcome,g.success_criterion,g.horizon,
+                          g.target_at,g.evaluation_start_at,g.evaluation_end_at,
                           g.status,g.version,g.creation_authority,
                           CASE WHEN g.one_time_declaration_event_id IS NULL THEN 'UNSPECIFIED'
                                ELSE 'ONE_TIME' END AS completion_policy,
