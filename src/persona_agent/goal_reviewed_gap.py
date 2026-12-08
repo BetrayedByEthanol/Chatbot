@@ -7,7 +7,7 @@ from .runtime import VersionConflict
 def prepare_gap(cur,actor,instance_id,goal_id,review_id,*,write):
     if review_id is None:
         return None
-    return _prepare(cur,actor,instance_id,goal_id,write=write)
+    return _prepare(cur,actor,instance_id,goal_id,write=write,authoritative_workload=True)
 
 
 def check_gap(cur,actor,instance_id,prepared,review_id,*,ignore_proposal_id=None):
