@@ -65,7 +65,8 @@ def _subtree(cur,actor,instance_id,goal_id):
     return children
 
 
-def _prepare(cur,actor,instance_id,goal_id,*,write,include_subtree=True,arbitration_rows=None):
+def _prepare(cur,actor,instance_id,goal_id,*,write,include_subtree=True,arbitration_rows=None,
+             workload_inventory=None):
     # Shared Task/relationship graph, one sorted Goal union (ancestry,
     # bounded subtree, transitive prerequisites), then Memory. Never hold
     # a Goal row and acquire a second, unsorted branch or Operation lock.
@@ -85,8 +86,20 @@ def _prepare(cur,actor,instance_id,goal_id,*,write,include_subtree=True,arbitrat
         arbitration_rows.extend(_ordering_rows(cur,actor.user_id,instance_id,relevant))
         arbitration_ids={gid for row in arbitration_rows
                          for gid in (row["goal_id"],row["other_goal_id"])}
+    # Workload advice needs the same sorted Goal union as arbitration.
+    # Only pay for the bounded root inventory if availability was recorded.
+    workload_ids=()
+    if workload_inventory is not None:
+        from .goal_planning_inputs import _head
+        from .goal_workload import workload_root_ids
+        if _head(cur,actor.user_id,instance_id,"AVAILABILITY",instance_id) is not None:
+            workload_inventory["root_ids"]=workload_root_ids(cur,actor,instance_id)
+            workload_ids=workload_inventory["root_ids"] or ()
     lineage,goals=_lock_lineage_with_goals(cur,actor,instance_id,chain,write=write,
-        additional_ids=(*subtree,*prerequisites,*arbitration_ids))
+        additional_ids=(*subtree,*prerequisites,*arbitration_ids,*workload_ids))
+    if workload_inventory is not None and "root_ids" in workload_inventory:
+        if workload_root_ids(cur,actor,instance_id)!=workload_inventory["root_ids"]:
+            raise VersionConflict("cross-goal workload inventory changed; reread")
     if include_subtree and _subtree(cur,actor,instance_id,goal_id)!=subtree:
         raise VersionConflict("Goal planning branches changed; reread")
     if any(goals[child]["parent_goal_id"]!=parent
