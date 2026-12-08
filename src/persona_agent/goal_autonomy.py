@@ -331,6 +331,7 @@ def _work(connection:Connection,lease:OperationLease)->dict:
             actor=TrustedPlatformActor(user_id=lease.user_id,source_id=GOAL_EVALUATION_SOURCE)
             prepared=prepare_gap(cur,actor,lease.instance_id,job["goal_id"],job["plan_review_id"],write=False)
             gap=check_gap(cur,actor,lease.instance_id,prepared,job["plan_review_id"])
+            expansion_pin=None
             if prepared is None:
                 from .goal_planning import prepare_legacy_admission,require_legacy_admission
                 from .workflow_evidence import lock_scope
@@ -338,7 +339,7 @@ def _work(connection:Connection,lease:OperationLease)->dict:
                 if legacy[0][0]["version"]!=job["parent_version"]:
                     raise VersionConflict("goal opportunity became stale")
                 lock_scope(cur,lease.user_id,lease.instance_id)
-                require_legacy_admission(cur,actor,legacy,background=True)
+                expansion_pin=require_legacy_admission(cur,actor,legacy,background=True)
             # Evidence stays bounded and user-reported, not model-as-fact.
             cur.execute(
                 """SELECT evidence_id,evidence_kind,source_quote FROM goal_evidence e
@@ -347,7 +348,8 @@ def _work(connection:Connection,lease:OperationLease)->dict:
                    ORDER BY recorded_at DESC,evidence_id DESC LIMIT 3""",
                 (job["goal_id"],lease.user_id,lease.instance_id),
             )
-            return {**job,"recent_evidence":tuple(cur.fetchall()),"reviewed_gap":gap}
+            return {**job,"recent_evidence":tuple(cur.fetchall()),"reviewed_gap":gap,
+                    "expansion_context_sha256":expansion_pin}
 
 
 def _prompt(work:dict)->tuple[ModelMessage,...]:
@@ -390,7 +392,7 @@ def _finalize_goal_evaluation_locked(
     cur,lease:OperationLease,*,status:str,model_id:str,
     proposal_id:UUID|None=None,proposed_goal_id:UUID|None=None,
     evidence_ids=(),evidence_goal_id:UUID|None=None,gap_prepared=None,gap_review_id=None,
-    legacy_prepared=None,
+    legacy_prepared=None,expected_expansion_context=None,
 )->None:
     """Atomically close the Goal job and its exact P0 lease.
 
@@ -447,8 +449,10 @@ def _finalize_goal_evaluation_locked(
             # A proposal already passed the empty-leaf guard before its
             # own insert. Do not reject that insert as conflicting work.
             # All other structural writers remain fenced by the parent.
-            require_legacy_admission(cur,actor,legacy_prepared,background=True,
-                                     candidate_inserted=proposal_id is not None)
+            pin=require_legacy_admission(cur,actor,legacy_prepared,background=True,
+                                     candidate_inserted=proposal_id is not None,candidate_goal_id=proposed_goal_id)
+            if pin!=expected_expansion_context:
+                raise VersionConflict("Goal expansion context changed during inference")
     # A blocking Goal/selection/pool lock may have consumed the lease.
     # The P0 completion UPDATE repeats the live-clock fence after all locks.
     require_claim(cur,lease)
@@ -478,7 +482,7 @@ def _finalize_goal_evaluation_locked(
 def _commit_job(connection:Connection,lease:OperationLease,*,status:str,
                 model_id:str,proposal_id:UUID|None=None,
                 proposed_goal_id:UUID|None=None,evidence_ids=(),goal_id=None,
-                parent_version=None)->None:
+                parent_version=None,expected_expansion_context=None)->None:
     """Atomic no-proposal path; candidate path finalizes in Goal owner."""
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cur:
@@ -501,7 +505,7 @@ def _commit_job(connection:Connection,lease:OperationLease,*,status:str,
                 proposal_id=proposal_id,proposed_goal_id=proposed_goal_id,
                 evidence_ids=evidence_ids,evidence_goal_id=goal_id,
                 gap_prepared=gap_prepared,gap_review_id=gap_review_id,
-                legacy_prepared=legacy_prepared,
+                legacy_prepared=legacy_prepared,expected_expansion_context=expected_expansion_context,
             )
 
 
@@ -524,7 +528,8 @@ def run_goal_evaluation(
         if draft.candidate is None:
             _commit_job(connection,lease,status="NO_PROPOSAL",model_id=reply.model_id,
                         evidence_ids=evidence_ids,goal_id=work["goal_id"],
-                        parent_version=work["parent_version"])
+                        parent_version=work["parent_version"],
+                        expected_expansion_context=work["expansion_context_sha256"])
             return "NO_PROPOSAL"
 
         proposed_goal_id=uuid5(NAMESPACE_URL,f"goal-autonomy/child/{lease.operation_id}")
@@ -545,6 +550,7 @@ def run_goal_evaluation(
             connection,TrustedPlatformActor(
                 user_id=lease.user_id,source_id=GOAL_EVALUATION_SOURCE,
             ),command,lease=lease,model_id=reply.model_id,evidence_ids=evidence_ids,
+            expected_expansion_context=work["expansion_context_sha256"],
         )
         return "PROPOSED"
     except Exception as exc:

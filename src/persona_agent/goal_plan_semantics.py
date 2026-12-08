@@ -12,6 +12,7 @@ from .goal_contracts import GoalArbitrationView
 from .task_contracts import TaskRecurringWindow
 from .planning_input_contracts import PlanningInputView
 from .goal_workload import WorkloadComparison
+from .goal_recursive_workload import RecursiveWorkload
 from .goal_local_feasibility import LocalPlanningAssessment,PlanningMaturity
 
 MAX_ITEMS=24
@@ -170,6 +171,7 @@ class SemanticPlanContext(BaseModel):
     goal_priorities:tuple[SemanticGoalPriority,...]=Field(default=(),max_length=512)
     planning_inputs:tuple[PlanningInputView,...]=Field(default=(),max_length=100)
     workload:WorkloadComparison|None=None
+    recursive_workload:RecursiveWorkload|None=None
     maturity:PlanningMaturity|None=None
     local_assessment:LocalPlanningAssessment|None=None
 
@@ -261,6 +263,9 @@ def messages(context:SemanticPlanContext)->tuple[ModelMessage,...]:
         "A known sum fitting is not proof of total feasibility, spare time or remaining capacity. "
         "Do not add descendant Task or Strategy effort to these root estimates, prorate partial windows, "
         "or count unknown roots as free. Continue considering independent authorized work. "
+        "Recursive_workload is a separate scenario of already approved USER Task occurrence estimates with "
+        "explicit window membership, never add it to Strategy totals. Unknown or overlapping work "
+        "does not establish remaining capacity. Numeric pressure calls for clarification, not cancellation. "
         "If expansion_requires_clarification is true, do not recommend adding a branch. "
         "Planning maturity describes structural owner state, not semantic quality. Local assessment "
         "keeps recorded pursuit separate from readiness. An unrecorded commitment is unknown, never consent. "
@@ -357,6 +362,8 @@ def owner_recommendation(context:SemanticPlanContext,finding:SemanticPlanFinding
         or any(i.kind=="PROCEDURE_STEP" and i.blockers for i in context.items)):
         return "NEEDS_CLARIFICATION"
     if context.local_assessment is not None and context.local_assessment.blocks_positive_advice:
+        return "NEEDS_CLARIFICATION"
+    if context.recursive_workload is not None and context.recursive_workload.requires_review():
         return "NEEDS_CLARIFICATION"
     workload=context.workload
     if workload is not None:

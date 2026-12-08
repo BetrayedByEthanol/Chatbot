@@ -781,6 +781,14 @@ class ReviewGoalPlanCommand(GoalUserCommand):
     snapshot_sha256:str=Field(pattern=r"^[0-9a-f]{64}$")
     decision:Literal["SUFFICIENT_FOR_NOW","ADDITIONAL_BRANCH_NEEDED"]
     reason:str=Field(min_length=1,max_length=400)
+    expansion_context_sha256:str|None=Field(default=None,pattern=r"^[0-9a-f]{64}$")
+
+    @model_serializer(mode="wrap")
+    def serialize_review(self,handler):
+        data=handler(self)
+        if self.expansion_context_sha256 is None:
+            data.pop("expansion_context_sha256",None)
+        return data
 
     @field_validator("reason")
     @classmethod

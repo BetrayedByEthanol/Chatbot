@@ -165,3 +165,59 @@ def workload_root_ids(cur, actor, instance_id):
         (actor.user_id, instance_id, MAX_WORKLOAD_ROOTS+1))
     ids = tuple(row["goal_id"] for row in cur.fetchall())
     return ids if len(ids) <= MAX_WORKLOAD_ROOTS else None
+
+
+def project_root_workload(cur,actor,instance_id,root,goals,goal_contexts,planning_inputs,inventory,*,now):
+    """Compare exact windowed USER estimates across independently approved roots.
+
+    No locks acquired here: preparation already owns the graph and sorted
+    Goal fences, and the caller owns the late Memory fence.
+    """
+    budget=next((p for p in planning_inputs if p.kind=="AVAILABILITY"),None)
+    if budget is None or budget.value is None:
+        return None
+    from .goal_planning_inputs import project_planning_inputs
+    from .goal_outcome import _goal_source_current
+    window=budget.value.budget.window
+    fields=dict(assessed_root_id=root,budget_event_id=budget.event_id,
+                budget_state=budget.state,window=window,
+                available_minutes=budget.value.budget.available_minutes)
+    ids=inventory.get("root_ids")
+    if ids is None:
+        return WorkloadComparison(**fields,roots=(),inventory_limited=True)
+    if root not in ids:
+        raise VersionConflict("assessed root missing from cross-goal inventory")
+    # Keep the cross-root aggregate separate from detailed subtree input.
+    # Only current committed roots need selected-strategy effort lookup.
+    pursuits={p.subject_id:p for p in project_planning_inputs(
+        cur,actor,instance_id,[("PURSUIT",gid) for gid in ids],now=now)}
+    by_id={g.goal_id:g for g in goal_contexts}
+    origins={}
+    selections={}
+    for gid in ids:
+        goal=goals[gid]
+        origins[gid]=_goal_source_current(cur,goal)
+        p=pursuits.get(gid)
+        if (goal["status"]=="ACTIVE" and origins[gid] and p is not None
+            and p.state=="CURRENT" and p.value.commitment=="COMMITTED"):
+            context=by_id.get(gid)
+            if context is not None:
+                if context.strategy_state=="CURRENT":
+                    selections[gid]=context.selection_id
+            else:
+                from .strategy_effectiveness import _selection_current
+                cur.execute(
+                    """SELECT * FROM goal_strategy_selections
+                       WHERE goal_id=%s AND user_id=%s AND instance_id=%s
+                       ORDER BY goal_version DESC LIMIT 1""",
+                    (gid,actor.user_id,instance_id))
+                selected=cur.fetchone()
+                if selected is not None and _selection_current(cur,goal,selected):
+                    selections[gid]=selected["selection_id"]
+    estimates={p.subject_id:p for p in project_planning_inputs(cur,actor,instance_id,
+                [("STRATEGY_EFFORT",sid) for sid in selections.values()],now=now)}
+    roots=tuple(root_estimate(goal_id=gid,goal_version=goals[gid]["version"],
+        title=goals[gid]["title"],active=goals[gid]["status"]=="ACTIVE",
+        source_valid=origins[gid],pursuit=pursuits.get(gid),selection_id=selections.get(gid),
+        effort=estimates.get(selections.get(gid)),window=window) for gid in ids)
+    return WorkloadComparison(**fields,roots=roots)

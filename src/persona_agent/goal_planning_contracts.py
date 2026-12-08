@@ -2,7 +2,7 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel,ConfigDict,Field
+from pydantic import BaseModel,ConfigDict,Field,model_serializer
 
 from .goal_contracts import GoalDependencyReadinessView,GoalStatus
 
@@ -92,4 +92,12 @@ class GoalPlanView(BaseModel):
     review_state:Literal["UNREVIEWED","CURRENT","REASSESSMENT_REQUIRED"]
     accepted_coverage_decision:CoverageDecision|None=None
     accepted_reason:str|None=None
+    expansion_context_sha256:str|None=Field(default=None,pattern=r"^[0-9a-f]{64}$")
     dispatch_authorized:Literal[False]=False
+
+    @model_serializer(mode="wrap")
+    def serialize_view(self,handler):
+        data=handler(self)
+        if self.expansion_context_sha256 is None:
+            data.pop("expansion_context_sha256",None)
+        return data

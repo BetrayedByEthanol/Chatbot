@@ -66,7 +66,7 @@ def _subtree(cur,actor,instance_id,goal_id):
 
 
 def _prepare(cur,actor,instance_id,goal_id,*,write,include_subtree=True,arbitration_rows=None,
-             workload_inventory=None):
+             workload_inventory=None,authoritative_workload=False):
     # Shared Task/relationship graph, one sorted Goal union (ancestry,
     # bounded subtree, transitive prerequisites), then Memory. Never hold
     # a Goal row and acquire a second, unsorted branch or Operation lock.
@@ -89,17 +89,25 @@ def _prepare(cur,actor,instance_id,goal_id,*,write,include_subtree=True,arbitrat
     # Workload advice needs the same sorted Goal union as arbitration.
     # Only pay for the bounded root inventory if availability was recorded.
     workload_ids=()
+    if authoritative_workload and workload_inventory is None:
+        workload_inventory={}
     if workload_inventory is not None:
         from .goal_planning_inputs import _head
         from .goal_workload import workload_root_ids
+        from .goal_recursive_workload import inventory_ids
         if _head(cur,actor.user_id,instance_id,"AVAILABILITY",instance_id) is not None:
             workload_inventory["root_ids"]=workload_root_ids(cur,actor,instance_id)
-            workload_ids=workload_inventory["root_ids"] or ()
+            workload_inventory["recursive_ids"]=inventory_ids(
+                cur,actor,instance_id,workload_inventory["root_ids"])
+            workload_ids=tuple(set(workload_inventory["root_ids"] or ()) |
+                               set(workload_inventory["recursive_ids"] or ()))
     lineage,goals=_lock_lineage_with_goals(cur,actor,instance_id,chain,write=write,
         additional_ids=(*subtree,*prerequisites,*arbitration_ids,*workload_ids))
     if workload_inventory is not None and "root_ids" in workload_inventory:
         if workload_root_ids(cur,actor,instance_id)!=workload_inventory["root_ids"]:
             raise VersionConflict("cross-goal workload inventory changed; reread")
+        if inventory_ids(cur,actor,instance_id,workload_inventory["root_ids"])!=workload_inventory["recursive_ids"]:
+            raise VersionConflict("recursive workload inventory changed; reread")
     if include_subtree and _subtree(cur,actor,instance_id,goal_id)!=subtree:
         raise VersionConflict("Goal planning branches changed; reread")
     if any(goals[child]["parent_goal_id"]!=parent
@@ -133,16 +141,17 @@ def _work(cur,goal,*,ignore_proposal_id=None):
 
 
 def prepare_legacy_admission(cur,actor,instance_id,goal_id,*,write):
-    """Use existing graph and sorted Goal locks without scanning a subtree.
+    """Use the bounded subtree and the same sorted Goal lock union.
 
-    Legacy trusted local evaluators retain their bounded sibling-candidate
-    policy. Background fallback is restricted to an unreviewed empty leaf.
+    Empty branches do not alone prove planning sufficiency. Existing
+    descendant work/reviews require explicit coverage assessment before
+    unreviewed sibling expansion.
     """
-    return _prepare(cur,actor,instance_id,goal_id,write=write,include_subtree=False)
+    return _prepare(cur,actor,instance_id,goal_id,write=write,authoritative_workload=True)
 
 
 def require_legacy_admission(cur,actor,prepared,*,background=False,
-                             candidate_inserted=False,ignore_proposal_id=None):
+                             candidate_inserted=False,ignore_proposal_id=None,candidate_goal_id=None):
     """No-review derived admission, never an execution grant.
 
     Caller owns the selected persona, graph and sorted Goal locks. For a
@@ -155,7 +164,7 @@ def require_legacy_admission(cur,actor,prepared,*,background=False,
     may prepare future (or reassess past) milestones; inherited execution
     and recurring Task windows are enforced by their existing owners.
     """
-    lineage,goals,_,(root,edges,prerequisites,_)=prepared
+    lineage,goals,_,(root,edges,prerequisites,subtree)=prepared
     goal=lineage[0]
     if any(g["status"]!="ACTIVE" for g in lineage):
         raise VersionConflict("goal or ancestor paused, abandoned or changed")
@@ -171,6 +180,21 @@ def require_legacy_admission(cur,actor,prepared,*,background=False,
         raise VersionConflict("goal decomposition stopped at existing tasks")
     if work["existing_procedures"]:
         raise VersionConflict("goal decomposition stopped at existing Procedure work")
+    # Traverse only ongoing nonretired branches. An empty branch is not
+    # itself evidence of sufficient coverage, but existing work or review
+    # must not be bypassed by the unreviewed legacy sibling path.
+    pending=list(subtree[goal["goal_id"]])
+    for gid in pending:
+        branch=goals[gid]
+        if branch["status"]!="ACTIVE":
+            continue
+        state,_=contribution_review_state(cur,branch,goals[branch["parent_goal_id"]])
+        if state=="RETIRED":
+            continue
+        descendant=_work(cur,branch)
+        if descendant["existing_work"] or descendant["pending_review"] or _latest(cur,branch) is not None:
+            raise VersionConflict("goal decomposition requires descendant coverage review")
+        pending.extend(subtree[gid])
     if background:
         # Only the finalizer of an already checked, newly inserted candidate
         # can skip the empty-leaf test. It cannot skip the time window.
@@ -192,6 +216,8 @@ def require_legacy_admission(cur,actor,prepared,*,background=False,
     report_id=_latest_evidence_id(cur,goal)
     if report_id is not None and not _pins_current(cur,goal,(report_id,)):
         raise VersionConflict("Goal evaluation evidence invalidated")
+    from .goal_recursive_workload import require_expansion
+    return require_expansion(cur,actor,prepared,candidate_goal_id=candidate_goal_id)
 
 
 def _task_readiness(cur,actor,lineage,dependency,now,work,projections,context=None):
@@ -440,12 +466,24 @@ def _latest(cur,goal):
     return cur.fetchone()
 
 
+def _review_context_pin(row):
+    # The immutable, source-bound owner event carries the optional pin.
+    # Older review events retain their exact historical payload.
+    payload=row.get("payload")
+    return payload.get("expansion_context_sha256") if isinstance(payload,dict) else None
+
+
 def _payload(row):
-    return {**{k:str(row[k]) for k in ("review_id","goal_id","source_conversation_id",
+    pin=row.get("expansion_context_sha256",_review_context_pin(row))
+    data={**{k:str(row[k]) for k in ("review_id","goal_id","source_conversation_id",
                     "source_turn_id","approval_turn_id")},
         **{k:row[k] for k in ("goal_version","review_revision","decision","reason","snapshot_sha256")},
         "previous_review_id":str(row["previous_review_id"]) if row["previous_review_id"] else None,
         "parent_outcome_assessed":False,"goal_changed":False,"dispatch_authorized":False}
+    if (row["decision"]=="ADDITIONAL_BRANCH_NEEDED" and isinstance(pin,str)
+        and len(pin)==64 and all(ch in "0123456789abcdef" for ch in pin)):
+        data["expansion_context_sha256"]=pin
+    return data
 
 
 def _current(cur,goal,row,snapshot,encoded):
@@ -463,18 +501,22 @@ def read_goal_plan(connection,actor,instance_id,goal_id):
     _require_actor(actor)
     with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
         _read_selected(cur,actor,instance_id)
-        prepared=_prepare(cur,actor,instance_id,goal_id,write=False)
+        prepared=_prepare(cur,actor,instance_id,goal_id,write=False,authoritative_workload=True)
         goal=prepared[0][0]
         lock_scope(cur,actor.user_id,instance_id)
         snapshot=_snapshot(cur,actor,*prepared)
         encoded=_encode(snapshot)
         row=_latest(cur,goal)
         current=_current(cur,goal,row,snapshot,encoded)
+        from .goal_recursive_workload import expansion_context
+        pin,_=expansion_context(cur,actor,prepared)
+        if current and row["decision"]=="ADDITIONAL_BRANCH_NEEDED":
+            current=_review_context_pin(row)==pin
         return GoalPlanView(snapshot=snapshot,snapshot_sha256=_digest(encoded),
             latest_review_id=row["review_id"] if row else None,
             review_state="CURRENT" if current else "REASSESSMENT_REQUIRED" if row else "UNREVIEWED",
             accepted_coverage_decision=row["decision"] if current else None,
-            accepted_reason=row["reason"] if current else None)
+            accepted_reason=row["reason"] if current else None,expansion_context_sha256=pin)
 
 
 def review_goal_plan(connection,actor,command:ReviewGoalPlanCommand):
@@ -482,7 +524,7 @@ def review_goal_plan(connection,actor,command:ReviewGoalPlanCommand):
     if type(command) is not ReviewGoalPlanCommand:
         raise TypeError("expected validated Goal plan review")
     def apply(cur,who,cmd,receipt):
-        prepared=_prepare(cur,who,cmd.instance_id,cmd.goal_id,write=True)
+        prepared=_prepare(cur,who,cmd.instance_id,cmd.goal_id,write=True,authoritative_workload=True)
         goal=prepared[0][0]
         _version(goal,cmd.expected_goal_version)
         prior=_latest(cur,goal)
@@ -499,13 +541,18 @@ def review_goal_plan(connection,actor,command:ReviewGoalPlanCommand):
         encoded=_encode(snapshot)
         if not snapshot.reviewable or _digest(encoded)!=cmd.snapshot_sha256:
             raise VersionConflict("Goal plan evidence changed or requires reassessment")
+        from .goal_recursive_workload import expansion_context
+        pin=expansion_context(cur,who,prepared)[0] if cmd.decision=="ADDITIONAL_BRANCH_NEEDED" else None
+        if pin!=cmd.expansion_context_sha256:
+            raise VersionConflict("Goal expansion context changed or requires reassessment")
         if len(encoded)>48000:
             raise VersionConflict("Goal plan review exceeds evidence budget")
         row=dict(review_id=uuid4(),goal_id=cmd.goal_id,goal_version=goal["version"],
             review_revision=prior["review_revision"]+1 if prior else 1,
             previous_review_id=cmd.expected_previous_review_id,decision=cmd.decision,
             reason=cmd.reason,snapshot_sha256=cmd.snapshot_sha256,source_conversation_id=cmd.conversation_id,
-            source_turn_id=cmd.evidence_turn_id,approval_turn_id=cmd.approval_turn_id)
+            source_turn_id=cmd.evidence_turn_id,approval_turn_id=cmd.approval_turn_id,
+            expansion_context_sha256=pin)
         event=_publish(cur,who,cmd.instance_id,"goal.plan.reviewed.v1",_payload(row),receipt)
         cur.execute(
             """INSERT INTO goal_plan_reviews(review_id,goal_id,user_id,instance_id,goal_version,
@@ -519,6 +566,8 @@ def review_goal_plan(connection,actor,command:ReviewGoalPlanCommand):
         require_command_source(cur,who,cmd)
         if _children(cur,who,cmd.instance_id,cmd.goal_id)!=prepared[2] or _encode(_snapshot(cur,who,*prepared))!=encoded:
             raise VersionConflict("Goal plan evidence changed before commit")
+        if cmd.decision=="ADDITIONAL_BRANCH_NEEDED" and expansion_context(cur,who,prepared)[0]!=pin:
+            raise VersionConflict("Goal expansion context changed before commit")
         return GoalCommandResult(goal_id=cmd.goal_id,goal_version=goal["version"],
             event_id=event,action="GOAL_PLAN_REVIEWED",entity_id=row["review_id"])
     return _command(connection,actor,command,"goal.plan.review.v1",apply)
@@ -541,6 +590,10 @@ def require_reviewed_gap(cur,actor,prepared,review_id,*,ignore_proposal_id=None)
         or not snapshot.additional_branch_candidate
         or not _current(cur,goal,row,snapshot,_encode(snapshot))):
         raise VersionConflict("reviewed Goal gap requires reassessment")
+    from .goal_recursive_workload import require_expansion
+    pin=require_expansion(cur,actor,prepared)
+    if _review_context_pin(row)!=pin:
+        raise VersionConflict("reviewed Goal gap workload context requires reassessment")
     return {"reason":row["reason"],
             "branches":[{"desired_outcome":b.desired_outcome,
                          "success_criterion":b.success_criterion,
