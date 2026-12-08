@@ -19,6 +19,7 @@ class RootEstimate(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     goal_id: UUID
     goal_version: int = Field(ge=1)
+    title: str = Field(min_length=1, max_length=120)
     participation: Literal["COMMITTED", "NOT_COMMITTED", "UNKNOWN", "INACTIVE"]
     pursuit_event_id: UUID | None = None
     selection_id: UUID | None = None
@@ -66,17 +67,23 @@ class WorkloadComparison(BaseModel):
 
     @computed_field
     @property
-    def known_min_minutes(self) -> int:
+    def known_min_minutes(self) -> int | None:
+        if self.inventory_limited:
+            return None
         return sum(r.estimate.min_minutes for r in self.roots if r.estimate is not None)
 
     @computed_field
     @property
-    def known_max_minutes(self) -> int:
+    def known_max_minutes(self) -> int | None:
+        if self.inventory_limited:
+            return None
         return sum(r.estimate.max_minutes for r in self.roots if r.estimate is not None)
 
     @computed_field
     @property
-    def unresolved_count(self) -> int:
+    def unresolved_count(self) -> int | None:
+        if self.inventory_limited:
+            return None
         return sum(r.participation == "UNKNOWN" or
                    (r.participation == "COMMITTED" and r.estimate is None)
                    for r in self.roots)
@@ -110,7 +117,7 @@ class WorkloadComparison(BaseModel):
                    for r in self.roots)
 
 
-def root_estimate(*, goal_id, goal_version, active, source_valid,
+def root_estimate(*, goal_id, goal_version, title, active, source_valid,
                   pursuit: PlanningInputView | None, selection_id,
                   effort: PlanningInputView | None, window):
     """Project one root's known strategy estimate, never infer overlap."""
@@ -119,7 +126,7 @@ def root_estimate(*, goal_id, goal_version, active, source_valid,
     if effort is not None and (effort.kind != "STRATEGY_EFFORT" or effort.subject_id != selection_id
         or (effort.value is not None and effort.value.goal_id != goal_id)):
         raise ValueError("effort input does not match root strategy")
-    fields = dict(goal_id=goal_id, goal_version=goal_version,
+    fields = dict(goal_id=goal_id, goal_version=goal_version, title=title,
                   pursuit_event_id=pursuit.event_id if pursuit else None,
                   selection_id=selection_id,
                   estimate_event_id=effort.event_id if effort else None)
