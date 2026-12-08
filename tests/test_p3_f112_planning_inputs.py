@@ -21,7 +21,7 @@ from persona_agent.runtime import IdempotencyConflict, PermissionDenied, Version
 from persona_agent.task_state import list_tasks
 from test_goal_dependency_readiness import setup, version
 from test_goal_planning import accept_contribution, contribution_command, create_planning_goal, plan
-from test_p3_f84_contextual_goal_advice import ContextGateway, add_task, request
+from test_p3_f84_contextual_goal_advice import ContextGateway, NeverInfer, add_task, request
 from test_phase3_goals import actor, authorize, call, turn
 from test_strategy_effectiveness import _candidate, _selection
 from workflow_evidence_helpers import invalidate, link_memory
@@ -101,6 +101,18 @@ def test_pursuit_and_effort_context_preserve_distinct_goal_task_and_strategy_sta
         dsn, user, instance, conv, root, child))
     strategy_id, _ = _candidate(dsn, user, instance, conv, root, "Weekend preparation")
     selection_id, _ = _selection(dsn, user, instance, conv, root, strategy_id)
+    # Strategy selection is material to the previously reviewed child edge.
+    # Prove the existing owner stop before explicitly renewing contribution;
+    # the new planning facts must not bypass that boundary.
+    stale = plan(dsn, user, instance, root)
+    branch, = stale.snapshot.branches
+    assert branch.contribution_state == "REASSESSMENT_REQUIRED"
+    assert stale.snapshot.next_review == "CONTRIBUTION_REVIEW"
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        stopped = assess_goal_plan(conn, actor(user), request(instance, stale), NeverInfer())
+        assert stopped.reason_code == "OWNER_STOP" and stopped.finding is None
+    accept_contribution(dsn, user, instance, contribution_command(
+        dsn, user, instance, conv, root, child, previous=branch.contribution_review_id))
     task = add_task(dsn, user, instance, conv, child, "Inspect four screws", "Four screws inspected")
     before_goals = call(dsn, list_goals, actor(user), instance)
     before_tasks = call(dsn, list_tasks, actor(user), instance, child)
@@ -123,7 +135,12 @@ def test_pursuit_and_effort_context_preserve_distinct_goal_task_and_strategy_sta
     assert call(dsn, list_tasks, actor(user), instance, child) == before_tasks
     with psycopg.connect(dsn, autocommit=True) as conn:
         gateway = ContextGateway(conn)
-        result = assess_goal_plan(conn, actor(user), request(instance, plan(dsn, user, instance, root)), gateway)
+        view = plan(dsn, user, instance, root)
+        assert view.snapshot.reviewable, view.snapshot.next_review
+        assert view.snapshot.branches[0].contribution_state == "CURRENT"
+        result = assess_goal_plan(conn, actor(user), request(instance, view), gateway)
+        assert result.reason_code == "MODEL_ADVICE", result.reason_code
+        assert gateway.calls == 1
         facts = {(p["kind"], p["subject_id"]): p for p in gateway.data["planning_inputs"]}
         assert set(facts) == {("PURSUIT", str(root)), ("PURSUIT", str(child)),
                               ("TASK_EFFORT", str(task.task_id)),
