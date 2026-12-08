@@ -15,14 +15,14 @@ The labels MVP-04–07 below are **continuation work-package identifiers**, not 
 
 ## 2. Baseline and release interpretation
 
-After the 2 December traceability reconciliation, with the 28 November implementation classifications retained, the matrix records 48 implemented-core, 61 partial and 15 missing/not-located stories. Of 92 confirmed or mixed-authority stories, 45 have implemented core, 41 are partial and 6 missing/not located. The other 32 are proposed-only/deferred. Historical 05E counts were 48 / 57 / 19; only US-044/050/083/085 move M to P. Other classifications remain provisional, not test results or release percentages. Current scoped F10.1 reconciliation after US-098, US-050 and US-100 promotions: 51 implemented-core, 58 partial, 15 missing; confirmed/mixed 48 / 38 / 6. Historical counts above are not the current tally.
+After the 2 December traceability reconciliation, with the 28 November implementation classifications retained, the matrix records 48 implemented-core, 61 partial and 15 missing/not-located stories. Of 92 confirmed or mixed-authority stories, 45 have implemented core, 41 are partial and 6 missing/not located. The other 32 are proposed-only/deferred. Historical 05E counts were 48 / 57 / 19; only US-044/050/083/085 move M to P. Other classifications remain provisional, not test results or release percentages. F10.1 reconciliation after US-098, US-050 and US-100 promotions: 51 implemented-core, 58 partial, 15 missing; confirmed/mixed 48 / 38 / 6. Current F11.5 candidate proposes US-047 P→I: 52 implemented-core, 57 partial, 15 missing; confirmed/mixed 49 / 37 / 6. Historical counts above are not the candidate tally.
 
 | Architecture phase | Stories | I / P / M | Evidence and remaining gate |
 |---|---:|---|---|
 | 0 — Contracts & safety | 25 | 9 / 12 / 4 | Durable contracts and PostgreSQL tests exist; complete deployed identity/authorization and operational evidence. |
 | 1 — Responsive core | 18 | 5 / 13 / 0 | Local integrated transport and model/tool paths exist; real-model quality, intent and time grounding require verification. |
 | 2 — Persistent cognitive state | 25 | 12 / 13 / 0 | Scoped entities and distinct memory categories implemented; natural use, correction lineage and cognitive integration remain open. |
-| 3 — Goals & procedures | 20 | 13 / 4 / 3 | F1–F9.4 merged; US-100 implemented core; US-057 contract review; three confirmed partial stories. See [P3-F10.1 recurring metric/evidence contract review](p3-f101-recurring-evidence-contract.md). |
+| 3 — Goals & procedures | 20 | 14 / 3 / 3 | F11.4b merged; [F11.5](p3-f115-us047-acceptance.md) proposes US-047 implemented core; US-057/058 remain two confirmed partial stories; one proposed-only partial and three proposed-only missing. Independent acceptance remains open. |
 | 4 — Background autonomy | 15 | 9 / 5 / 1 | Preparation, ALIGN-01, preemption, checkpoint and in-app notification contracts exist; real workload and reactivation coverage need completion. |
 | 5 — Multimodal & social | 11 | 2 / 5 / 4 | Local audio contracts and adapters exist; host/hardware, channels, participant isolation and avatar remain open. |
 | 6 — Evaluation & hardening | 10 | 1 / 6 / 3 | Evaluation and recovery tooling exists; regeneration, privacy propagation, drift and measured acceptance incomplete. |
@@ -304,14 +304,14 @@ Architecture §14 exit gates remain the source of truth:
 
 ## 7. Complete primary story-to-work-package crosswalk
 
-I/P/M counts below were recomputed from the current matrix during the 2 December audit; neither a story's primary track nor a planned increment changes its authority or current status. Every story appears exactly once in this primary allocation. This is a proposed planning choice, not a reclassification of the architecture phase.
+I/P/M counts below follow the current F11.5 candidate matrix (primary allocation unchanged from the 2 December audit); neither a story's primary track nor a planned increment changes its authority or current status. Every story appears exactly once in this primary allocation. This is a proposed planning choice, not a reclassification of the architecture phase.
 
 | Track | Stories | I / P / M | Canonical IDs (PPA-US-) |
 |---|---:|---|---|
 | BASE — Foundation regression | 9 | 9 / 0 / 0 | 001, 002, 003, 005, 006, 007, 008, 011, 111 |
 | MVP-04 — Conversational quality | 14 | 4 / 10 / 0 | 012, 104, 016, 017, 018, 019, 020, 021, 022, 023, 024, 090, 105, 088 |
 | MVP-05 — Time, recall and entities | 12 | 7 / 5 / 0 | 091, 113, 029, 030, 031, 034, 093, 027, 028, 032, 033, 092 |
-| MVP-06 — Goal and procedure dialogue | 16 | 13 / 3 / 0 | 046, 047, 048, 051, 100, 049, 050, 052, 053, 054, 055, 056, 057, 058, 098, 099 |
+| MVP-06 — Goal and procedure dialogue | 16 | 14 / 2 / 0 | 046, 047, 048, 051, 100, 049, 050, 052, 053, 054, 055, 056, 057, 058, 098, 099 |
 | MVP-07A — Authenticated application | 3 | 0 / 3 / 0 | 004, 009, 010 |
 | MVP-07B — Data lifecycle and provenance | 3 | 0 / 3 / 0 | 117, 118, 085 |
 | P2-F — Remaining cognitive state | 9 | 4 / 5 / 0 | 036, 106, 035, 037, 038, 039, 040, 041, 094 |
