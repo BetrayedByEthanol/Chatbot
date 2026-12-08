@@ -4,10 +4,11 @@ Only independently approved root strategy episodes with explicit USER
 pursuit and exact equal windows are additive candidates. Distinct goals
 may still share work: the sum is a scenario, not measured consumption.
 """
+from datetime import timezone
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from .planning_input_contracts import EffortRange, PlanningInputView, PlanningWindow
 
@@ -42,6 +43,7 @@ class WorkloadComparison(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     assessed_root_id: UUID
     budget_event_id: UUID
+    budget_state: Literal["CURRENT", "FUTURE_WINDOW"]
     window: PlanningWindow
     available_minutes: int = Field(ge=0, le=129600)
     roots: tuple[RootEstimate, ...] = Field(max_length=MAX_WORKLOAD_ROOTS)
@@ -62,22 +64,26 @@ class WorkloadComparison(BaseModel):
             raise ValueError("availability exceeds elapsed window")
         return self
 
+    @computed_field
     @property
-    def known_min_minutes(self):
+    def known_min_minutes(self) -> int:
         return sum(r.estimate.min_minutes for r in self.roots if r.estimate is not None)
 
+    @computed_field
     @property
-    def known_max_minutes(self):
+    def known_max_minutes(self) -> int:
         return sum(r.estimate.max_minutes for r in self.roots if r.estimate is not None)
 
+    @computed_field
     @property
-    def unresolved_count(self):
+    def unresolved_count(self) -> int:
         return sum(r.participation == "UNKNOWN" or
                    (r.participation == "COMMITTED" and r.estimate is None)
                    for r in self.roots)
 
+    @computed_field
     @property
-    def comparison(self):
+    def comparison(self) -> str:
         if self.inventory_limited:
             return "INVENTORY_LIMIT"
         if any(r.estimate and r.estimate.min_minutes > self.available_minutes for r in self.roots):
@@ -90,8 +96,9 @@ class WorkloadComparison(BaseModel):
             return "INCOMPLETE"
         return "KNOWN_SUM_FITS"
 
+    @computed_field
     @property
-    def expansion_requires_clarification(self):
+    def expansion_requires_clarification(self) -> bool:
         # New branch executor and incremental effort are not established.
         # This is advisory only, never a global ban on independent work.
         return (self.comparison != "KNOWN_SUM_FITS"
@@ -107,6 +114,11 @@ def root_estimate(*, goal_id, goal_version, active, source_valid,
                   pursuit: PlanningInputView | None, selection_id,
                   effort: PlanningInputView | None, window):
     """Project one root's known strategy estimate, never infer overlap."""
+    if pursuit is not None and (pursuit.kind != "PURSUIT" or pursuit.subject_id != goal_id):
+        raise ValueError("pursuit input does not match root")
+    if effort is not None and (effort.kind != "STRATEGY_EFFORT" or effort.subject_id != selection_id
+        or (effort.value is not None and effort.value.goal_id != goal_id)):
+        raise ValueError("effort input does not match root strategy")
     fields = dict(goal_id=goal_id, goal_version=goal_version,
                   pursuit_event_id=pursuit.event_id if pursuit else None,
                   selection_id=selection_id,
@@ -123,7 +135,20 @@ def root_estimate(*, goal_id, goal_version, active, source_valid,
         return RootEstimate(**fields, participation="COMMITTED", reason="NO_CURRENT_STRATEGY")
     if effort is None or effort.state not in ("CURRENT", "FUTURE_WINDOW") or effort.value is None:
         return RootEstimate(**fields, participation="COMMITTED", reason="ESTIMATE_UNKNOWN")
-    if effort.value.estimate.window != window:
+    estimate_window = effort.value.estimate.window
+    if (estimate_window.start_at.astimezone(timezone.utc), estimate_window.end_at.astimezone(timezone.utc)) != (
+        window.start_at.astimezone(timezone.utc), window.end_at.astimezone(timezone.utc)):
         return RootEstimate(**fields, participation="COMMITTED", reason="WINDOW_MISMATCH")
     return RootEstimate(**fields, participation="COMMITTED", reason="EXACT_WINDOW",
                         estimate=effort.value.estimate.effort)
+
+
+def workload_root_ids(cur, actor, instance_id):
+    """Bounded current root inventory; None means no complete inventory."""
+    cur.execute(
+        """SELECT goal_id FROM goal_records WHERE user_id=%s AND instance_id=%s
+           AND parent_goal_id IS NULL AND status IN ('ACTIVE','PAUSED')
+           ORDER BY goal_id LIMIT %s""",
+        (actor.user_id, instance_id, MAX_WORKLOAD_ROOTS+1))
+    ids = tuple(row["goal_id"] for row in cur.fetchall())
+    return ids if len(ids) <= MAX_WORKLOAD_ROOTS else None
