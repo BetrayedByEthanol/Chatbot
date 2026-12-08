@@ -91,6 +91,7 @@ def _preview(connection:Connection,actor:TrustedPlatformActor,
             gap_review_id=job["plan_review_id"] if job else None
             proposal["reviewed_gap_current"]=True
             proposal["alignment_current"]=True
+            proposal["expansion_context_sha256"]=None
             if gap_review_id is not None and proposal["status"]=="PENDING_REVIEW":
                 try:
                     prepared=prepare_gap(cur,actor,command.instance_id,proposal["parent_goal_id"],
@@ -110,8 +111,8 @@ def _preview(connection:Connection,actor:TrustedPlatformActor,
                 try:
                     if legacy[0][0]["version"]!=proposal["expected_parent_version"]:
                         raise VersionConflict("parent version changed")
-                    require_legacy_admission(cur,actor,legacy,background=job is not None,
-                                             ignore_proposal_id=command.proposal_id)
+                    proposal["expansion_context_sha256"]=require_legacy_admission(
+                        cur,actor,legacy,background=job is not None,ignore_proposal_id=command.proposal_id)
                 except VersionConflict:
                     proposal["alignment_current"]=False
             return dict(proposal)
@@ -510,8 +511,10 @@ def review_pending_subgoal(
                     stale=True
             if legacy_prepared is not None and not stale:
                 try:
-                    require_legacy_admission(cur,actor,legacy_prepared,background=job is not None,
+                    pin=require_legacy_admission(cur,actor,legacy_prepared,background=job is not None,
                                              ignore_proposal_id=command.proposal_id)
+                    if pin!=proposal["expansion_context_sha256"]:
+                        stale=True
                 except VersionConflict:
                     stale=True
             if not stale:
