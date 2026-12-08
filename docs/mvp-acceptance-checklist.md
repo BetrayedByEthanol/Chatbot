@@ -3,7 +3,7 @@
 **Baseline:** 2 December 2026, `8452b83d455308d3934612d5cc3e43dc4e04a953` (merged PR #177). Prior scoped reconciliation: 28 November, #150. Historical initial checklist: PR #104, 24 November.  
 **Authority:** Architecture v2.5.1, §§14, 14.1, 14.2, 18, 24.1; reconciled master user-story backlog, 22 November 2026.  
 **Companions:** [Implementation matrix](user-story-implementation-matrix.md), initial runtime baseline `9c2ce5c47d7e6ba95192a45e146b1571fc591215`, scoped MVP-05 reassessment at PR #124; [Development roadmap](development-roadmap.md).  
-**Disposition:** [P3-F10.1 recurring metric/evidence contract review](p3-f101-recurring-evidence-contract.md) is the current scoped US-057 checkpoint; [F9.4](#p3-f94-consolidated-us-100-acceptance) is the US-100 acceptance review (now implemented core), [F8.8](#p3-f88-consolidated-acceptance) is the preceding Goal/Procedure acceptance review and [§2M](#2m-current-reconciliation-and-continuation-checkpoint-2-december-2026) the prior-phase reconciliation. A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED and Phase 3 formal exit OPEN with unmet prerequisite. No release certification or architecture amendment.
+**Disposition:** [P3-F10.4 consolidated recurring acceptance](p3-f104-recurring-acceptance.md) is the current US-057 candidate on merged #234; [F10.1](p3-f101-recurring-evidence-contract.md) records the original contract review; [F9.4](#p3-f94-consolidated-us-100-acceptance) is the US-100 acceptance review (now implemented core), [F8.8](#p3-f88-consolidated-acceptance) is the preceding Goal/Procedure acceptance review and [§2M](#2m-current-reconciliation-and-continuation-checkpoint-2-december-2026) the prior-phase reconciliation. A/B/Q decisions OPEN, D blocked for untrusted/real-user deployment pending applicable controls, Phase 2 formal exit BLOCKED and Phase 3 formal exit OPEN with unmet prerequisite. No release certification or architecture amendment.
 
 ## 1. Scope and acceptance decisions
 
@@ -838,3 +838,8 @@ Merged #231 main `0f163cab7b6861bb66c571639b43ddef88ad2a40`, tested head `9508db
 | C2 recurring goals remain active across cycles until their own completion rules are met | Bounded core. Existing rollover/active status/no one-time closure of known recurring count goals; finite recurrence completion rules unspecified and unsupported, no inferred termination. |
 
 Confirmed Phase 3 **13 I / 3 P / 0 M**, proposed-only **0 I / 1 P / 3 M**; canonical 124 **51 I / 58 P / 15 M**; confirmed/mixed 92 **48 I / 38 P / 6 M**. Only US-100 classification changes. No acceptance checkbox closed. F10.2–4 proposed pending operator approval; no runtime test executed here. Prior phase prerequisites unchanged.
+
+
+## P3-F10.4 consolidated recurring acceptance
+
+Merged #234, exact tested head `4b8f39a3727e2c1fb6116a8338243603e3fcbce1`: [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47954086248) SUCCESS (3,827 passed / 12 skipped / 1 warning); [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/47954086131) SUCCESS. [F10.4](p3-f104-recurring-acceptance.md) adds two cross-cycle cases, UTC/Berlin, pending CI. C1: durable reported/confirmed evidence and windows, no invented independent verification. C2: ongoing cycles, no automatic achievement or finite recurrence policy. No new acceptance checkbox closed, no classification changes; 13 I / 3 P confirmed Phase 3. Prior formal gates remain open/blocked.
