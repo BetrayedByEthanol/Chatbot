@@ -90,6 +90,7 @@ def propose_derived_subgoal(
     connection:Connection,actor:TrustedPlatformActor,
     command:ProposeDerivedSubgoalCommand,*,lease:OperationLease|None=None,
     model_id:str|None=None,evidence_ids:tuple[UUID,...]|None=None,
+    expected_expansion_context:str|None=None,
 )->DerivedSubgoalProposalResult:
     """Stage, or auto-accept a *proved* quantitative child, in one transaction.
 
@@ -387,6 +388,7 @@ def propose_derived_subgoal(
                     evidence_ids=evidence_ids,evidence_goal_id=command.parent_goal_id,
                     gap_prepared=gap_prepared,gap_review_id=gap_review_id,
                     legacy_prepared=legacy_prepared,
+                    expected_expansion_context=expected_expansion_context,
                 )
             else:
                 # The parent UPDATE lock serializes new Tasks, linked run
