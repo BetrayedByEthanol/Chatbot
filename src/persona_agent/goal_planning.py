@@ -66,7 +66,7 @@ def _subtree(cur,actor,instance_id,goal_id):
 
 
 def _prepare(cur,actor,instance_id,goal_id,*,write,include_subtree=True,arbitration_rows=None,
-             workload_inventory=None):
+             workload_inventory=None,authoritative_workload=False):
     # Shared Task/relationship graph, one sorted Goal union (ancestry,
     # bounded subtree, transitive prerequisites), then Memory. Never hold
     # a Goal row and acquire a second, unsorted branch or Operation lock.
@@ -89,17 +89,25 @@ def _prepare(cur,actor,instance_id,goal_id,*,write,include_subtree=True,arbitrat
     # Workload advice needs the same sorted Goal union as arbitration.
     # Only pay for the bounded root inventory if availability was recorded.
     workload_ids=()
+    if authoritative_workload and workload_inventory is None:
+        workload_inventory={}
     if workload_inventory is not None:
         from .goal_planning_inputs import _head
         from .goal_workload import workload_root_ids
+        from .goal_recursive_workload import inventory_ids
         if _head(cur,actor.user_id,instance_id,"AVAILABILITY",instance_id) is not None:
             workload_inventory["root_ids"]=workload_root_ids(cur,actor,instance_id)
-            workload_ids=workload_inventory["root_ids"] or ()
+            workload_inventory["recursive_ids"]=inventory_ids(
+                cur,actor,instance_id,workload_inventory["root_ids"])
+            workload_ids=tuple(set(workload_inventory["root_ids"] or ()) |
+                               set(workload_inventory["recursive_ids"] or ()))
     lineage,goals=_lock_lineage_with_goals(cur,actor,instance_id,chain,write=write,
         additional_ids=(*subtree,*prerequisites,*arbitration_ids,*workload_ids))
     if workload_inventory is not None and "root_ids" in workload_inventory:
         if workload_root_ids(cur,actor,instance_id)!=workload_inventory["root_ids"]:
             raise VersionConflict("cross-goal workload inventory changed; reread")
+        if inventory_ids(cur,actor,instance_id,workload_inventory["root_ids"])!=workload_inventory["recursive_ids"]:
+            raise VersionConflict("recursive workload inventory changed; reread")
     if include_subtree and _subtree(cur,actor,instance_id,goal_id)!=subtree:
         raise VersionConflict("Goal planning branches changed; reread")
     if any(goals[child]["parent_goal_id"]!=parent
@@ -138,11 +146,11 @@ def prepare_legacy_admission(cur,actor,instance_id,goal_id,*,write):
     Legacy trusted local evaluators retain their bounded sibling-candidate
     policy. Background fallback is restricted to an unreviewed empty leaf.
     """
-    return _prepare(cur,actor,instance_id,goal_id,write=write,include_subtree=False)
+    return _prepare(cur,actor,instance_id,goal_id,write=write,include_subtree=False,authoritative_workload=True)
 
 
 def require_legacy_admission(cur,actor,prepared,*,background=False,
-                             candidate_inserted=False,ignore_proposal_id=None):
+                             candidate_inserted=False,ignore_proposal_id=None,candidate_goal_id=None):
     """No-review derived admission, never an execution grant.
 
     Caller owns the selected persona, graph and sorted Goal locks. For a
@@ -192,6 +200,8 @@ def require_legacy_admission(cur,actor,prepared,*,background=False,
     report_id=_latest_evidence_id(cur,goal)
     if report_id is not None and not _pins_current(cur,goal,(report_id,)):
         raise VersionConflict("Goal evaluation evidence invalidated")
+    from .goal_recursive_workload import require_expansion
+    require_expansion(cur,actor,prepared,candidate_goal_id=candidate_goal_id)
 
 
 def _task_readiness(cur,actor,lineage,dependency,now,work,projections,context=None):
@@ -541,6 +551,8 @@ def require_reviewed_gap(cur,actor,prepared,review_id,*,ignore_proposal_id=None)
         or not snapshot.additional_branch_candidate
         or not _current(cur,goal,row,snapshot,_encode(snapshot))):
         raise VersionConflict("reviewed Goal gap requires reassessment")
+    from .goal_recursive_workload import require_expansion
+    require_expansion(cur,actor,prepared)
     return {"reason":row["reason"],
             "branches":[{"desired_outcome":b.desired_outcome,
                          "success_criterion":b.success_criterion,
