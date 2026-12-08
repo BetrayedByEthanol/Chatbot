@@ -12,6 +12,7 @@ from .goal_contracts import GoalArbitrationView
 from .task_contracts import TaskRecurringWindow
 from .planning_input_contracts import PlanningInputView
 from .goal_workload import WorkloadComparison
+from .goal_local_feasibility import LocalPlanningAssessment,PlanningMaturity
 
 MAX_ITEMS=24
 MAX_CONTEXT_CHARS=24000
@@ -169,6 +170,8 @@ class SemanticPlanContext(BaseModel):
     goal_priorities:tuple[SemanticGoalPriority,...]=Field(default=(),max_length=512)
     planning_inputs:tuple[PlanningInputView,...]=Field(default=(),max_length=100)
     workload:WorkloadComparison|None=None
+    maturity:PlanningMaturity|None=None
+    local_assessment:LocalPlanningAssessment|None=None
 
     @model_validator(mode="after")
     def unique_items(self):
@@ -259,6 +262,15 @@ def messages(context:SemanticPlanContext)->tuple[ModelMessage,...]:
         "Do not add descendant Task or Strategy effort to these root estimates, prorate partial windows, "
         "or count unknown roots as free. Continue considering independent authorized work. "
         "If expansion_requires_clarification is true, do not recommend adding a branch. "
+        "Planning maturity describes structural owner state, not semantic quality. Local assessment "
+        "keeps recorded pursuit separate from readiness. An unrecorded commitment is unknown, never consent. "
+        "A Task's elapsed_fit and budget_fit compare its full estimate against known prospective bounds, "
+        "not actual remaining effort or a scheduled allocation. WITHIN_BOUND does not establish practical "
+        "feasibility; UNKNOWN is not a zero cost or proof of impossibility. Evaluation windows frame "
+        "planning comparisons, not new execution restrictions. AGENT effort is not USER capacity. "
+        "Honor DEFER_PURSUIT without pressure; clarify conditional, stale or conflicting evidence rather "
+        "than adding work. If blocks_positive_advice is true, use NEEDS_CLARIFICATION. "
+        "SUFFICIENT_FOR_NOW is advisory structural coverage, not a certificate of real-world feasibility. "
         "Assess feasibility conservatively: unknown resources, unconfirmed preconditions, blocked steps, "
         "unresolved choices or missing permissions are not evidence of feasibility. "
         "For assessment_scope METHOD, SUFFICIENT_FOR_NOW means this method is suitable for human review, "
@@ -343,6 +355,8 @@ def owner_recommendation(context:SemanticPlanContext,finding:SemanticPlanFinding
         or any(f.verdict!="SUPPORTS" or not f.measurable or f.feasible is False
                for f in finding.findings)
         or any(i.kind=="PROCEDURE_STEP" and i.blockers for i in context.items)):
+        return "NEEDS_CLARIFICATION"
+    if context.local_assessment is not None and context.local_assessment.blocks_positive_advice:
         return "NEEDS_CLARIFICATION"
     workload=context.workload
     if workload is not None:
