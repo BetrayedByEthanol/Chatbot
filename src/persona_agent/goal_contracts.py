@@ -338,14 +338,17 @@ class GoalOutcomeView(BaseModel):
     report_ids:tuple[UUID,...]=()
     agent_completion:GoalAgentCompletionPin|None=None
     recurring_metric:RecurringMetricSnapshot|None=None
+    recurring_metric_sha256:str|None=None
+    recurring_metric_recorded_at:datetime|None=None
     goal_completion_changed:Literal[False]=False
     dispatch_authorized:Literal[False]=False
 
     @model_serializer(mode="wrap")
     def serialize_outcome(self,handler):
         data=handler(self)
-        if self.recurring_metric is None:
-            data.pop("recurring_metric",None)
+        for field in ("recurring_metric","recurring_metric_sha256","recurring_metric_recorded_at"):
+            if getattr(self,field) is None:
+                data.pop(field,None)
         return data
 
 

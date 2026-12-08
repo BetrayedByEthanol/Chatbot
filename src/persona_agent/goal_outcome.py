@@ -351,4 +351,6 @@ def read_goal_outcome(connection:Connection,actor:TrustedActor,
                         "INSUFFICIENT_EVIDENCE":"UNKNOWN"}[row["basis"]]
             return GoalOutcomeView(**base,**historical,state="CURRENT",
                                    disposition=row["disposition"],epistemic_status=status,
-                                   report_ids=reports,agent_completion=pin,recurring_metric=metric)
+                                   report_ids=reports,agent_completion=pin,recurring_metric=metric,
+                                   recurring_metric_sha256=row["recurring_metric_sha256"] if metric else None,
+                                   recurring_metric_recorded_at=row["recorded_at"] if metric else None)
