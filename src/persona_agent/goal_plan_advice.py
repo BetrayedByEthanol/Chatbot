@@ -181,11 +181,21 @@ def _context(cur,actor,command,snapshot,captured,goals,arbitration_rows):
         priorities.append(SemanticGoalPriority(arbitration=view,competing_goal_id=other,
             competing_outcome=goals[other]["desired_outcome"],
             competing_criterion=goals[other]["success_criterion"]))
+    # Reuse the same graph and Memory fences; no new model call or state
+    # mutation. Only exact assessed subjects enter this bounded input view.
+    from .goal_planning_inputs import project_planning_inputs
+    subjects=[("AVAILABILITY",command.instance_id)]
+    subjects.extend(("PURSUIT",g.goal_id) for g in goal_contexts)
+    subjects.extend(("STRATEGY_EFFORT",g.selection_id) for g in goal_contexts
+                    if g.strategy_state=="CURRENT")
+    subjects.extend(("TASK_EFFORT",t.task_id) for t in tasks)
+    planning_inputs=project_planning_inputs(cur,actor,command.instance_id,subjects)
     context=SemanticPlanContext(goal_id=snapshot.goal_id,desired_outcome=snapshot.desired_outcome,
         success_criterion=snapshot.success_criterion,next_review=snapshot.next_review,
         additional_branch_candidate=snapshot.additional_branch_candidate,
         coverage_supported=coverage,items=tuple(items),reports=tuple(reports),
-        goal_contexts=goal_contexts,goal_priorities=tuple(priorities))
+        goal_contexts=goal_contexts,goal_priorities=tuple(priorities),
+        planning_inputs=planning_inputs)
     if len(encode_context(context))>MAX_CONTEXT_CHARS:
         return None,"CONTEXT_BUDGET"
     return context,"MODEL_ADVICE"
