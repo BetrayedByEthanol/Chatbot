@@ -25,7 +25,7 @@ from .conversation import _require_actor
 from .goal_contracts import (
     CreateGoalCommand,EvidenceView,GoalCommandResult,GoalUserCommand,GoalView,
     ProposeGoalStrategyCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,
-    ResearchExternalStrategiesCommand,ResearchSynthesisCommand,ProposeSynthesizedStrategyCommand,RecordGoalEvidenceCommand,
+    ResearchExternalStrategiesCommand,ResearchSynthesisCommand,ProposeSynthesizedStrategyCommand,RecordGoalEvidenceCommand,RecordMethodObstacleCommand,
     SelectGoalStrategyCommand,SetGoalStatusCommand,StrategyView,ReviewGoalOutcomeCommand,
     DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
     SetGoalRelationshipCommand,ReviewStrategyEffectivenessCommand,SetGoalArbitrationCommand,
@@ -225,7 +225,7 @@ def _command_in_transaction(
     _selected(cur,actor,command)
     source=_source(cur,actor,command)
     if isinstance(command,(
-        CreateGoalCommand,SetGoalStatusCommand,SetPlanningInputCommand,
+        CreateGoalCommand,SetGoalStatusCommand,SetPlanningInputCommand,RecordMethodObstacleCommand,
         SelectGoalStrategyCommand,ProposeResearchStrategyCommand,ProposeExternalResearchStrategyCommand,
         ResearchExternalStrategiesCommand,ResearchSynthesisCommand,ReviewGoalOutcomeCommand,
         DeclareOneTimeGoalCommand,CloseAchievedGoalCommand,ReopenAchievedGoalCommand,
@@ -632,6 +632,29 @@ def _record_goal_evidence_apply(cur,who,cmd,receipt,*,reference_evidence_id=None
     )
     if cur.fetchone() is not None:
         raise VersionConflict("identical goal evidence already recorded")
+    scoped=isinstance(cmd,RecordMethodObstacleCommand)
+    if scoped:
+        if cmd.evidence_kind!="OBSTACLE" or cmd.expected_variant_revision<2:
+            raise VersionConflict("affected method requires a revised private obstacle scope")
+        # Variant revisions take the variant lock before this Goal lock.
+        # Read identity without acquiring a new variant lock in reverse order.
+        # A concurrent linked revision cannot commit until this Goal releases.
+        cur.execute(
+            """SELECT goal_id,current_revision FROM personalized_procedures
+               WHERE variant_id=%s AND user_id=%s AND instance_id=%s""",
+            (cmd.variant_id,who.user_id,cmd.instance_id))
+        method=cur.fetchone()
+        if (method is None or method["goal_id"]!=cmd.goal_id
+                or method["current_revision"]!=cmd.expected_variant_revision):
+            raise VersionConflict("affected method scope or revision changed")
+        cur.execute(
+            """SELECT count(*) AS n FROM conversation_turns
+               WHERE conversation_id=%s AND user_id=%s AND instance_id=%s
+                 AND turn_id=ANY(%s) AND selection_generation=%s""",
+            (cmd.conversation_id,who.user_id,cmd.instance_id,
+             [cmd.evidence_turn_id,cmd.approval_turn_id],cmd.expected_generation))
+        if cur.fetchone()["n"]!=2:
+            raise PermissionDenied("affected method approval generation changed")
     version=goal["version"]+1
     evt=_publish(cur,who,cmd.instance_id,"goal.evidence.recorded.v1",{
         "goal_id":str(cmd.goal_id),"evidence_id":str(cmd.evidence_id),
@@ -641,6 +664,9 @@ def _record_goal_evidence_apply(cur,who,cmd,receipt,*,reference_evidence_id=None
         "goal_version":version,
         **({"context_reference_evidence_id":str(reference_evidence_id)}
            if reference_evidence_id is not None else {}),
+        **({"affected_method":{"variant_id":str(cmd.variant_id),
+                               "variant_revision":cmd.expected_variant_revision},
+            "scope_approval_turn_id":str(cmd.approval_turn_id)} if scoped else {}),
     },receipt)
     cur.execute(
         """INSERT INTO goal_evidence(
@@ -660,7 +686,8 @@ def _record_goal_evidence_apply(cur,who,cmd,receipt,*,reference_evidence_id=None
     from .workflow_evidence import lock_scope,require_source_current
     lock_scope(cur,who.user_id,cmd.instance_id)
     require_source_current(cur,who.user_id,cmd.instance_id,
-                           cmd.conversation_id,cmd.evidence_turn_id)
+                           cmd.conversation_id,cmd.evidence_turn_id,
+                           cmd.approval_turn_id if scoped else None)
     return GoalCommandResult(
         goal_id=cmd.goal_id,goal_version=version,event_id=evt,
         action="EVIDENCE_RECORDED",entity_id=cmd.evidence_id,

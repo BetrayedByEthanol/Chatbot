@@ -11,7 +11,7 @@ from psycopg.rows import dict_row
 
 from .conversation import _require_actor
 from .goal_alignment import goal_alignment
-from .goal_contribution import _latest_evidence_id,_pins_current
+from .goal_contribution import _pins_current
 from .goal_dependency_readiness import _project_readiness
 from .goal_planning import _prepare
 from .goal_plan_semantics import (MAX_ITEMS,MAX_CONTEXT_CHARS,SemanticPlanContext,
@@ -19,6 +19,7 @@ from .goal_plan_semantics import (MAX_ITEMS,MAX_CONTEXT_CHARS,SemanticPlanContex
 from .goal_state import _selected
 from .operation_contracts import require_idle
 from .procedure_contribution import _selection,_latest,_required
+from .procedure_obstacle_context import obstacle_context,obstacle_digest,latest_relevant_report
 from .procedure_semantic_context import read_variant,method_items,MethodContextUnavailable
 from .runtime import VersionConflict
 from .workflow_evidence import lock_scope
@@ -45,6 +46,7 @@ class ProcedureMethodAdvice(BaseModel):
     selection_id:UUID
     latest_review_id:UUID|None
     context_sha256:str|None=None
+    obstacle_context_sha256:str|None=None
     model_id:str|None=None
     finding:SemanticPlanFinding|None=None
     recommendation:Literal["SUITABLE_FOR_REVIEW","NEEDS_CLARIFICATION"]
@@ -86,10 +88,18 @@ def _read(connection,actor,command):
         if (goal_alignment(cur,actor.user_id,command.instance_id,goal["goal_id"])[0]!="ELIGIBLE"
             or dependency.state not in ("NO_PREREQUISITES","SATISFIED")):
             return base,None,"OWNER_STOP",presence
-        report_id=_latest_evidence_id(cur,goal)
-        reports=()
-        if report_id is not None:
-            if not _pins_current(cur,goal,(report_id,)):
+        obstacles=obstacle_context(cur,goal,variant)
+        base["obstacle_context_sha256"]=obstacle_digest(obstacles)
+        if obstacles is None:
+            return base,None,"CONTEXT_BUDGET",presence
+        # Do not send withdrawn evidence to the model or infer resolution.
+        if any(not item.source_current or item.scope=="UNRESOLVED_SCOPE" for item in obstacles):
+            return base,None,"OWNER_STOP",presence
+        reports=tuple(SemanticPlanReport(goal_id=goal["goal_id"],evidence_id=item.evidence_id,
+            kind="OBSTACLE",user_reported_quote=item.user_reported_quote) for item in obstacles)
+        report_id=latest_relevant_report(cur,goal,obstacles,goal["version"])
+        if report_id is not None and report_id not in {r.evidence_id for r in reports}:
+            if not _pins_current(cur,goal,(report_id,),require_latest=False):
                 return base,None,"OWNER_STOP",presence
             cur.execute(
                 """SELECT evidence_kind,source_quote FROM goal_evidence WHERE evidence_id=%s
@@ -98,7 +108,7 @@ def _read(connection,actor,command):
             report=cur.fetchone()
             if report is None:
                 raise VersionConflict("procedure method report changed")
-            reports=(SemanticPlanReport(goal_id=goal["goal_id"],evidence_id=report_id,
+            reports=reports+(SemanticPlanReport(goal_id=goal["goal_id"],evidence_id=report_id,
                 kind=report["evidence_kind"],user_reported_quote=report["source_quote"]),)
         try:
             items=method_items(cur,actor,goal,variant,remaining=MAX_ITEMS)

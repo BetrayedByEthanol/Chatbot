@@ -277,12 +277,29 @@ class ReviewProcedureContributionCommand(ProcedureUserCommand):
     goal_quote:str=Field(min_length=1,max_length=600)
     method_quote:str=Field(min_length=1,max_length=800)
     reason:str=Field(min_length=10,max_length=800)
+    obstacle_context_sha256:str|None=Field(default=None,pattern=r"^[0-9a-f]{64}$")
+
+    @model_serializer(mode="wrap")
+    def serialize_obstacle_pin(self,handler):
+        data=handler(self)
+        if self.obstacle_context_sha256 is None:
+            data.pop("obstacle_context_sha256",None)
+        return data
 
     @model_validator(mode="after")
     def review_shape(self):
         if not all(v.strip() for v in (self.goal_quote,self.method_quote,self.reason)):
             raise ValueError("procedure contribution review requires exact quotes and reason")
         return self
+
+
+class ProcedureObstacleEvidence(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    evidence_id:UUID
+    goal_version:int=Field(ge=1)
+    scope:Literal["GOAL_WIDE","AFFECTED_METHOD","UNRESOLVED_SCOPE"]
+    source_current:bool
+    user_reported_quote:str|None=None
 
 
 class ProcedureContributionView(BaseModel):
@@ -295,6 +312,9 @@ class ProcedureContributionView(BaseModel):
     latest_review_id:UUID|None=None
     reviewed_report_id:UUID|None=None
     latest_goal_report_id:UUID|None=None
+    obstacle_context_sha256:str|None=None
+    obstacles:tuple[ProcedureObstacleEvidence,...]=Field(default=(),max_length=16)
+    obstacle_context_available:bool=True
     state:Literal["NOT_REQUIRED","UNREVIEWED","CURRENT","REASSESSMENT_REQUIRED"]
     dispatch_authorized:Literal[False]=False
 

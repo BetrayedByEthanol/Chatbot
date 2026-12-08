@@ -50,3 +50,7 @@ Minimum acceptance fixtures: targeted obstacle affects revised A, independently 
 ## 5. Disposition
 
 US-058 remains **Partial**. US-047/057/100 remain I. Confirmed Phase 3 **15 I / 1 P / 0 M**, proposed-only **0 I / 1 P / 3 M**, canonical **53 I / 56 P / 15 M**, confirmed/mixed **50 I / 36 P / 6 M**. No classification change, schema/runtime/test/CI configuration or authority change in this review. F12.3–5 proposed pending operator approval. Independent G3c/G4/G5 and C07/device evidence remain open; Phase 2 formal exit BLOCKED (R1.4d.5a deferred, 5b/R1.5 unsatisfied), Phase 3 OPEN; applicable A/B/Q01–Q08, D/07B3/DEC-03 unchanged. No deployment approval or architecture amendment.
+
+## Verified baseline and next candidate
+
+Merged #243 `03b1c9ad416ab5e705e68b225d0d73166d04ab8d`, identical tree to final tested head `b014eebc43848105ffaab2c2c1f845fd04822934`. [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/48170325308), job 147846246085 PASS: 3,939 passed / 12 skipped / 1 warning; 1,628 no-driver passed / 592 skipped / 1 warning. No separate Phase 1. [F12.3](p3-f123-affected-method-evidence.md) candidate implements bounded A1/A2/A4 changes with regression fixtures; authoring environment did not execute pre-fix or new tests. US-058 remains P, F12.4/5 proposed.
