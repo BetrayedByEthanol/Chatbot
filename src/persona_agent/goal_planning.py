@@ -201,7 +201,7 @@ def require_legacy_admission(cur,actor,prepared,*,background=False,
     if report_id is not None and not _pins_current(cur,goal,(report_id,)):
         raise VersionConflict("Goal evaluation evidence invalidated")
     from .goal_recursive_workload import require_expansion
-    require_expansion(cur,actor,prepared,candidate_goal_id=candidate_goal_id)
+    return require_expansion(cur,actor,prepared,candidate_goal_id=candidate_goal_id)
 
 
 def _task_readiness(cur,actor,lineage,dependency,now,work,projections,context=None):
@@ -450,12 +450,24 @@ def _latest(cur,goal):
     return cur.fetchone()
 
 
+def _review_context_pin(row):
+    # The immutable, source-bound owner event carries the optional pin.
+    # Older review events retain their exact historical payload.
+    payload=row.get("payload")
+    return payload.get("expansion_context_sha256") if isinstance(payload,dict) else None
+
+
 def _payload(row):
-    return {**{k:str(row[k]) for k in ("review_id","goal_id","source_conversation_id",
+    pin=row.get("expansion_context_sha256",_review_context_pin(row))
+    data={**{k:str(row[k]) for k in ("review_id","goal_id","source_conversation_id",
                     "source_turn_id","approval_turn_id")},
         **{k:row[k] for k in ("goal_version","review_revision","decision","reason","snapshot_sha256")},
         "previous_review_id":str(row["previous_review_id"]) if row["previous_review_id"] else None,
         "parent_outcome_assessed":False,"goal_changed":False,"dispatch_authorized":False}
+    if (row["decision"]=="ADDITIONAL_BRANCH_NEEDED" and isinstance(pin,str)
+        and len(pin)==64 and all(ch in "0123456789abcdef" for ch in pin)):
+        data["expansion_context_sha256"]=pin
+    return data
 
 
 def _current(cur,goal,row,snapshot,encoded):
@@ -473,18 +485,22 @@ def read_goal_plan(connection,actor,instance_id,goal_id):
     _require_actor(actor)
     with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
         _read_selected(cur,actor,instance_id)
-        prepared=_prepare(cur,actor,instance_id,goal_id,write=False)
+        prepared=_prepare(cur,actor,instance_id,goal_id,write=False,authoritative_workload=True)
         goal=prepared[0][0]
         lock_scope(cur,actor.user_id,instance_id)
         snapshot=_snapshot(cur,actor,*prepared)
         encoded=_encode(snapshot)
         row=_latest(cur,goal)
         current=_current(cur,goal,row,snapshot,encoded)
+        from .goal_recursive_workload import expansion_context
+        pin,_=expansion_context(cur,actor,prepared)
+        if current and row["decision"]=="ADDITIONAL_BRANCH_NEEDED":
+            current=_review_context_pin(row)==pin
         return GoalPlanView(snapshot=snapshot,snapshot_sha256=_digest(encoded),
             latest_review_id=row["review_id"] if row else None,
             review_state="CURRENT" if current else "REASSESSMENT_REQUIRED" if row else "UNREVIEWED",
             accepted_coverage_decision=row["decision"] if current else None,
-            accepted_reason=row["reason"] if current else None)
+            accepted_reason=row["reason"] if current else None,expansion_context_sha256=pin)
 
 
 def review_goal_plan(connection,actor,command:ReviewGoalPlanCommand):
@@ -492,7 +508,7 @@ def review_goal_plan(connection,actor,command:ReviewGoalPlanCommand):
     if type(command) is not ReviewGoalPlanCommand:
         raise TypeError("expected validated Goal plan review")
     def apply(cur,who,cmd,receipt):
-        prepared=_prepare(cur,who,cmd.instance_id,cmd.goal_id,write=True)
+        prepared=_prepare(cur,who,cmd.instance_id,cmd.goal_id,write=True,authoritative_workload=True)
         goal=prepared[0][0]
         _version(goal,cmd.expected_goal_version)
         prior=_latest(cur,goal)
@@ -509,13 +525,18 @@ def review_goal_plan(connection,actor,command:ReviewGoalPlanCommand):
         encoded=_encode(snapshot)
         if not snapshot.reviewable or _digest(encoded)!=cmd.snapshot_sha256:
             raise VersionConflict("Goal plan evidence changed or requires reassessment")
+        from .goal_recursive_workload import expansion_context
+        pin=expansion_context(cur,who,prepared)[0] if cmd.decision=="ADDITIONAL_BRANCH_NEEDED" else None
+        if pin!=cmd.expansion_context_sha256:
+            raise VersionConflict("Goal expansion context changed or requires reassessment")
         if len(encoded)>48000:
             raise VersionConflict("Goal plan review exceeds evidence budget")
         row=dict(review_id=uuid4(),goal_id=cmd.goal_id,goal_version=goal["version"],
             review_revision=prior["review_revision"]+1 if prior else 1,
             previous_review_id=cmd.expected_previous_review_id,decision=cmd.decision,
             reason=cmd.reason,snapshot_sha256=cmd.snapshot_sha256,source_conversation_id=cmd.conversation_id,
-            source_turn_id=cmd.evidence_turn_id,approval_turn_id=cmd.approval_turn_id)
+            source_turn_id=cmd.evidence_turn_id,approval_turn_id=cmd.approval_turn_id,
+            expansion_context_sha256=pin)
         event=_publish(cur,who,cmd.instance_id,"goal.plan.reviewed.v1",_payload(row),receipt)
         cur.execute(
             """INSERT INTO goal_plan_reviews(review_id,goal_id,user_id,instance_id,goal_version,
@@ -529,6 +550,8 @@ def review_goal_plan(connection,actor,command:ReviewGoalPlanCommand):
         require_command_source(cur,who,cmd)
         if _children(cur,who,cmd.instance_id,cmd.goal_id)!=prepared[2] or _encode(_snapshot(cur,who,*prepared))!=encoded:
             raise VersionConflict("Goal plan evidence changed before commit")
+        if cmd.decision=="ADDITIONAL_BRANCH_NEEDED" and expansion_context(cur,who,prepared)[0]!=pin:
+            raise VersionConflict("Goal expansion context changed before commit")
         return GoalCommandResult(goal_id=cmd.goal_id,goal_version=goal["version"],
             event_id=event,action="GOAL_PLAN_REVIEWED",entity_id=row["review_id"])
     return _command(connection,actor,command,"goal.plan.review.v1",apply)
@@ -552,7 +575,9 @@ def require_reviewed_gap(cur,actor,prepared,review_id,*,ignore_proposal_id=None)
         or not _current(cur,goal,row,snapshot,_encode(snapshot))):
         raise VersionConflict("reviewed Goal gap requires reassessment")
     from .goal_recursive_workload import require_expansion
-    require_expansion(cur,actor,prepared)
+    pin=require_expansion(cur,actor,prepared)
+    if _review_context_pin(row)!=pin:
+        raise VersionConflict("reviewed Goal gap workload context requires reassessment")
     return {"reason":row["reason"],
             "branches":[{"desired_outcome":b.desired_outcome,
                          "success_criterion":b.success_criterion,
