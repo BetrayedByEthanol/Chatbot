@@ -65,7 +65,7 @@ def _subtree(cur,actor,instance_id,goal_id):
     return children
 
 
-def _prepare(cur,actor,instance_id,goal_id,*,write,include_subtree=True):
+def _prepare(cur,actor,instance_id,goal_id,*,write,include_subtree=True,arbitration_rows=None):
     # Shared Task/relationship graph, one sorted Goal union (ancestry,
     # bounded subtree, transitive prerequisites), then Memory. Never hold
     # a Goal row and acquire a second, unsorted branch or Operation lock.
@@ -75,8 +75,18 @@ def _prepare(cur,actor,instance_id,goal_id,*,write,include_subtree=True):
     root=chain[-1]["goal_id"]
     edges,prerequisites=_dependency_edges(cur,actor.user_id,instance_id,root)
     subtree=_subtree(cur,actor,instance_id,goal_id) if include_subtree else {goal_id:()}
+    # Optional advisory arbitration inventory: use the same graph fence
+    # and sorted Goal union, before acquiring the Memory fence.
+    arbitration_ids=set()
+    if arbitration_rows is not None:
+        from .goal_arbitration import _open_rows,_ordering_rows
+        relevant=[row for row in _open_rows(cur,actor.user_id,instance_id)
+                  if root in (row["goal_id"],row["other_goal_id"])]
+        arbitration_rows.extend(_ordering_rows(cur,actor.user_id,instance_id,relevant))
+        arbitration_ids={gid for row in arbitration_rows
+                         for gid in (row["goal_id"],row["other_goal_id"])}
     lineage,goals=_lock_lineage_with_goals(cur,actor,instance_id,chain,write=write,
-        additional_ids=(*subtree,*prerequisites))
+        additional_ids=(*subtree,*prerequisites,*arbitration_ids))
     if include_subtree and _subtree(cur,actor,instance_id,goal_id)!=subtree:
         raise VersionConflict("Goal planning branches changed; reread")
     if any(goals[child]["parent_goal_id"]!=parent
