@@ -11,6 +11,7 @@ from .conversation_contracts import ModelMessage,TextModelGateway
 from .goal_contracts import GoalArbitrationView
 from .task_contracts import TaskRecurringWindow
 from .planning_input_contracts import PlanningInputView
+from .goal_workload import WorkloadComparison
 
 MAX_ITEMS=24
 MAX_CONTEXT_CHARS=24000
@@ -167,6 +168,7 @@ class SemanticPlanContext(BaseModel):
     goal_contexts:tuple[SemanticGoalContext,...]=Field(default=(),max_length=37)
     goal_priorities:tuple[SemanticGoalPriority,...]=Field(default=(),max_length=512)
     planning_inputs:tuple[PlanningInputView,...]=Field(default=(),max_length=100)
+    workload:WorkloadComparison|None=None
 
     @model_validator(mode="after")
     def unique_items(self):
@@ -250,6 +252,13 @@ def messages(context:SemanticPlanContext)->tuple[ModelMessage,...]:
         "occurrence for its executor; strategy effort is total USER effort in its stated window. "
         "Do not double count strategy effort and implementing tasks or count AGENT effort as USER time. "
         "Commitment to pursue an objective is not consent to a particular workload or execution. "
+        "The optional workload comparison is an owner-computed scenario of root strategy USER estimates "
+        "in the same availability window. Distinct goals may share work; overlap is not established. "
+        "An additive sum exceeding capacity calls for clarification, not automatic cancellation or priority. "
+        "A known sum fitting is not proof of total feasibility, spare time or remaining capacity. "
+        "Do not add descendant Task or Strategy effort to these root estimates, prorate partial windows, "
+        "or count unknown roots as free. Continue considering independent authorized work. "
+        "If expansion_requires_clarification is true, do not recommend adding a branch. "
         "Assess feasibility conservatively: unknown resources, unconfirmed preconditions, blocked steps, "
         "unresolved choices or missing permissions are not evidence of feasibility. "
         "For assessment_scope METHOD, SUFFICIENT_FOR_NOW means this method is suitable for human review, "
@@ -335,6 +344,15 @@ def owner_recommendation(context:SemanticPlanContext,finding:SemanticPlanFinding
                for f in finding.findings)
         or any(i.kind=="PROCEDURE_STEP" and i.blockers for i in context.items)):
         return "NEEDS_CLARIFICATION"
+    workload=context.workload
+    if workload is not None:
+        if (finding.recommendation=="ADDITIONAL_BRANCH_NEEDED"
+            and workload.expansion_requires_clarification):
+            return "NEEDS_CLARIFICATION"
+        if (finding.recommendation=="SUFFICIENT_FOR_NOW"
+            and workload.affects_existing_user_work()
+            and workload.comparison in ("SINGLE_MIN_EXCEEDS","ADDITIVE_MIN_EXCEEDS","ADDITIVE_MAX_EXCEEDS")):
+            return "NEEDS_CLARIFICATION"
     if finding.recommendation=="SUFFICIENT_FOR_NOW" and not context.coverage_supported:
         return "NEEDS_CLARIFICATION"
     if finding.recommendation=="ADDITIONAL_BRANCH_NEEDED" and not context.additional_branch_candidate:

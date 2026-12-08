@@ -20,6 +20,7 @@ from .goal_plan_semantics import (
 from .operation_contracts import require_idle
 from .runtime import VersionConflict
 from .workflow_evidence import lock_scope
+from .goal_workload import WorkloadComparison,root_estimate
 
 
 class AssessGoalPlanCommand(BaseModel):
@@ -40,6 +41,7 @@ class GoalPlanAdvice(BaseModel):
     context_sha256:str|None=None
     model_id:str|None=None
     finding:SemanticPlanFinding|None=None
+    workload:WorkloadComparison|None=None
     recommendation:Recommendation
     reason_code:Literal["MODEL_ADVICE","OWNER_STOP","PROCEDURE_CONTEXT_REQUIRED",
                         "TASK_CONTEXT_UNRESOLVED","CONTEXT_BUDGET"]
@@ -90,7 +92,52 @@ def _goal_context(cur,goal):
         strategy_approach=selection["approach"] if current else None)
 
 
-def _context(cur,actor,command,snapshot,captured,goals,arbitration_rows):
+def _workload(cur,actor,command,root,goals,goal_contexts,planning_inputs,inventory):
+    """Compare exact windowed USER estimates across independently approved roots.
+
+    No locks acquired here: preparation already owns the graph and sorted
+    Goal fences, and the caller owns the late Memory fence.
+    """
+    budget=next((p for p in planning_inputs if p.kind=="AVAILABILITY"),None)
+    if budget is None or budget.value is None:
+        return None
+    from .goal_planning_inputs import project_planning_inputs
+    from .goal_outcome import _goal_source_current
+    window=budget.value.budget.window
+    fields=dict(assessed_root_id=root,budget_event_id=budget.event_id,
+                budget_state=budget.state,window=window,
+                available_minutes=budget.value.budget.available_minutes)
+    ids=inventory.get("root_ids")
+    if ids is None:
+        return WorkloadComparison(**fields,roots=(),inventory_limited=True)
+    if root not in ids:
+        raise VersionConflict("assessed root missing from cross-goal inventory")
+    # Keep the cross-root aggregate separate from detailed subtree input.
+    # Only current committed roots need selected-strategy effort lookup.
+    pursuits={p.subject_id:p for p in project_planning_inputs(
+        cur,actor,command.instance_id,[("PURSUIT",gid) for gid in ids])}
+    by_id={g.goal_id:g for g in goal_contexts}
+    origins={}
+    selections={}
+    for gid in ids:
+        goal=goals[gid]
+        origins[gid]=_goal_source_current(cur,goal)
+        p=pursuits.get(gid)
+        if (goal["status"]=="ACTIVE" and origins[gid] and p is not None
+            and p.state=="CURRENT" and p.value.commitment=="COMMITTED"):
+            context=by_id.get(gid) or _goal_context(cur,goal)
+            if context.strategy_state=="CURRENT":
+                selections[gid]=context.selection_id
+    estimates={p.subject_id:p for p in project_planning_inputs(cur,actor,command.instance_id,
+                [("STRATEGY_EFFORT",sid) for sid in selections.values()])}
+    roots=tuple(root_estimate(goal_id=gid,goal_version=goals[gid]["version"],
+        title=goals[gid]["title"],active=goals[gid]["status"]=="ACTIVE",
+        source_valid=origins[gid],pursuit=pursuits.get(gid),selection_id=selections.get(gid),
+        effort=estimates.get(selections.get(gid)),window=window) for gid in ids)
+    return WorkloadComparison(**fields,roots=roots)
+
+
+def _context(cur,actor,command,snapshot,captured,goals,arbitration_rows,workload_inventory):
     # Traverse only current, active contribution edges reached by the existing
     # recursive snapshot. Retired/inactive siblings never become model evidence.
     nodes={snapshot.goal_id:(snapshot.desired_outcome,snapshot.success_criterion,
@@ -190,12 +237,13 @@ def _context(cur,actor,command,snapshot,captured,goals,arbitration_rows):
                     if g.strategy_state=="CURRENT")
     subjects.extend(("TASK_EFFORT",t.task_id) for t in tasks)
     planning_inputs=project_planning_inputs(cur,actor,command.instance_id,subjects)
+    workload=_workload(cur,actor,command,root,goals,goal_contexts,planning_inputs,workload_inventory)
     context=SemanticPlanContext(goal_id=snapshot.goal_id,desired_outcome=snapshot.desired_outcome,
         success_criterion=snapshot.success_criterion,next_review=snapshot.next_review,
         additional_branch_candidate=snapshot.additional_branch_candidate,
         coverage_supported=coverage,items=tuple(items),reports=tuple(reports),
         goal_contexts=goal_contexts,goal_priorities=tuple(priorities),
-        planning_inputs=planning_inputs)
+        planning_inputs=planning_inputs,workload=workload)
     if len(encode_context(context))>MAX_CONTEXT_CHARS:
         return None,"CONTEXT_BUDGET"
     return context,"MODEL_ADVICE"
@@ -210,8 +258,9 @@ def _read(connection,actor,command):
         cur.execute("SELECT presence_revision FROM persona_selection WHERE user_id=%s",(actor.user_id,))
         presence=cur.fetchone()["presence_revision"]
         arbitration_rows=[]
+        workload_inventory={}
         prepared=_prepare(cur,actor,command.instance_id,command.goal_id,write=False,
-                          arbitration_rows=arbitration_rows)
+                          arbitration_rows=arbitration_rows,workload_inventory=workload_inventory)
         lock_scope(cur,actor.user_id,command.instance_id)
         captured={"tasks":{},"plans":{},"procedures":{}}
         snapshot=_snapshot(cur,actor,*prepared,context=captured)
@@ -224,7 +273,8 @@ def _read(connection,actor,command):
                   snapshot_sha256=digest,latest_review_id=latest)
         if not snapshot.reviewable:
             return base,None,"OWNER_STOP",presence
-        context,reason=_context(cur,actor,command,snapshot,captured,prepared[1],arbitration_rows)
+        context,reason=_context(cur,actor,command,snapshot,captured,prepared[1],arbitration_rows,
+                                workload_inventory)
         return base,context,reason,presence
 
 
@@ -245,4 +295,4 @@ def assess_goal_plan(connection,actor,command:AssessGoalPlanCommand,gateway):
         or context_digest(current)!=context_digest(context)):
         raise VersionConflict("semantic planning context changed during inference")
     return GoalPlanAdvice(**base,context_sha256=context_digest(context),model_id=model_id,
-        finding=finding,recommendation=recommendation,reason_code="MODEL_ADVICE")
+        finding=finding,recommendation=recommendation,reason_code="MODEL_ADVICE",workload=context.workload)
