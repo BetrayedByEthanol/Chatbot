@@ -21,6 +21,7 @@ from .operation_contracts import require_idle
 from .runtime import VersionConflict
 from .workflow_evidence import lock_scope
 from .goal_workload import WorkloadComparison,root_estimate
+from .goal_local_feasibility import LocalPlanningAssessment,PlanningMaturity,assess_local,maturity
 
 
 class AssessGoalPlanCommand(BaseModel):
@@ -42,9 +43,13 @@ class GoalPlanAdvice(BaseModel):
     model_id:str|None=None
     finding:SemanticPlanFinding|None=None
     workload:WorkloadComparison|None=None
+    maturity:PlanningMaturity|None=None
+    local_assessment:LocalPlanningAssessment|None=None
+    model_reported_measurability:Literal["UNASSESSED","NO_ITEMS","ALL_ITEMS_MEASURABLE","REVIEW_REQUIRED"]="UNASSESSED"
+    practical_feasibility_established:Literal[False]=False
     recommendation:Recommendation
     reason_code:Literal["MODEL_ADVICE","OWNER_STOP","PROCEDURE_CONTEXT_REQUIRED",
-                        "TASK_CONTEXT_UNRESOLVED","CONTEXT_BUDGET"]
+                        "TASK_CONTEXT_UNRESOLVED","CONTEXT_BUDGET","CONTEXTUAL_STOP"]
     parent_outcome_assessed:Literal[False]=False
     dispatch_authorized:Literal[False]=False
     approval_required:Literal[True]=True
@@ -92,7 +97,7 @@ def _goal_context(cur,goal):
         strategy_approach=selection["approach"] if current else None)
 
 
-def _workload(cur,actor,command,root,goals,goal_contexts,planning_inputs,inventory):
+def _workload(cur,actor,command,root,goals,goal_contexts,planning_inputs,inventory,*,now):
     """Compare exact windowed USER estimates across independently approved roots.
 
     No locks acquired here: preparation already owns the graph and sorted
@@ -115,7 +120,7 @@ def _workload(cur,actor,command,root,goals,goal_contexts,planning_inputs,invento
     # Keep the cross-root aggregate separate from detailed subtree input.
     # Only current committed roots need selected-strategy effort lookup.
     pursuits={p.subject_id:p for p in project_planning_inputs(
-        cur,actor,command.instance_id,[("PURSUIT",gid) for gid in ids])}
+        cur,actor,command.instance_id,[("PURSUIT",gid) for gid in ids],now=now)}
     by_id={g.goal_id:g for g in goal_contexts}
     origins={}
     selections={}
@@ -129,7 +134,7 @@ def _workload(cur,actor,command,root,goals,goal_contexts,planning_inputs,invento
             if context.strategy_state=="CURRENT":
                 selections[gid]=context.selection_id
     estimates={p.subject_id:p for p in project_planning_inputs(cur,actor,command.instance_id,
-                [("STRATEGY_EFFORT",sid) for sid in selections.values()])}
+                [("STRATEGY_EFFORT",sid) for sid in selections.values()],now=now)}
     roots=tuple(root_estimate(goal_id=gid,goal_version=goals[gid]["version"],
         title=goals[gid]["title"],active=goals[gid]["status"]=="ACTIVE",
         source_valid=origins[gid],pursuit=pursuits.get(gid),selection_id=selections.get(gid),
@@ -137,7 +142,7 @@ def _workload(cur,actor,command,root,goals,goal_contexts,planning_inputs,invento
     return WorkloadComparison(**fields,roots=roots)
 
 
-def _context(cur,actor,command,snapshot,captured,goals,arbitration_rows,workload_inventory):
+def _context(cur,actor,command,snapshot,captured,goals,arbitration_rows,workload_inventory,*,now):
     # Traverse only current, active contribution edges reached by the existing
     # recursive snapshot. Retired/inactive siblings never become model evidence.
     nodes={snapshot.goal_id:(snapshot.desired_outcome,snapshot.success_criterion,
@@ -236,14 +241,15 @@ def _context(cur,actor,command,snapshot,captured,goals,arbitration_rows,workload
     subjects.extend(("STRATEGY_EFFORT",g.selection_id) for g in goal_contexts
                     if g.strategy_state=="CURRENT")
     subjects.extend(("TASK_EFFORT",t.task_id) for t in tasks)
-    planning_inputs=project_planning_inputs(cur,actor,command.instance_id,subjects)
-    workload=_workload(cur,actor,command,root,goals,goal_contexts,planning_inputs,workload_inventory)
+    planning_inputs=project_planning_inputs(cur,actor,command.instance_id,subjects,now=now)
+    workload=_workload(cur,actor,command,root,goals,goal_contexts,planning_inputs,workload_inventory,now=now)
     context=SemanticPlanContext(goal_id=snapshot.goal_id,desired_outcome=snapshot.desired_outcome,
         success_criterion=snapshot.success_criterion,next_review=snapshot.next_review,
         additional_branch_candidate=snapshot.additional_branch_candidate,
         coverage_supported=coverage,items=tuple(items),reports=tuple(reports),
         goal_contexts=goal_contexts,goal_priorities=tuple(priorities),
-        planning_inputs=planning_inputs,workload=workload)
+        planning_inputs=planning_inputs,workload=workload,maturity=maturity(snapshot))
+    context=context.model_copy(update={"local_assessment":assess_local(context,now=now)})
     if len(encode_context(context))>MAX_CONTEXT_CHARS:
         return None,"CONTEXT_BUDGET"
     return context,"MODEL_ADVICE"
@@ -262,19 +268,21 @@ def _read(connection,actor,command):
         prepared=_prepare(cur,actor,command.instance_id,command.goal_id,write=False,
                           arbitration_rows=arbitration_rows,workload_inventory=workload_inventory)
         lock_scope(cur,actor.user_id,command.instance_id)
+        from .goal_planning_inputs import _now
+        now=_now(cur)
         captured={"tasks":{},"plans":{},"procedures":{}}
-        snapshot=_snapshot(cur,actor,*prepared,context=captured)
+        snapshot=_snapshot(cur,actor,*prepared,context=captured,now=now)
         digest=_digest(_encode(snapshot))
         row=_latest(cur,prepared[0][0])
         latest=row["review_id"] if row else None
         if digest!=command.snapshot_sha256 or latest!=command.expected_previous_review_id:
             raise VersionConflict("semantic planning snapshot or review head changed")
         base=dict(goal_id=snapshot.goal_id,goal_version=snapshot.goal_version,
-                  snapshot_sha256=digest,latest_review_id=latest)
+                  snapshot_sha256=digest,latest_review_id=latest,maturity=maturity(snapshot))
         if not snapshot.reviewable:
             return base,None,"OWNER_STOP",presence
         context,reason=_context(cur,actor,command,snapshot,captured,prepared[1],arbitration_rows,
-                                workload_inventory)
+                                workload_inventory,now=now)
         return base,context,reason,presence
 
 
@@ -287,6 +295,13 @@ def assess_goal_plan(connection,actor,command:AssessGoalPlanCommand,gateway):
     base,context,reason,presence=_read(connection,actor,command)
     if context is None:
         return GoalPlanAdvice(**base,reason_code=reason,recommendation="NEEDS_CLARIFICATION")
+    # Explicit deferral of the assessed Goal or an actual ancestor is
+    # already an adequate answer. Do not spend inference or pressure the
+    # user to justify the decision. Independent branches remain reviewable.
+    if context.local_assessment.disposition=="DEFER_PURSUIT":
+        return GoalPlanAdvice(**base,reason_code="CONTEXTUAL_STOP",
+            recommendation="NEEDS_CLARIFICATION",context_sha256=context_digest(context),
+            workload=context.workload,local_assessment=context.local_assessment)
     require_idle(connection)
     model_id,finding,recommendation=evaluate_context(context,gateway)
     require_idle(connection)
@@ -295,4 +310,7 @@ def assess_goal_plan(connection,actor,command:AssessGoalPlanCommand,gateway):
         or context_digest(current)!=context_digest(context)):
         raise VersionConflict("semantic planning context changed during inference")
     return GoalPlanAdvice(**base,context_sha256=context_digest(context),model_id=model_id,
-        finding=finding,recommendation=recommendation,reason_code="MODEL_ADVICE",workload=context.workload)
+        finding=finding,recommendation=recommendation,reason_code="MODEL_ADVICE",workload=context.workload,
+        local_assessment=context.local_assessment,
+        model_reported_measurability=("NO_ITEMS" if not finding.findings else
+            "ALL_ITEMS_MEASURABLE" if all(f.measurable for f in finding.findings) else "REVIEW_REQUIRED"))
