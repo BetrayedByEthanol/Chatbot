@@ -119,7 +119,7 @@ def project_planning_input(cur, actor, instance_id, kind, subject_id, *, now):
                         _head(cur, actor.user_id, instance_id, kind, subject_id), now)
 
 
-def project_planning_inputs(cur, actor, instance_id, subjects):
+def project_planning_inputs(cur, actor, instance_id, subjects, *, now=None):
     """Bounded batch of recorded heads for semantic context, in stable order.
 
     Missing subjects are unknown, not zero. No historical fallback, no
@@ -130,7 +130,7 @@ def project_planning_inputs(cur, actor, instance_id, subjects):
         return ()
     if len(subjects) > 100:
         raise VersionConflict("planning input context exceeds subject budget")
-    now = _now(cur)
+    now = _now(cur) if now is None else now
     cur.execute(
         """SELECT wanted.kind, wanted.subject_id, head.*
            FROM unnest(%s::text[], %s::uuid[]) AS wanted(kind, subject_id)
