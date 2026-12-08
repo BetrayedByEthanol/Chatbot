@@ -288,12 +288,10 @@ def expansion_context(cur, actor, prepared, *, candidate_goal_id=None):
     now = _now(cur)
     pursuits = project_planning_inputs(cur,actor,instance_id,
         [("PURSUIT",g["goal_id"]) for g in lineage],now=now)
-    budget = project_planning_input(cur,actor,instance_id,"AVAILABILITY",instance_id,now=now)
-    if not pursuits and budget.state=="UNRECORDED":
+    if not pursuits:
         return None, None
     facts = {"goal_id":str(lineage[0]["goal_id"]),
-             "pursuits":[p.model_dump(mode="json") for p in pursuits],
-             "budget":budget.model_dump(mode="json")}
+             "pursuits":[p.model_dump(mode="json") for p in pursuits]}
 
     def finish(reason=None):
         digest=hashlib.sha256(json.dumps(facts,sort_keys=True,separators=(",",":")).encode()).hexdigest()
@@ -305,7 +303,11 @@ def expansion_context(cur, actor, prepared, *, candidate_goal_id=None):
            or p.value.conditions is not None for p in pursuits):
         return finish("derived Goal expansion requires pursuit clarification")
     root_committed = any(p.subject_id==root for p in pursuits)
-    if not root_committed or budget.state=="UNRECORDED":
+    if not root_committed:
+        return finish()
+    budget = project_planning_input(cur,actor,instance_id,"AVAILABILITY",instance_id,now=now)
+    facts["budget"]=budget.model_dump(mode="json")
+    if budget.state=="UNRECORDED":
         return finish()
     if budget.value is None:
         return finish("derived Goal expansion requires current availability")
@@ -328,8 +330,11 @@ def expansion_context(cur, actor, prepared, *, candidate_goal_id=None):
     strategy = project_root_workload(cur,actor,instance_id,root,goals,(),(budget,),
                          {"root_ids":roots},now=now)
     facts["root_workload"] = strategy.model_dump(mode="json") if strategy is not None else None
-    if (strategy is not None and strategy.affects_existing_user_work()
-        and strategy.expansion_requires_clarification):
+    if (strategy is not None and (
+        strategy.comparison in ("SINGLE_MIN_EXCEEDS","ADDITIVE_MIN_EXCEEDS","ADDITIVE_MAX_EXCEEDS")
+        or (strategy.known_max_minutes is not None
+            and strategy.known_max_minutes>=strategy.available_minutes)
+        or (strategy.affects_existing_user_work() and strategy.expansion_requires_clarification))):
         return finish("derived Goal expansion requires root workload clarification: "+strategy.comparison)
     if result.comparison=="INCOMPLETE" and (
         strategy is None or strategy.comparison!="KNOWN_SUM_FITS"):
