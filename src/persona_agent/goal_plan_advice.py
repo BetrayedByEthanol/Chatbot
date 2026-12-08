@@ -14,7 +14,7 @@ from .goal_state import _selected
 from .goal_planning import _prepare,_snapshot,_latest,_encode,_digest
 from .goal_plan_semantics import (
     MAX_ITEMS,MAX_CONTEXT_CHARS,Recommendation,SemanticPlanItem,SemanticPlanReport,
-    SemanticPlanContext,SemanticPlanFinding,SemanticGoalContext,SemanticTaskConstraints,
+    SemanticPlanContext,SemanticPlanFinding,SemanticGoalContext,SemanticTaskConstraints,SemanticGoalPriority,
     encode_context,context_digest,evaluate_context,
 )
 from .operation_contracts import require_idle
@@ -89,7 +89,7 @@ def _goal_context(cur,goal):
         strategy_approach=selection["approach"] if current else None)
 
 
-def _context(cur,actor,command,snapshot,captured,goals):
+def _context(cur,actor,command,snapshot,captured,goals,arbitration_rows):
     # Traverse only current, active contribution edges reached by the existing
     # recursive snapshot. Retired/inactive siblings never become model evidence.
     nodes={snapshot.goal_id:(snapshot.desired_outcome,snapshot.success_criterion,
@@ -171,11 +171,19 @@ def _context(cur,actor,command,snapshot,captured,goals):
     goal_contexts=tuple(_goal_context(cur,goals[gid]) for gid in context_ids)
     if any(g.strategy_state=="REASSESSMENT_REQUIRED" for g in goal_contexts):
         return None,"OWNER_STOP"
+    from .goal_arbitration import _project_rows
+    root=context_ids[-1] if len(context_ids)>len(nodes) else snapshot.goal_id
+    priorities=[]
+    for view in _project_rows(cur,actor,command.instance_id,arbitration_rows,locked_goals=goals):
+        other=view.other_goal_id if view.goal_id==root else view.goal_id
+        priorities.append(SemanticGoalPriority(arbitration=view,competing_goal_id=other,
+            competing_outcome=goals[other]["desired_outcome"],
+            competing_criterion=goals[other]["success_criterion"]))
     context=SemanticPlanContext(goal_id=snapshot.goal_id,desired_outcome=snapshot.desired_outcome,
         success_criterion=snapshot.success_criterion,next_review=snapshot.next_review,
         additional_branch_candidate=snapshot.additional_branch_candidate,
         coverage_supported=coverage,items=tuple(items),reports=tuple(reports),
-        goal_contexts=goal_contexts)
+        goal_contexts=goal_contexts,goal_priorities=tuple(priorities))
     if len(encode_context(context))>MAX_CONTEXT_CHARS:
         return None,"CONTEXT_BUDGET"
     return context,"MODEL_ADVICE"
@@ -189,7 +197,9 @@ def _read(connection,actor,command):
             check_application_actor(cur,actor,command.instance_id,command.expected_generation)
         cur.execute("SELECT presence_revision FROM persona_selection WHERE user_id=%s",(actor.user_id,))
         presence=cur.fetchone()["presence_revision"]
-        prepared=_prepare(cur,actor,command.instance_id,command.goal_id,write=False)
+        arbitration_rows=[]
+        prepared=_prepare(cur,actor,command.instance_id,command.goal_id,write=False,
+                          arbitration_rows=arbitration_rows)
         lock_scope(cur,actor.user_id,command.instance_id)
         captured={"tasks":{},"plans":{},"procedures":{}}
         snapshot=_snapshot(cur,actor,*prepared,context=captured)
@@ -202,7 +212,7 @@ def _read(connection,actor,command):
                   snapshot_sha256=digest,latest_review_id=latest)
         if not snapshot.reviewable:
             return base,None,"OWNER_STOP",presence
-        context,reason=_context(cur,actor,command,snapshot,captured,prepared[1])
+        context,reason=_context(cur,actor,command,snapshot,captured,prepared[1],arbitration_rows)
         return base,context,reason,presence
 
 
