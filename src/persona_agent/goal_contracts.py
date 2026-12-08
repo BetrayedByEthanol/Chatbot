@@ -7,7 +7,7 @@ declare real-world user actions verified.
 """
 import hashlib
 import json
-from datetime import datetime
+from datetime import date,datetime
 from typing import Literal
 from uuid import UUID
 from pydantic import BaseModel,ConfigDict,Field,model_validator,field_validator,model_serializer
@@ -183,7 +183,99 @@ class GoalAgentCompletionPin(BaseModel):
 
 
 GoalOutcomeDisposition=Literal["MET","NOT_MET","UNKNOWN"]
-GoalOutcomeBasis=Literal["USER_REPORTS","VERIFIED_AGENT_TASK","INSUFFICIENT_EVIDENCE"]
+GoalOutcomeBasis=Literal["USER_REPORTS","VERIFIED_AGENT_TASK","INSUFFICIENT_EVIDENCE","RECURRING_USER_COUNT"]
+
+
+class RecurringMetricOccurrencePin(BaseModel):
+    """Exact owner-projected occurrence, including ineligible historical work."""
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    ordinal:int=Field(ge=1,le=12)
+    task_id:UUID
+    task_version:int=Field(ge=1)
+    task_status:str
+    evidence_state:Literal["NONE","USER_REPORTED","USER_CONFIRMED","REQUIRES_REASSESSMENT",
+                           "OUTSIDE_WINDOW","DUPLICATE_SOURCE"]
+    report_id:UUID|None=None
+    source_turn_id:UUID|None=None
+    confirmation_id:UUID|None=None
+
+    @model_validator(mode="after")
+    def evidence_shape(self):
+        if self.evidence_state in ("USER_REPORTED","USER_CONFIRMED"):
+            if self.report_id is None or self.source_turn_id is None:
+                raise ValueError("eligible occurrence requires exact report and source")
+            if self.evidence_state=="USER_CONFIRMED" and self.confirmation_id is None:
+                raise ValueError("confirmed occurrence requires exact confirmation")
+        return self
+
+
+class RecurringMetricSnapshot(BaseModel):
+    """Stable evidence identity; excludes volatile read time and Goal version."""
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    metric_version:Literal["recurring.user.count.v1"]="recurring.user.count.v1"
+    goal_id:UUID
+    objective_sha256:str=Field(pattern=r"^[0-9a-f]{64}$")
+    criterion_sha256:str=Field(pattern=r"^[0-9a-f]{64}$")
+    verb:str=Field(min_length=1,max_length=40)
+    unit:str=Field(min_length=1,max_length=80)
+    period:Literal["day","week","month"]
+    target:int=Field(ge=1,le=12)
+    calendar_timezone:Literal["UTC","Europe/Berlin"]
+    window_start:date
+    window_end:date
+    window:GoalOutcomeWindow
+    partial_initial_cycle:bool
+    origin_event_ids:tuple[UUID,...]=Field(min_length=1,max_length=6)
+    occurrences:tuple[RecurringMetricOccurrencePin,...]=Field(default=(),max_length=12)
+    direct_report_ids:tuple[UUID,...]=Field(default=(),max_length=16)
+    reported_count:int=Field(ge=0,le=12)
+    confirmed_count:int=Field(ge=0,le=12)
+    independently_verified_count:Literal[0]=0
+    disposition:Literal["MET","UNKNOWN"]
+
+    @model_validator(mode="after")
+    def consistent_count(self):
+        if (len(self.occurrences)>self.target
+            or [r.ordinal for r in self.occurrences]!=list(range(1,len(self.occurrences)+1))
+            or len({r.task_id for r in self.occurrences})!=len(self.occurrences)
+            or len(set(self.origin_event_ids))!=len(self.origin_event_ids)
+            or len(set(self.direct_report_ids))!=len(self.direct_report_ids)):
+            raise ValueError("inconsistent recurring inventory")
+        eligible=[r for r in self.occurrences if r.evidence_state in ("USER_REPORTED","USER_CONFIRMED")]
+        confirmed=sum(r.evidence_state=="USER_CONFIRMED" for r in eligible)
+        if (len({r.source_turn_id for r in eligible})!=len(eligible)
+            or len({r.report_id for r in eligible})!=len(eligible)
+            or self.reported_count!=len(eligible) or self.confirmed_count!=confirmed):
+            raise ValueError("inconsistent recurring evidence counts")
+        # A separate review approves the assessment, not an unconfirmed
+        # occurrence. Direct reports may disagree; do not infer relevance.
+        expected="MET" if confirmed==self.target and not self.direct_report_ids else "UNKNOWN"
+        if self.disposition!=expected:
+            raise ValueError("recurring disposition must follow eligible evidence")
+        from .goal_cycle_contracts import cycle_bounds,cycle_instants
+        if (cycle_bounds(self.period,self.window_start)!=(self.window_start,self.window_end)
+            or cycle_instants(self.window_start,self.window_end,self.calendar_timezone)
+                !=(self.window.start_at,self.window.end_at)):
+            raise ValueError("recurring assessment requires exact canonical cycle")
+        return self
+
+    def digest(self)->str:
+        encoded=json.dumps(self.model_dump(mode="json"),sort_keys=True,separators=(",",":"))
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+class RecurringMetricCandidate(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    goal_id:UUID
+    goal_version:int=Field(ge=1)
+    window:GoalOutcomeWindow
+    observed_at:datetime
+    previous_assessment_id:UUID|None=None
+    state:Literal["OPEN","REVIEWABLE","UNAVAILABLE"]
+    reason:str
+    snapshot:RecurringMetricSnapshot|None=None
+    snapshot_sha256:str|None=None
+    dispatch_authorized:Literal[False]=False
 
 
 class ReviewGoalOutcomeCommand(GoalUserCommand):
@@ -196,7 +288,7 @@ class ReviewGoalOutcomeCommand(GoalUserCommand):
     expected_goal_version:int=Field(ge=1)
     window:GoalOutcomeWindow
     disposition:GoalOutcomeDisposition
-    basis:GoalOutcomeBasis
+    basis:Literal["USER_REPORTS","VERIFIED_AGENT_TASK","INSUFFICIENT_EVIDENCE"]
     report_ids:tuple[UUID,...]=Field(default=(),max_length=16)
     agent_completion:GoalAgentCompletionPin|None=None
     expected_previous_assessment_id:UUID|None=None
@@ -205,7 +297,10 @@ class ReviewGoalOutcomeCommand(GoalUserCommand):
     def evidence_shape(self):
         if len(set(self.report_ids))!=len(self.report_ids):
             raise ValueError("duplicate goal evidence pins")
-        if self.basis=="VERIFIED_AGENT_TASK":
+        if self.basis=="RECURRING_USER_COUNT":
+            if self.disposition=="NOT_MET" or self.agent_completion is not None:
+                raise ValueError("recurring count cannot infer failure or independent verification")
+        elif self.basis=="VERIFIED_AGENT_TASK":
             if self.disposition!="MET" or self.agent_completion is None or self.report_ids:
                 raise ValueError("independent result requires exact one-time criterion and Task pin")
         elif self.basis=="USER_REPORTS":
@@ -214,6 +309,12 @@ class ReviewGoalOutcomeCommand(GoalUserCommand):
         elif self.disposition!="UNKNOWN" or self.agent_completion is not None:
             raise ValueError("insufficient evidence is unknown, not failure")
         return self
+
+
+class ReviewRecurringGoalOutcomeCommand(ReviewGoalOutcomeCommand):
+    """Exact snapshot review; existing direct-report approval shape unchanged."""
+    basis:Literal["RECURRING_USER_COUNT"]="RECURRING_USER_COUNT"
+    snapshot_sha256:str=Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class ReadGoalOutcome(BaseModel):
@@ -236,8 +337,16 @@ class GoalOutcomeView(BaseModel):
     state:Literal["NO_ASSESSMENT","CURRENT","REQUIRES_REASSESSMENT"]
     report_ids:tuple[UUID,...]=()
     agent_completion:GoalAgentCompletionPin|None=None
+    recurring_metric:RecurringMetricSnapshot|None=None
     goal_completion_changed:Literal[False]=False
     dispatch_authorized:Literal[False]=False
+
+    @model_serializer(mode="wrap")
+    def serialize_outcome(self,handler):
+        data=handler(self)
+        if self.recurring_metric is None:
+            data.pop("recurring_metric",None)
+        return data
 
 
 class DeclareOneTimeGoalCommand(GoalUserCommand):

@@ -15,7 +15,7 @@ from .contracts import TrustedActor
 from .conversation import _require_actor
 from .goal_contracts import (
     GoalAgentCompletionPin,GoalCommandResult,GoalOutcomeView,
-    ReadGoalOutcome,ReviewGoalOutcomeCommand,
+    ReadGoalOutcome,ReviewGoalOutcomeCommand,ReviewRecurringGoalOutcomeCommand,
 )
 from .goal_state import _MAX_SUBGOAL_DEPTH,_command,_goal,_publish,_read_selected,_version
 from .operation_contracts import require_idle
@@ -225,6 +225,9 @@ def _assessment_current(cur,actor,lineage,row):
     window=GoalOutcomeWindow(start_at=row["window_start_at"],end_at=row["window_end_at"])
     reports=_pinned_reports(cur,row)
     pin=_pin(row)
+    if row["basis"]=="RECURRING_USER_COUNT":
+        from .goal_recurring_assessment import snapshot_current
+        return snapshot_current(cur,actor,lineage,row,window,reports)
     return (row["objective_sha256"]==_digest(goal["desired_outcome"])
         and row["criterion_sha256"]==_digest(goal["success_criterion"])
         and source_current(cur,actor.user_id,goal["instance_id"],
@@ -234,7 +237,7 @@ def _assessment_current(cur,actor,lineage,row):
 
 def review_goal_outcome(connection:Connection,actor:TrustedActor,
                         command:ReviewGoalOutcomeCommand)->GoalCommandResult:
-    if type(command) is not ReviewGoalOutcomeCommand:
+    if type(command) not in (ReviewGoalOutcomeCommand,ReviewRecurringGoalOutcomeCommand):
         raise TypeError("expected validated Goal review contract")
     def apply(cur,who,cmd,receipt):
         # Shared Task graph fence serializes all relevant Task/Procedure
@@ -248,7 +251,12 @@ def review_goal_outcome(connection:Connection,actor:TrustedActor,
         previous_id=previous["assessment_id"] if previous else None
         if previous_id!=cmd.expected_previous_assessment_id:
             raise VersionConflict("review must explicitly supersede the latest assessment for this window")
-        if not _evidence_current(cur,who,lineage,cmd.window,cmd.report_ids,cmd.agent_completion):
+        recurring=isinstance(cmd,ReviewRecurringGoalOutcomeCommand)
+        metric=None
+        if recurring:
+            from .goal_recurring_assessment import require_snapshot
+            metric=require_snapshot(cur,who,lineage,cmd)
+        elif not _evidence_current(cur,who,lineage,cmd.window,cmd.report_ids,cmd.agent_completion):
             raise VersionConflict("Goal outcome evidence or approved window requires reassessment")
         assessment=uuid4()
         version=goal["version"]+1
@@ -262,20 +270,23 @@ def review_goal_outcome(connection:Connection,actor:TrustedActor,
             "previous_assessment_id":str(previous_id) if previous_id else None,
             "source_turn_id":str(cmd.evidence_turn_id),"approval_turn_id":str(cmd.approval_turn_id),
             "goal_completion_changed":False,"dispatch_authorized":False,
+            **({"recurring_metric_sha256":metric.digest()} if metric is not None else {}),
         },receipt)
         cur.execute(
             """INSERT INTO goal_outcome_assessments(
                  assessment_id,goal_id,user_id,instance_id,goal_version,
                  window_start_at,window_end_at,disposition,basis,objective_sha256,criterion_sha256,
                  task_id,completion_id,previous_assessment_id,source_conversation_id,
-                 source_turn_id,approval_turn_id,event_id)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                 source_turn_id,approval_turn_id,event_id,recurring_metric,recurring_metric_sha256)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s)""",
             (assessment,cmd.goal_id,who.user_id,cmd.instance_id,version,
              cmd.window.start_at,cmd.window.end_at,cmd.disposition,cmd.basis,
              _digest(goal["desired_outcome"]),_digest(goal["success_criterion"]),
              cmd.agent_completion.task_id if cmd.agent_completion else None,
              cmd.agent_completion.completion_id if cmd.agent_completion else None,
-             previous_id,cmd.conversation_id,cmd.evidence_turn_id,cmd.approval_turn_id,evt),
+             previous_id,cmd.conversation_id,cmd.evidence_turn_id,cmd.approval_turn_id,evt,
+             metric.model_dump_json() if metric is not None else None,
+             metric.digest() if metric is not None else None),
         )
         for evidence_id in sorted(cmd.report_ids):
             cur.execute(
@@ -294,7 +305,10 @@ def review_goal_outcome(connection:Connection,actor:TrustedActor,
         # back together if the review or its evidence has been withdrawn.
         lock_scope(cur,who.user_id,cmd.instance_id)
         require_command_source(cur,who,cmd)
-        if not _evidence_current(cur,who,lineage,cmd.window,cmd.report_ids,cmd.agent_completion):
+        if recurring:
+            if require_snapshot(cur,who,lineage,cmd)!=metric:
+                raise VersionConflict("recurring metric evidence changed before commit")
+        elif not _evidence_current(cur,who,lineage,cmd.window,cmd.report_ids,cmd.agent_completion):
             raise VersionConflict("Goal outcome evidence changed before commit")
         return GoalCommandResult(goal_id=cmd.goal_id,goal_version=version,
             event_id=evt,entity_id=assessment,action="OUTCOME_REVIEWED")
@@ -327,8 +341,14 @@ def read_goal_outcome(connection:Connection,actor:TrustedActor,
             if not valid:
                 # Do not expose stale source text or fall back to older claims.
                 return GoalOutcomeView(**base,**historical,state="REQUIRES_REASSESSMENT")
-            status={"USER_REPORTS":"USER_CONFIRMED","VERIFIED_AGENT_TASK":"INDEPENDENTLY_VERIFIED",
-                    "INSUFFICIENT_EVIDENCE":"UNKNOWN"}[row["basis"]]
+            metric=None
+            if row["basis"]=="RECURRING_USER_COUNT":
+                from .goal_contracts import RecurringMetricSnapshot
+                metric=RecurringMetricSnapshot.model_validate(row["recurring_metric"])
+                status="USER_CONFIRMED" if row["disposition"]=="MET" else "UNKNOWN"
+            else:
+                status={"USER_REPORTS":"USER_CONFIRMED","VERIFIED_AGENT_TASK":"INDEPENDENTLY_VERIFIED",
+                        "INSUFFICIENT_EVIDENCE":"UNKNOWN"}[row["basis"]]
             return GoalOutcomeView(**base,**historical,state="CURRENT",
                                    disposition=row["disposition"],epistemic_status=status,
-                                   report_ids=reports,agent_completion=pin)
+                                   report_ids=reports,agent_completion=pin,recurring_metric=metric)
