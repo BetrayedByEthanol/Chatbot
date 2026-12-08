@@ -92,4 +92,5 @@ class GoalPlanView(BaseModel):
     review_state:Literal["UNREVIEWED","CURRENT","REASSESSMENT_REQUIRED"]
     accepted_coverage_decision:CoverageDecision|None=None
     accepted_reason:str|None=None
+    expansion_context_sha256:str|None=Field(default=None,pattern=r"^[0-9a-f]{64}$")
     dispatch_authorized:Literal[False]=False
