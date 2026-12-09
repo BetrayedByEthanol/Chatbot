@@ -12,6 +12,9 @@ dependencies = [
   "psycopg[binary]>=3.2,<4",
 ]
 
+[project.scripts]
+persona = "persona_agent.developer_cli:main"
+
 [project.optional-dependencies]
 test = ["pytest>=8,<10"]
 asr = ["faster-whisper>=1.1,<2", "numpy>=1.26,<3"]

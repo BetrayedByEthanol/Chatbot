@@ -331,3 +331,33 @@ def inspect_unavailable(connection,token,instance_id,view):
     return _authorized_read(connection,token,instance_id,InspectionAction.READ_METADATA,
         lambda cur,identity:{"view":view,"available":False,
             "reason":"registry and normalized budget accounting are planned for F3/F4"})
+
+
+def inspect_doctor(connection,token,instance_id):
+    """Authenticated local DB/schema check; no provider probes or activation."""
+    def query(cur,identity):
+        cur.execute(
+            """SELECT i.version,coalesce(s.mode,'INACTIVE') AS mode
+               FROM persona_instances i LEFT JOIN persona_selection s
+                 ON s.user_id=i.user_id AND s.instance_id=i.id
+               WHERE i.user_id=%s AND i.id=%s""",_scope(identity))
+        row=cur.fetchone()
+        if row is None:
+            raise PermissionDenied("inspection target unavailable")
+        cur.execute(
+            """SELECT EXISTS (
+                 SELECT 1 FROM information_schema.columns
+                 WHERE table_schema=current_schema() AND table_name='collected_diagnostics'
+                   AND column_name='collection_sequence'
+               ) AS diagnostic_tail_schema,
+               to_regclass('inspection_consents') IS NOT NULL AS consent_schema""")
+        schema=cur.fetchone()
+        cur.execute(
+            """SELECT last_sequence FROM diagnostic_collection_scopes
+               WHERE user_id=%s AND instance_id=%s""",_scope(identity))
+        head=cur.fetchone()
+        return {"database":"REACHABLE","authorization":"GRANTED","instance":dict(row),
+                "schema":dict(schema),"collected_high_watermark":head["last_sequence"] if head else None,
+                "provider":"NOT_CHECKED","workers":"NOT_CHECKED",
+                "note":"no active health probe or persona activation"}
+    return _authorized_read(connection,token,instance_id,InspectionAction.READ_METADATA,query)
