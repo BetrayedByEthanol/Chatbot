@@ -641,3 +641,7 @@ Merged #235 verified Phase 0 3,829 passed / 12 skipped / 1 warning; Phase 1 not 
 ### Phase 3 technical closure review (9 December 2026)
 
 [Review](p3-technical-closure.md) verifies merged #246 Phase 0 3,967 PostgreSQL / 1,638 no-driver passed. All 16 confirmed stories retain I; canonical 54 I / 55 P / 15 M. Bounded implementation closure recommended, independent semantic/context/history/host/provider and formal acceptance obligations retained. No runtime change or new work package initiated. Phase 2 formal BLOCKED; Phase 3 formal OPEN.
+
+## Proposed capability-development amendment (TDEV)
+
+[Controlled capability development and usage](tool-development-amendment.md) and [supplemental user stories PPA-US-125–144](tool-development-user-stories.md) extend the planned P4-F3 / US-068 workstream with adaptive development, executor selection, persistence, scoped infrastructure, standing authorization, budget accounting, verification, registration/use and engineering experience. Phase 0/1-class safety contracts and Phase 3-class planning are prerequisites delivered before new Phase 4 dispatch; evaluation and maintenance mature in Phase 6. This is a proposed extension, not a change to the original 124-story crosswalk, DEC-05, MVP or formal phase exit. Adoption requires a deliberate coordinated update of the canonical story inventory and documentation consistency tests. Existing single-next-epoch P2 approvals remain unchanged; standing grants require a separately approved authority extension.
