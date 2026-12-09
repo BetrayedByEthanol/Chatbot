@@ -1,0 +1,159 @@
+"""Explicit trusted off-path collection of short-lived diagnostic metadata.
+
+Producers still emit only into their bounded local buffer. A host maintenance
+caller transfers a bounded batch for one authorized scope on an idle
+connection, outside conversation and owner transactions. This module does
+not create threads, poll the database, schedule persona work or accept
+client-supplied diagnostic records. Local collection is opt-in. No raw text,
+credential, exception, prompt or model reasoning fields can enter the sink.
+"""
+from dataclasses import dataclass
+from uuid import UUID
+
+from .diagnostics import (
+    DiagnosticBuffer,DiagnosticCode,DiagnosticDomain,DiagnosticEvent,
+    DiagnosticOutcome,DiagnosticPage,DiagnosticReason,DiagnosticRecord,Severity,
+)
+from .inspection import InspectionAction,_authorized_read,_issuer
+from .operation_contracts import require_idle
+from .runtime import PermissionDenied
+
+
+SCOPE_CAPACITY=1024
+
+
+@dataclass(frozen=True,slots=True)
+class CollectionResult:
+    offered: int
+    inserted: int
+    duplicate_or_expired: int
+    expired_removed: int
+    capacity_removed: int
+
+
+def collect_diagnostics(connection,actor,instance_id,buffer,*,limit=100):
+    """Transfer oldest pending records, remove them locally only after commit.
+
+    A retry before local acknowledgement is idempotent while the record is
+    retained. A failed transfer leaves the bounded local batch available
+    subject to normal TTL/eviction. Concurrent producers may drop records
+    rather than wait on a collector snapshot; no database lock during emit.
+    """
+    require_idle(connection)
+    _issuer(actor)
+    if type(buffer) is not DiagnosticBuffer:
+        raise ValueError("invalid diagnostic buffer")
+    batch=buffer._collection_batch(actor.user_id,instance_id,limit)
+    with connection.transaction():
+        with connection.cursor() as cur:
+            cur.execute("SET LOCAL lock_timeout='2s'")
+            cur.execute("SET LOCAL statement_timeout='5s'")
+            cur.execute("SELECT 1 FROM persona_instances WHERE user_id=%s AND id=%s",
+                        (actor.user_id,instance_id))
+            if cur.fetchone() is None:
+                raise PermissionDenied("diagnostic collection scope unavailable")
+            if not batch:
+                return CollectionResult(0,0,0,0,0)
+            cur.execute(
+                """INSERT INTO diagnostic_collection_scopes(user_id,instance_id)
+                   VALUES (%s,%s) ON CONFLICT DO NOTHING""",
+                (actor.user_id,instance_id))
+            cur.execute(
+                """SELECT 1 FROM diagnostic_collection_scopes
+                   WHERE user_id=%s AND instance_id=%s FOR UPDATE""",
+                (actor.user_id,instance_id))
+            cur.fetchone()
+            cur.execute(
+                """DELETE FROM collected_diagnostics WHERE user_id=%s AND instance_id=%s
+                   AND expires_at<=clock_timestamp()""",(actor.user_id,instance_id))
+            expired=cur.rowcount
+            inserted=0
+            for record,expires in batch:
+                e=record.event
+                cur.execute(
+                    """INSERT INTO collected_diagnostics(
+                        record_id,user_id,instance_id,trace_id,recorded_at,expires_at,
+                        severity,domain,code,outcome,reason,turn_id,response_id,
+                        event_id,operation_id,profile_id,profile_revision)
+                       SELECT %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+                       WHERE %s::timestamptz>clock_timestamp()
+                         AND %s::timestamptz<=clock_timestamp()+interval '5 seconds'
+                       ON CONFLICT(record_id) DO NOTHING""",
+                    (record.record_id,e.user_id,e.instance_id,e.trace_id,
+                     record.recorded_at,expires,e.severity.value,e.domain.value,e.code.value,
+                     e.outcome.value,e.reason.value,e.turn_id,e.response_id,e.event_id,
+                     e.operation_id,e.profile_id,e.profile_revision,expires,record.recorded_at))
+                inserted+=cur.rowcount
+            # One scope lock serializes the cap across independent producers.
+            # Normal bounded work: at most SCOPE_CAPACITY + limit rows present.
+            cur.execute(
+                """DELETE FROM collected_diagnostics d USING (
+                      SELECT record_id FROM collected_diagnostics
+                      WHERE user_id=%s AND instance_id=%s
+                      ORDER BY recorded_at DESC,record_id DESC OFFSET %s
+                   ) surplus WHERE d.record_id=surplus.record_id
+                     AND d.user_id=%s AND d.instance_id=%s""",
+                (actor.user_id,instance_id,SCOPE_CAPACITY,actor.user_id,instance_id))
+            evicted=cur.rowcount
+    buffer._acknowledge_collection(record.record_id for record,_ in batch)
+    return CollectionResult(len(batch),inserted,len(batch)-inserted,expired,evicted)
+
+
+def inspect_collected_diagnostics(connection,token,instance_id,*,limit=100,
+                                  minimum_level=Severity.TRACE,domain=None,trace_id=None):
+    """Same authenticated, audited boundary as local buffer inspection."""
+    if (type(limit) is not int or not 1<=limit<=200
+        or type(minimum_level) is not Severity
+        or (domain is not None and type(domain) is not DiagnosticDomain)
+        or (trace_id is not None and type(trace_id) is not UUID)):
+        raise ValueError("invalid diagnostic filter")
+
+    def query(cur,identity):
+        cur.execute(
+            """SELECT record_id,user_id,instance_id,trace_id,recorded_at,severity,
+                      domain,code,outcome,reason,turn_id,response_id,event_id,
+                      operation_id,profile_id,profile_revision
+               FROM collected_diagnostics
+               WHERE user_id=%s AND instance_id=%s AND expires_at>clock_timestamp()
+                 AND severity>=%s AND (%s::text IS NULL OR domain=%s)
+                 AND (%s::uuid IS NULL OR trace_id=%s)
+               ORDER BY recorded_at DESC,record_id DESC LIMIT %s""",
+            (identity.user_id,identity.instance_id,minimum_level.value,
+             domain.value if domain is not None else None,
+             domain.value if domain is not None else None,trace_id,trace_id,limit+1))
+        rows=cur.fetchall()
+        records=[]
+        for r in rows[:limit]:
+            event=DiagnosticEvent(
+                user_id=r["user_id"],instance_id=r["instance_id"],trace_id=r["trace_id"],
+                severity=Severity(r["severity"]),domain=DiagnosticDomain(r["domain"]),
+                code=DiagnosticCode(r["code"]),outcome=DiagnosticOutcome(r["outcome"]),
+                reason=DiagnosticReason(r["reason"]),turn_id=r["turn_id"],
+                response_id=r["response_id"],event_id=r["event_id"],operation_id=r["operation_id"],
+                profile_id=r["profile_id"],profile_revision=r["profile_revision"])
+            records.append(DiagnosticRecord(r["record_id"],r["recorded_at"],event))
+        return DiagnosticPage(tuple(records),len(rows)>limit)
+
+    return _authorized_read(connection,token,instance_id,InspectionAction.READ_METADATA,query)
+
+
+def prune_collected_diagnostics(connection,actor,*,limit=1000):
+    """Bounded user-scoped physical expiry; expired rows are never readable.
+
+    Deployment invokes this maintenance outside foreground work, including
+    for quiet scopes. No purge of authoritative events or other owner state.
+    """
+    require_idle(connection)
+    _issuer(actor)
+    if type(limit) is not int or not 1<=limit<=1000:
+        raise ValueError("invalid diagnostic prune limit")
+    with connection.transaction():
+        result=connection.execute(
+            """WITH expired AS (
+                   SELECT record_id FROM collected_diagnostics WHERE user_id=%s
+                     AND expires_at<=clock_timestamp()
+                   ORDER BY expires_at,record_id LIMIT %s FOR UPDATE SKIP LOCKED
+               ) DELETE FROM collected_diagnostics d USING expired e
+                   WHERE d.record_id=e.record_id AND d.user_id=%s""",
+            (actor.user_id,limit,actor.user_id))
+        return result.rowcount
