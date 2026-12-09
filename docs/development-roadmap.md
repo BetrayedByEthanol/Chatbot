@@ -40,7 +40,8 @@ After the 2 December traceability reconciliation, with the 28 November implement
 | MVP-07A — Authenticated application | 0–1 | BASE | 07A local authenticated text boundary merged; mandatory remote/untrusted gate remains open |
 | MVP-07B — Data lifecycle and provenance | 0, 2, 6 | BASE; deployment scope decision; owner inventory | 07B1 and all ten 07B2 increments merged; bounded technical CI PASS, 07B2 closure OPEN; owner reassessment, target-host performance and 07B3 lifecycle remain open |
 | P2-F — Remaining cognitive state | 2 | MVP-05; 07B2 cognitive/derived eligibility and applicable response/raw/workflow lineage; P2-F1.1 admission checks before predictive activation | P2-F1.1–6 and F2.1–6 merged, bounded technical CI PASS; F3.1 calibration PASS; F3.2 observation PASS/provisional labels; F3.3 bounded recovery PASS; F3.4 benchmark CI PASS; F3.4a/b measured improvement; F3.5 merged; P2-R1.1–R1.3 merged; R1.4a.3 and R1.4c candidates merged; R1.4d.4e provisional diagnostic comparison recorded; R1.4d.5a deferred by operator; 5b confirmation and R1.5 integrated acceptance pending; H remains default; formal Phase 2 acceptance BLOCKED by residual criteria |
-| P4-F — Background autonomy | 4 | Phase 0–3 exit evidence; applicable permissions and resource budgets | Existing slices to harden |
+| P3.5-F — Developer diagnostics, administration & launcher | Cross-cutting 0–4 | Phase 3 bounded technical closure; existing auth/owner/gateway contracts | Next implementation checkpoint; [plan](phase3-5-plan.md) / [supplemental stories](phase3-5-user-stories.md); planned, exit OPEN |
+| P4-F — Background autonomy | 4 | Phase 0–3 exit evidence; P3.5-F exit before further expansion; applicable permissions and resource budgets | Existing slices to harden; regression and safety fixes may continue |
 | P5-F — Voice and social | 5 | Phase 0–4 exit evidence; authenticated host; participant policy | Existing audio adapters to integrate |
 | P6-F — Evaluation and hardening | 6 | Relevant owner contracts and earlier phase evidence | Continuous regression now; final hardening later |
 | DEC-01–07 — Proposal decisions | Various | Explicit approval of individual proposal(s) | Not scheduled as mandatory implementation |
@@ -234,6 +235,20 @@ Primary IDs: 117, 118, 085.
 
 07B2.10 — [Consolidated acceptance and performance](mvp-07b2-consolidated-acceptance.md): verified previous CI evidence, F01–F12 matrix, targeted read-path corrections, candidate-first scaling report and remaining gates. Merged [#144](https://github.com/BetrayedByEthanol/Chatbot/pull/144), [contracts](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46088376328) 2,387 passed / 3 skipped and [live](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/46088376325) PASS. Bounded technical evidence PASS; consolidated closure and matched target-host performance remain OPEN. US-117/118/085 partial; no destructive lifecycle action or remote deployment authorized.
 
+### P3.5-F — Developer diagnostics, administration and launcher (implementation checkpoint)
+
+**Decision (9 December 2026):** After bounded Phase 3 technical closure, prioritize observability, a dedicated terminal developer tool, model/resource configuration and a functional local administration interface before extending Phase 4 autonomy. See [repository review, deliverables and exit gate](phase3-5-plan.md) and [18 supplemental stories PPA-US-145–162](phase3-5-user-stories.md). P3.5 is a cross-cutting implementation checkpoint, not an eighth architecture phase, a new runtime mode or an expansion of the initial Phase 0–1 MVP. No existing formal phase exit is waived. Existing P4 code stays in place; safety corrections and regression tests remain permitted.
+
+- P3.5-F1: privileged inspection/authentication boundaries and shared redacted structured observability; reuse durable traces, session review and owner-domain state.
+- P3.5-F2: developer CLI, live logs, causal turn/operation traces, scoped state/context inspection and isolated review harness integration.
+- P3.5-F3: provider configuration/secret references, versioned model profiles, workload allowlists, fixed/fallback/adaptive/disabled routing; Ollama and OpenAI API adapters behind existing gateway contracts.
+- P3.5-F4: normalized usage, context accounting, resource budgets/reservations, priority-aware admission and budget diagnostics.
+- P3.5-F5: typed administrative queries/commands, goal approval and configuration management, memory/reflection/affect inspection, safe operation controls.
+- P3.5-F6: basic separate local admin UI and persistent application launcher, reusing the authenticated conversation boundary; no production remote-access approval.
+- P3.5-F7: security, owner-path, restart, contention and representative target-host acceptance; explicit unverified live cloud/hardware evidence. Exit remains OPEN until [gate](phase3-5-plan.md#exit-criteria) is met.
+
+Story allocation is supplemental, outside the canonical 124-row matrix and the separately proposed TDEV 125–144 range. No automatic TDEV adoption, I/P/M promotion or retrospective phase-exit change. Follow normal PR evidence requirements and keep private traces and keys out of this public repository.
+
 ### P4-F — Bounded Background autonomy
 
 **Capability-gap review checkpoints (not committed implementation):** GAP-11, GAP-18 — see [§9](#9-capability-gap-review-register).
@@ -299,6 +314,8 @@ Architecture §14 exit gates remain the source of truth:
 | 4 | Selected absent user progresses authorized work; return suspends; inactive persona never runs cognition; notifications follow platform policy. |
 | 5 | Concurrent inputs and interruptions handled without source confusion or lost independent tasks. |
 | 6 | Recovery drills, permission audits, goal/procedure scenarios and measured latency/cost thresholds pass. |
+
+**Intermediate checkpoint:** P3.5-F exit is separately tracked in [Phase 3.5 plan](phase3-5-plan.md#exit-criteria). It is required before further P4-F expansion, but does not replace the original architecture exit table or establish that Phases 0–3 are accepted.
 
 **PR acceptance template:** affected canonical IDs and specific source criteria; current baseline SHA; owner API/contract and invariants; smallest change and migration implications; automated test commands with observed result/CI run link; separate target-model/human/hardware evidence where needed; known limitations and unresolved decisions; updated matrix rows. Record "not run" when applicable. Avoid duplicate acceptance criteria in the roadmap: keep full requirements in the master backlog and per-story evidence in the matrix. Maintain the existing [MVP acceptance checklist](mvp-acceptance-checklist.md) for confirmed Phase 0–1 criteria, quality review and explicit deployment scope. Later-phase technical continuation is not acceptance of the initial MVP.
 

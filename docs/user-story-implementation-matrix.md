@@ -6,6 +6,8 @@
 
 **9 December scoped update:** F10.2–4 #233–235, F11.1–5 #236–241, F12.1–5 #242–246 merged and verified; US-047/057/058 I. [F12.5](p3-f125-us058-acceptance.md) corrected head Phase 0 PASS (3,967 PostgreSQL / 1,638 no-driver passed); no separate Phase 1, last runtime #245 both CI PASS. [Phase 3 technical closure review](p3-technical-closure.md) recommends closing bounded implementation workstream. Confirmed Phase 3 16 I / 0 P / 0 M. Independent acceptance remains open; no new classification change.
 
+**9 December planning extension (P3.5-F):** [Phase 3.5 plan](phase3-5-plan.md) and [supplemental stories 145–162](phase3-5-user-stories.md) track developer diagnostics, administration, launcher, model routing and budgets separately. These new criteria are planned/unassessed; they reuse canonical owners and existing partial foundations without changing the 124-row inventory, authority, priorities, counts or acceptance status. TDEV 125–144 remains a separate proposed extension.
+
 ## How to read this register
 
 - **I — Implemented core:** central behavior has a matching implementation and associated test coverage; not a claim that every acceptance criterion or legacy candidate has passed.
