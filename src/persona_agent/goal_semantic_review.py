@@ -66,56 +66,60 @@ def _preview(connection:Connection,actor:TrustedPlatformActor,
     """No locks survive this call. The final transaction revalidates all pins."""
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cur:
-            _selected(cur,actor,command)
-            cur.execute(
-                """SELECT p.*,g.desired_outcome AS parent_outcome,
-                          g.success_criterion AS parent_criterion,
-                          g.source_quote AS parent_source_quote,
-                          g.created_event_id AS current_parent_event,
-                          g.version AS current_parent_version,
-                          g.status AS current_parent_status,
-                          goal_proposal_evidence_current(p.user_id,p.instance_id,p.proposal_id)
-                              AS input_evidence_current
-                   FROM goal_subgoal_proposals p
-                   JOIN goal_records g ON g.goal_id=p.parent_goal_id
-                      AND g.user_id=p.user_id AND g.instance_id=p.instance_id
-                   WHERE p.proposal_id=%s AND p.user_id=%s
-                     AND p.instance_id=%s""",
-                (command.proposal_id,actor.user_id,command.instance_id),
-            )
-            proposal=cur.fetchone()
-            if proposal is None:
-                raise PermissionDenied("semantic proposal outside persona scope")
-            from .goal_reviewed_gap import proposal_job,prepare_gap,check_gap
-            job=proposal_job(cur,actor.user_id,command.instance_id,command.proposal_id)
-            gap_review_id=job["plan_review_id"] if job else None
-            proposal["reviewed_gap_current"]=True
-            proposal["alignment_current"]=True
-            proposal["expansion_context_sha256"]=None
-            if gap_review_id is not None and proposal["status"]=="PENDING_REVIEW":
-                try:
-                    prepared=prepare_gap(cur,actor,command.instance_id,proposal["parent_goal_id"],
-                                         gap_review_id,write=False)
-                    proposal["reviewed_gap"]=check_gap(cur,actor,command.instance_id,prepared,
-                        gap_review_id,ignore_proposal_id=command.proposal_id)
-                except VersionConflict:
-                    proposal["reviewed_gap_current"]=False
-            elif proposal["status"]=="PENDING_REVIEW":
-                from .goal_planning import prepare_legacy_admission,require_legacy_admission
-                from .workflow_evidence import lock_scope
-                legacy=prepare_legacy_admission(cur,actor,command.instance_id,proposal["parent_goal_id"],write=False)
-                lock_scope(cur,actor.user_id,command.instance_id)
-                cur.execute("SELECT goal_proposal_evidence_current(%s,%s,%s) AS eligible",
-                            (actor.user_id,command.instance_id,command.proposal_id))
-                proposal["input_evidence_current"]=cur.fetchone()["eligible"]
-                try:
-                    if legacy[0][0]["version"]!=proposal["expected_parent_version"]:
-                        raise VersionConflict("parent version changed")
-                    proposal["expansion_context_sha256"]=require_legacy_admission(
-                        cur,actor,legacy,background=job is not None,ignore_proposal_id=command.proposal_id)
-                except VersionConflict:
-                    proposal["alignment_current"]=False
-            return dict(proposal)
+            return _preview_locked(cur,actor,command)
+
+
+def _preview_locked(cur,actor:TrustedPlatformActor,command:ReviewSubgoalCommand)->dict:
+    _selected(cur,actor,command)
+    cur.execute(
+        """SELECT p.*,g.desired_outcome AS parent_outcome,
+                  g.success_criterion AS parent_criterion,
+                  g.source_quote AS parent_source_quote,
+                  g.created_event_id AS current_parent_event,
+                  g.version AS current_parent_version,
+                  g.status AS current_parent_status,
+                  goal_proposal_evidence_current(p.user_id,p.instance_id,p.proposal_id)
+                      AS input_evidence_current
+           FROM goal_subgoal_proposals p
+           JOIN goal_records g ON g.goal_id=p.parent_goal_id
+              AND g.user_id=p.user_id AND g.instance_id=p.instance_id
+           WHERE p.proposal_id=%s AND p.user_id=%s
+             AND p.instance_id=%s""",
+        (command.proposal_id,actor.user_id,command.instance_id),
+    )
+    proposal=cur.fetchone()
+    if proposal is None:
+        raise PermissionDenied("semantic proposal outside persona scope")
+    from .goal_reviewed_gap import proposal_job,prepare_gap,check_gap
+    job=proposal_job(cur,actor.user_id,command.instance_id,command.proposal_id)
+    gap_review_id=job["plan_review_id"] if job else None
+    proposal["reviewed_gap_current"]=True
+    proposal["alignment_current"]=True
+    proposal["expansion_context_sha256"]=None
+    if gap_review_id is not None and proposal["status"]=="PENDING_REVIEW":
+        try:
+            prepared=prepare_gap(cur,actor,command.instance_id,proposal["parent_goal_id"],
+                                 gap_review_id,write=False)
+            proposal["reviewed_gap"]=check_gap(cur,actor,command.instance_id,prepared,
+                gap_review_id,ignore_proposal_id=command.proposal_id)
+        except VersionConflict:
+            proposal["reviewed_gap_current"]=False
+    elif proposal["status"]=="PENDING_REVIEW":
+        from .goal_planning import prepare_legacy_admission,require_legacy_admission
+        from .workflow_evidence import lock_scope
+        legacy=prepare_legacy_admission(cur,actor,command.instance_id,proposal["parent_goal_id"],write=False)
+        lock_scope(cur,actor.user_id,command.instance_id)
+        cur.execute("SELECT goal_proposal_evidence_current(%s,%s,%s) AS eligible",
+                    (actor.user_id,command.instance_id,command.proposal_id))
+        proposal["input_evidence_current"]=cur.fetchone()["eligible"]
+        try:
+            if legacy[0][0]["version"]!=proposal["expected_parent_version"]:
+                raise VersionConflict("parent version changed")
+            proposal["expansion_context_sha256"]=require_legacy_admission(
+                cur,actor,legacy,background=job is not None,ignore_proposal_id=command.proposal_id)
+        except VersionConflict:
+            proposal["alignment_current"]=False
+    return dict(proposal)
 
 
 def _messages(proposal:dict)->tuple[ModelMessage,...]:
@@ -432,7 +436,21 @@ def review_pending_subgoal(
         )
 
     # Explicitly no connection.transaction() is active during inference.
-    reply=gateway.generate(_messages(proposal))
+    from .runtime_model_routing import bind_review
+    prompt=_messages(proposal)
+    def guard(cur):
+        current=_preview_locked(cur,actor,command)
+        if (current["status"]!="PENDING_REVIEW"
+            or current["current_parent_status"]!="ACTIVE"
+            or current["expected_parent_version"]!=current["current_parent_version"]
+            or current["source_parent_event_id"]!=current["current_parent_event"]
+            or not current["input_evidence_current"] or not current["reviewed_gap_current"]
+            or not current["alignment_current"]
+            or current["expansion_context_sha256"]!=proposal["expansion_context_sha256"]
+            or _messages(current)!=prompt):
+            raise VersionConflict("semantic review input changed before registered dispatch")
+    active_gateway=bind_review(connection,gateway,actor,command,guard)
+    reply=active_gateway.generate(prompt)
     if not 1<=len(reply.model_id)<=128:
         raise ValueError("semantic model identifier out of bounds")
     finding=_checked_finding(reply.text,proposal)
@@ -641,6 +659,10 @@ def review_pending_subgoal(
                  finding.contribution_reason,json.dumps(flags),
                  review_event,accepted_event),
             )
+            if reply.dispatch_id is not None:
+                from .model_admission import record_owner_commit
+                record_owner_commit(cur,reply.dispatch_id,actor.user_id,command.instance_id,
+                    "REVIEW",command.proposal_id,reply.model_id,command.review_id)
             result=SemanticSubgoalReviewResult(
                 review_id=command.review_id,proposal_id=command.proposal_id,
                 alignment=finding.alignment,decision=final_decision,

@@ -214,7 +214,7 @@ def _preflight(cur,lease):
     return stage[0]
 
 
-def synthesize_source(gateway,source,approved_input):
+def synthesize_source(gateway,source,approved_input,*,return_dispatch=False):
     """Use only the explicitly approved context and bounded quoted source."""
     structured=getattr(gateway,"generate_structured",None)
     if not callable(structured) or getattr(gateway,"model",None)!=approved_input["model_id"]:
@@ -242,7 +242,8 @@ def synthesize_source(gateway,source,approved_input):
     if (not isinstance(reply,ModelReply) or reply.model_id!=approved_input["model_id"]
             or not isinstance(reply.text,str) or len(reply.text)>10000):
         raise ValueError("invalid or unapproved synthesis model response")
-    return SynthesisDraft.model_validate_json(reply.text)
+    draft=SynthesisDraft.model_validate_json(reply.text)
+    return (draft,reply.dispatch_id) if return_dispatch else draft
 
 
 def run_one_research_synthesis(connection,*,worker_id,gateway,provider=fetch_licensed_article,
@@ -257,7 +258,17 @@ def run_one_research_synthesis(connection,*,worker_id,gateway,provider=fetch_lic
             with connection.cursor(row_factory=dict_row) as cur:
                 job=_preflight(cur,lease)
                 payload=_input(job)
-        if getattr(gateway,"model",None)!=payload["model_id"]:
+        from .runtime_model_routing import bind_operation,RegistryRuntime
+        from .model_registry_contracts import Workload
+        registered=type(gateway) is RegistryRuntime
+        def guard(cur):
+            current=_preflight(cur,lease)
+            if _input(current)!=payload:
+                raise VersionConflict("approved synthesis input changed before registered dispatch")
+        active_gateway=bind_operation(connection,gateway,lease,Workload.RESEARCH,
+            owner_guard=guard,expected_model=payload["model_id"])
+        if (getattr(active_gateway,"model",None)!=payload["model_id"]
+            or (registered and not callable(getattr(active_gateway,"generate_structured",None)))):
             raise VersionConflict("approved synthesis model is unavailable")
         # Both I/O calls happen after the transaction closes. Revalidate
         # between retrieval and model disclosure, not only after inference.
@@ -267,7 +278,11 @@ def run_one_research_synthesis(connection,*,worker_id,gateway,provider=fetch_lic
         with connection.transaction():
             with connection.cursor(row_factory=dict_row) as cur:
                 job=_preflight(cur,lease)
-        synthesis=synthesize_source(gateway,source,payload)
+        dispatch_id=None
+        if registered:
+            synthesis,dispatch_id=synthesize_source(active_gateway,source,payload,return_dispatch=True)
+        else:
+            synthesis=synthesize_source(active_gateway,source,payload)
         result=SynthesisResult(source=source,model_id=payload["model_id"],synthesis=synthesis,
                                input_sha256=job["input_sha256"])
         encoded=encode_synthesis(result)
@@ -275,6 +290,11 @@ def run_one_research_synthesis(connection,*,worker_id,gateway,provider=fetch_lic
             with connection.cursor(row_factory=dict_row) as cur:
                 job=_preflight(cur,lease)
                 _validate_result(job,result)
+                if dispatch_id is not None:
+                    from .model_admission import record_owner_commit
+                    record_owner_commit(cur,dispatch_id,lease.user_id,lease.instance_id,
+                        "OPERATION",lease.operation_id,payload["model_id"],lease.operation_id,
+                        claim_generation=lease.claim_generation)
                 cur.execute(
                     """WITH stamp AS (SELECT clock_timestamp() AS ts)
                        INSERT INTO research_synthesis_results(

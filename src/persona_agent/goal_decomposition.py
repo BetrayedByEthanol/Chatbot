@@ -90,7 +90,7 @@ def propose_derived_subgoal(
     connection:Connection,actor:TrustedPlatformActor,
     command:ProposeDerivedSubgoalCommand,*,lease:OperationLease|None=None,
     model_id:str|None=None,evidence_ids:tuple[UUID,...]|None=None,
-    expected_expansion_context:str|None=None,
+    expected_expansion_context:str|None=None,dispatch_id=None,
 )->DerivedSubgoalProposalResult:
     """Stage, or auto-accept a *proved* quantitative child, in one transaction.
 
@@ -105,7 +105,7 @@ def propose_derived_subgoal(
                                   GOAL_EVALUATION_SOURCE)
         or (background and (lease is None or not isinstance(model_id,str)
                             or not 1<=len(model_id)<=128))
-        or (not background and (lease is not None or model_id is not None))):
+        or (not background and (lease is not None or model_id is not None or dispatch_id is not None))):
         raise PermissionDenied("subgoal proposal requires trusted Goal evaluator")
     if (background and evidence_ids is None) or (evidence_ids is not None and (
         not background or len(evidence_ids)>3 or len(set(evidence_ids))!=len(evidence_ids)
@@ -388,7 +388,7 @@ def propose_derived_subgoal(
                     evidence_ids=evidence_ids,evidence_goal_id=command.parent_goal_id,
                     gap_prepared=gap_prepared,gap_review_id=gap_review_id,
                     legacy_prepared=legacy_prepared,
-                    expected_expansion_context=expected_expansion_context,
+                    expected_expansion_context=expected_expansion_context,dispatch_id=dispatch_id,
                 )
             else:
                 # The parent UPDATE lock serializes new Tasks, linked run

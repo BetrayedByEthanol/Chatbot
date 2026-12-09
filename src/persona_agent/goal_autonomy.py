@@ -294,64 +294,68 @@ def run_goal_evaluation_scan(connection:Connection,*,limit:int=24)->tuple[GoalEv
 def _work(connection:Connection,lease:OperationLease)->dict:
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cur:
-            op=require_claim(cur,lease)
-            if op["operation_type"]!=GOAL_EVALUATION_OPERATION:
-                raise PermissionDenied("incorrect Goal evaluation lease type")
-            require_current_authority(cur,op)
-            cur.execute(
-                """SELECT job.*,g.title,g.desired_outcome,
-                          g.success_criterion,g.horizon
-                   FROM goal_autonomy_jobs job
-                   JOIN goal_records g ON g.goal_id=job.goal_id
-                     AND g.user_id=job.user_id
-                     AND g.instance_id=job.instance_id
-                   JOIN background_ready_epochs ready
-                     ON ready.user_id=job.user_id
-                    AND ready.instance_id=job.instance_id
-                    AND ready.background_epoch=job.background_epoch
-                   JOIN background_preparation_epochs epoch
-                     ON epoch.user_id=job.user_id
-                    AND epoch.instance_id=job.instance_id
-                    AND epoch.background_epoch=job.background_epoch
-                   WHERE job.operation_id=%s AND job.user_id=%s
-                     AND job.instance_id=%s AND job.status='STAGED'
-                     AND job.expected_generation=%s
-                     AND job.background_epoch=%s
-                     AND g.status='ACTIVE' AND g.version=job.parent_version
-                     AND g.created_event_id=job.parent_created_event_id
-                     AND epoch.status='PENDING'
-                     AND epoch.preparation_stage='READY'
-                     AND epoch.selection_generation=%s""",
-                (lease.operation_id,lease.user_id,lease.instance_id,
-                 lease.selection_generation,lease.background_epoch,
-                 lease.selection_generation),
-            )
-            job=cur.fetchone()
-            if job is None:
-                raise VersionConflict("goal opportunity became stale")
-            from .goal_reviewed_gap import prepare_gap,check_gap
-            actor=TrustedPlatformActor(user_id=lease.user_id,source_id=GOAL_EVALUATION_SOURCE)
-            prepared=prepare_gap(cur,actor,lease.instance_id,job["goal_id"],job["plan_review_id"],write=False)
-            gap=check_gap(cur,actor,lease.instance_id,prepared,job["plan_review_id"])
-            expansion_pin=None
-            if prepared is None:
-                from .goal_planning import prepare_legacy_admission,require_legacy_admission
-                from .workflow_evidence import lock_scope
-                legacy=prepare_legacy_admission(cur,actor,lease.instance_id,job["goal_id"],write=False)
-                if legacy[0][0]["version"]!=job["parent_version"]:
-                    raise VersionConflict("goal opportunity became stale")
-                lock_scope(cur,lease.user_id,lease.instance_id)
-                expansion_pin=require_legacy_admission(cur,actor,legacy,background=True)
-            # Evidence stays bounded and user-reported, not model-as-fact.
-            cur.execute(
-                """SELECT evidence_id,evidence_kind,source_quote FROM goal_evidence e
-                   WHERE goal_id=%s AND user_id=%s AND instance_id=%s
-                     AND goal_evidence_current(e.user_id,e.instance_id,e.goal_id,ARRAY[e.evidence_id])
-                   ORDER BY recorded_at DESC,evidence_id DESC LIMIT 3""",
-                (job["goal_id"],lease.user_id,lease.instance_id),
-            )
-            return {**job,"recent_evidence":tuple(cur.fetchall()),"reviewed_gap":gap,
-                    "expansion_context_sha256":expansion_pin}
+            return _work_locked(cur,lease)
+
+
+def _work_locked(cur,lease:OperationLease)->dict:
+    op=require_claim(cur,lease)
+    if op["operation_type"]!=GOAL_EVALUATION_OPERATION:
+        raise PermissionDenied("incorrect Goal evaluation lease type")
+    require_current_authority(cur,op)
+    cur.execute(
+        """SELECT job.*,g.title,g.desired_outcome,
+                  g.success_criterion,g.horizon
+           FROM goal_autonomy_jobs job
+           JOIN goal_records g ON g.goal_id=job.goal_id
+             AND g.user_id=job.user_id
+             AND g.instance_id=job.instance_id
+           JOIN background_ready_epochs ready
+             ON ready.user_id=job.user_id
+            AND ready.instance_id=job.instance_id
+            AND ready.background_epoch=job.background_epoch
+           JOIN background_preparation_epochs epoch
+             ON epoch.user_id=job.user_id
+            AND epoch.instance_id=job.instance_id
+            AND epoch.background_epoch=job.background_epoch
+           WHERE job.operation_id=%s AND job.user_id=%s
+             AND job.instance_id=%s AND job.status='STAGED'
+             AND job.expected_generation=%s
+             AND job.background_epoch=%s
+             AND g.status='ACTIVE' AND g.version=job.parent_version
+             AND g.created_event_id=job.parent_created_event_id
+             AND epoch.status='PENDING'
+             AND epoch.preparation_stage='READY'
+             AND epoch.selection_generation=%s""",
+        (lease.operation_id,lease.user_id,lease.instance_id,
+         lease.selection_generation,lease.background_epoch,
+         lease.selection_generation),
+    )
+    job=cur.fetchone()
+    if job is None:
+        raise VersionConflict("goal opportunity became stale")
+    from .goal_reviewed_gap import prepare_gap,check_gap
+    actor=TrustedPlatformActor(user_id=lease.user_id,source_id=GOAL_EVALUATION_SOURCE)
+    prepared=prepare_gap(cur,actor,lease.instance_id,job["goal_id"],job["plan_review_id"],write=False)
+    gap=check_gap(cur,actor,lease.instance_id,prepared,job["plan_review_id"])
+    expansion_pin=None
+    if prepared is None:
+        from .goal_planning import prepare_legacy_admission,require_legacy_admission
+        from .workflow_evidence import lock_scope
+        legacy=prepare_legacy_admission(cur,actor,lease.instance_id,job["goal_id"],write=False)
+        if legacy[0][0]["version"]!=job["parent_version"]:
+            raise VersionConflict("goal opportunity became stale")
+        lock_scope(cur,lease.user_id,lease.instance_id)
+        expansion_pin=require_legacy_admission(cur,actor,legacy,background=True)
+    # Evidence stays bounded and user-reported, not model-as-fact.
+    cur.execute(
+        """SELECT evidence_id,evidence_kind,source_quote FROM goal_evidence e
+           WHERE goal_id=%s AND user_id=%s AND instance_id=%s
+             AND goal_evidence_current(e.user_id,e.instance_id,e.goal_id,ARRAY[e.evidence_id])
+           ORDER BY recorded_at DESC,evidence_id DESC LIMIT 3""",
+        (job["goal_id"],lease.user_id,lease.instance_id),
+    )
+    return {**job,"recent_evidence":tuple(cur.fetchall()),"reviewed_gap":gap,
+            "expansion_context_sha256":expansion_pin}
 
 
 def _prompt(work:dict)->tuple[ModelMessage,...]:
@@ -394,7 +398,7 @@ def _finalize_goal_evaluation_locked(
     cur,lease:OperationLease,*,status:str,model_id:str,
     proposal_id:UUID|None=None,proposed_goal_id:UUID|None=None,
     evidence_ids=(),evidence_goal_id:UUID|None=None,gap_prepared=None,gap_review_id=None,
-    legacy_prepared=None,expected_expansion_context=None,
+    legacy_prepared=None,expected_expansion_context=None,dispatch_id=None,
 )->None:
     """Atomically close the Goal job and its exact P0 lease.
 
@@ -478,13 +482,18 @@ def _finalize_goal_evaluation_locked(
     updated=cur.fetchone()
     if updated is None:
         raise StaleOperation("Goal completion lease expired before commit")
+    if dispatch_id is not None:
+        from .model_admission import record_owner_commit
+        record_owner_commit(cur,dispatch_id,lease.user_id,lease.instance_id,
+            "OPERATION",lease.operation_id,model_id,proposal_id or lease.operation_id,
+            claim_generation=lease.claim_generation)
     event_for(cur,updated,"operation.completed.v1",{"result_ref":result_ref})
 
 
 def _commit_job(connection:Connection,lease:OperationLease,*,status:str,
                 model_id:str,proposal_id:UUID|None=None,
                 proposed_goal_id:UUID|None=None,evidence_ids=(),goal_id=None,
-                parent_version=None,expected_expansion_context=None)->None:
+                parent_version=None,expected_expansion_context=None,dispatch_id=None)->None:
     """Atomic no-proposal path; candidate path finalizes in Goal owner."""
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cur:
@@ -508,6 +517,7 @@ def _commit_job(connection:Connection,lease:OperationLease,*,status:str,
                 evidence_ids=evidence_ids,evidence_goal_id=goal_id,
                 gap_prepared=gap_prepared,gap_review_id=gap_review_id,
                 legacy_prepared=legacy_prepared,expected_expansion_context=expected_expansion_context,
+                dispatch_id=dispatch_id,
             )
 
 
@@ -519,7 +529,18 @@ def run_goal_evaluation(
     try:
         work=_work(connection,lease)
         evidence_ids=tuple(row["evidence_id"] for row in work["recent_evidence"])
-        reply=invoke_observed(observation,gateway.generate,_prompt(work))
+        from .runtime_model_routing import bind_operation
+        from .model_registry_contracts import Workload
+        prompt=_prompt(work)
+        def guard(cur):
+            current=_work_locked(cur,lease)
+            if (_prompt(current)!=prompt or current["goal_id"]!=work["goal_id"]
+                or current["parent_version"]!=work["parent_version"]
+                or current["expansion_context_sha256"]!=work["expansion_context_sha256"]
+                or tuple(row["evidence_id"] for row in current["recent_evidence"])!=evidence_ids):
+                raise VersionConflict("Goal evaluation input changed before registered dispatch")
+        active_gateway=bind_operation(connection,gateway,lease,Workload.GOAL_EVALUATION,owner_guard=guard)
+        reply=invoke_observed(observation,active_gateway.generate,prompt)
         if not 1<=len(reply.model_id)<=128 or len(reply.text)>5000:
             raise ValueError("invalid Goal evaluator response bounds")
         try:
@@ -531,7 +552,8 @@ def run_goal_evaluation(
             _commit_job(connection,lease,status="NO_PROPOSAL",model_id=reply.model_id,
                         evidence_ids=evidence_ids,goal_id=work["goal_id"],
                         parent_version=work["parent_version"],
-                        expected_expansion_context=work["expansion_context_sha256"])
+                        expected_expansion_context=work["expansion_context_sha256"],
+                        **({"dispatch_id":reply.dispatch_id} if reply.dispatch_id is not None else {}))
             if observation is not None:
                 observation.committed(False)
                 observation.observe(DiagnosticCode.GOAL_EVALUATION_RESULT,
@@ -558,6 +580,7 @@ def run_goal_evaluation(
                 user_id=lease.user_id,source_id=GOAL_EVALUATION_SOURCE,
             ),command,lease=lease,model_id=reply.model_id,evidence_ids=evidence_ids,
             expected_expansion_context=work["expansion_context_sha256"],
+            **({"dispatch_id":reply.dispatch_id} if reply.dispatch_id is not None else {}),
         )
         if observation is not None:
             observation.committed(proposal.replayed)

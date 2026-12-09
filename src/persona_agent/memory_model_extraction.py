@@ -111,49 +111,53 @@ def _read_source(connection:Connection,lease) -> tuple[dict,dict]:
     """
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cur:
-            cur.execute(
-                """SELECT e.event_id,e.event_type,e.trust_level,e.user_id,
-                          e.instance_id,e.payload,d.status,d.worker_id,
-                          d.claim_generation,d.lease_until,
-                          clock_timestamp() AS db_now
-                   FROM event_deliveries d JOIN events e ON e.event_id=d.event_id
-                   WHERE d.delivery_id=%s""",(lease.delivery_id,),
-            )
-            event=cur.fetchone()
-            if (event is None or event["event_id"]!=lease.event_id
-                    or event["event_type"]!=_INPUT_EVENT
-                    or event["trust_level"]!="AUTHENTICATED_USER"
-                    or not isinstance(event["payload"],dict)
-                    or event["status"]!="CLAIMED"
-                    or event["worker_id"]!=lease.worker_id
-                    or event["claim_generation"]!=lease.claim_generation
-                    or event["lease_until"]<=event["db_now"]):
-                raise StaleDelivery("stale or unauthenticated model input delivery")
-            try:
-                turn=UUID(event["payload"]["turn_id"])
-                conversation=UUID(event["payload"]["conversation_id"])
-            except (ValueError,KeyError,TypeError,AttributeError) as exc:
-                raise ValueError("model candidate source missing valid turn") from exc
-            cur.execute(
-                """SELECT t.turn_id,t.input_text,t.status,t.selection_generation,
-                          p.instance_id AS selected_instance,p.generation,
-                          p.mode,dialogue_turn_current(t.user_id,t.instance_id,
-                              t.conversation_id,t.turn_id) AS eligible
-                   FROM conversation_turns t
-                   JOIN persona_selection p ON p.user_id=t.user_id
-                   WHERE t.turn_id=%s AND t.conversation_id=%s
-                     AND t.user_id=%s AND t.instance_id=%s""",
-                (turn,conversation,event["user_id"],event["instance_id"]),
-            )
-            source=cur.fetchone()
-            if source is None:
-                raise PermissionDenied("model candidate source outside event scope")
-            if (source["selected_instance"]!=event["instance_id"]
-                    or source["mode"] not in ("FOREGROUND","BACKGROUND")):
-                raise InactiveExtraction("inactive persona model proposal")
-            if source["status"]=="PENDING":
-                raise ModelInputNotReady("input not yet answered")
-            return event,source
+            return _read_source_locked(cur,lease)
+
+
+def _read_source_locked(cur,lease) -> tuple[dict,dict]:
+    cur.execute(
+        """SELECT e.event_id,e.event_type,e.trust_level,e.user_id,
+                  e.instance_id,e.payload,d.status,d.worker_id,
+                  d.claim_generation,d.lease_until,
+                  clock_timestamp() AS db_now
+           FROM event_deliveries d JOIN events e ON e.event_id=d.event_id
+           WHERE d.delivery_id=%s""",(lease.delivery_id,),
+    )
+    event=cur.fetchone()
+    if (event is None or event["event_id"]!=lease.event_id
+            or event["event_type"]!=_INPUT_EVENT
+            or event["trust_level"]!="AUTHENTICATED_USER"
+            or not isinstance(event["payload"],dict)
+            or event["status"]!="CLAIMED"
+            or event["worker_id"]!=lease.worker_id
+            or event["claim_generation"]!=lease.claim_generation
+            or event["lease_until"]<=event["db_now"]):
+        raise StaleDelivery("stale or unauthenticated model input delivery")
+    try:
+        turn=UUID(event["payload"]["turn_id"])
+        conversation=UUID(event["payload"]["conversation_id"])
+    except (ValueError,KeyError,TypeError,AttributeError) as exc:
+        raise ValueError("model candidate source missing valid turn") from exc
+    cur.execute(
+        """SELECT t.turn_id,t.input_text,t.status,t.selection_generation,
+                  p.instance_id AS selected_instance,p.generation,
+                  p.mode,dialogue_turn_current(t.user_id,t.instance_id,
+                      t.conversation_id,t.turn_id) AS eligible
+           FROM conversation_turns t
+           JOIN persona_selection p ON p.user_id=t.user_id
+           WHERE t.turn_id=%s AND t.conversation_id=%s
+             AND t.user_id=%s AND t.instance_id=%s""",
+        (turn,conversation,event["user_id"],event["instance_id"]),
+    )
+    source=cur.fetchone()
+    if source is None:
+        raise PermissionDenied("model candidate source outside event scope")
+    if (source["selected_instance"]!=event["instance_id"]
+            or source["mode"] not in ("FOREGROUND","BACKGROUND")):
+        raise InactiveExtraction("inactive persona model proposal")
+    if source["status"]=="PENDING":
+        raise ModelInputNotReady("input not yet answered")
+    return event,source
 
 
 def _prompt(text:str) -> tuple[ModelMessage,...]:
@@ -308,11 +312,30 @@ def run_model_memory_tick(
             event,source=_read_source(connection,lease)
             draft=None
             model_id=""
+            dispatch_id=None
             if (source["status"]=="RESPONDED" and source["eligible"]
                     and _input_eligible(source["input_text"])
                     and parse_explicit_claim(source["input_text"]) is None):
-                reply=model.generate(_prompt(source["input_text"]))
+                from .runtime_model_routing import bind_delivery
+                def guard(cur):
+                    # Delivery lock first (already held by routing), then
+                    # current persona and exact source evidence.
+                    cur.execute("SELECT generation,instance_id FROM persona_selection WHERE user_id=%s FOR SHARE",
+                                (event["user_id"],))
+                    selected=cur.fetchone()
+                    lock_scope(cur,event["user_id"],event["instance_id"])
+                    current_event,current_source=_read_source_locked(cur,lease)
+                    if (selected is None or selected["generation"]!=source["generation"]
+                        or selected["instance_id"]!=event["instance_id"]
+                        or current_event["event_id"]!=event["event_id"]
+                        or current_source["status"]!="RESPONDED" or not current_source["eligible"]
+                        or current_source["input_text"]!=source["input_text"]
+                        or current_source["turn_id"]!=source["turn_id"]):
+                        raise InactiveExtraction("memory source changed before registered dispatch")
+                active_model=bind_delivery(connection,model,lease,event,source,guard)
+                reply=active_model.generate(_prompt(source["input_text"]))
                 model_id=reply.model_id
+                dispatch_id=reply.dispatch_id
                 try:
                     draft=_validated_draft(reply.text,source["input_text"])
                 except ValueError:
@@ -327,6 +350,12 @@ def run_model_memory_tick(
                     inserted.append(_persist_proposal(
                         cur,envelope,source,draft,model_id,
                     ))
+                    if inserted[-1] and dispatch_id is not None:
+                        from .model_admission import record_owner_commit
+                        record_owner_commit(cur,dispatch_id,event["user_id"],event["instance_id"],
+                            "DELIVERY",lease.delivery_id,model_id,
+                            uuid5(NAMESPACE_URL,f"persona-agent/model-memory/{source['turn_id']}"),
+                            claim_generation=lease.claim_generation)
             process_delivery(connection,lease,commit)
             processed+=1
             if inserted and inserted[0]:
