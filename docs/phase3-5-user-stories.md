@@ -249,6 +249,10 @@ As an operator, I want reproducible evidence that diagnostics and administration
 
 **Source trace / reuse:** 011, 012, 008; ARCH §14; Phase 3.5 exit criteria.
 
+## P3.5-F1 candidate evidence (9 December 2026)
+
+[First bounded F1 slice](p35-f1-inspection-observability.md) implements scoped inspection credentials, metadata audit, bounded telemetry and application instrumentation. US-145/146 criteria remain pending tested-head evidence; no story/exit promotion. Private payload access, export, administrative mutation and broader owner instrumentation remain gated.
+
 ## Evidence and status maintenance
 
 For each criterion retain test reference, tested commit, actual result, integration/provider/hardware evidence where applicable, unresolved limitations and owner acceptance. Keep private artifacts outside Git. Existing canonical implementation classifications remain unchanged until separately reconciled. The integrated [exit criteria E1–E7](phase3-5-plan.md#exit-criteria) govern the checkpoint, not the initial Phase 0–1 MVP. No new story status is promoted by this planning document.

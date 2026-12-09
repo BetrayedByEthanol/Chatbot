@@ -6,6 +6,7 @@ is a statement of accepted delivery, not proof of user perception.
 """
 import hashlib
 import json
+from uuid import uuid4
 
 import psycopg
 from psycopg.rows import dict_row
@@ -13,6 +14,10 @@ from pydantic import ValidationError
 
 from .application_auth import authenticate_application
 from .application_contracts import ApplicationEnvelope
+from .diagnostics import (
+    DiagnosticBuffer, DiagnosticCode, DiagnosticDomain, DiagnosticOutcome,
+    DiagnosticReason, Severity, emit_diagnostic,
+)
 from .conversation import _selection,ingest_text,acknowledge_text_delivery
 from .conversation_contracts import TextInputCommand,StaleConversation,ModelUnavailable,InvalidatedResponse
 from .lifecycle import PrimaryActivityCommand,record_primary_activity
@@ -135,9 +140,10 @@ def _status(connection,identity):
 
 class AuthenticatedTextApplication:
     """Server-configured provider; one fresh autocommit connection per request."""
-    def __init__(self,dsn,gateway):
+    def __init__(self,dsn,gateway,*,diagnostics=None):
         self._dsn=dsn
         self._gateway=gateway
+        self._diagnostics=DiagnosticBuffer() if diagnostics is None else diagnostics
 
     def handle(self,raw):
         """Strict JSON bytes, uniform sanitized failures, no credential logging."""
@@ -147,21 +153,45 @@ class AuthenticatedTextApplication:
             envelope=ApplicationEnvelope.model_validate_json(raw)
         except (ValidationError,ValueError):
             return {"type":"error","code":"INVALID_REQUEST"}
+        identity=None
+        observed_turn=None
+        trace_id=uuid4()
+
+        def observe(code,*,severity=Severity.INFO,outcome=DiagnosticOutcome.SUCCESS,
+                    reason=DiagnosticReason.COMPLETED,**refs):
+            if identity is not None:
+                emit_diagnostic(self._diagnostics,user_id=identity.user_id,
+                    instance_id=identity.instance_id,trace_id=trace_id,
+                    domain=DiagnosticDomain.APPLICATION,severity=severity,code=code,
+                    outcome=outcome,reason=reason,turn_id=observed_turn,**refs)
+
+        def fail(reason,*,severity=Severity.WARNING,outcome=DiagnosticOutcome.REJECTED):
+            observe(DiagnosticCode.REQUEST_FAILED,severity=severity,outcome=outcome,reason=reason)
+            return {"type":"error","code":reason.value}
+
         try:
             with psycopg.connect(self._dsn,autocommit=True) as conn:
                 identity=authenticate_application(conn,envelope.token.get_secret_value())
+                observe(DiagnosticCode.SESSION_AUTHENTICATED,severity=Severity.DEBUG)
                 request=envelope.request
                 actor=identity.actor
                 if request.action=="status":
-                    return _status(conn,identity)
+                    response=_status(conn,identity)
+                    observe(DiagnosticCode.STATUS_READ,severity=Severity.DEBUG)
+                    return response
                 if request.action=="presence":
                     result=record_primary_activity(conn,actor,PrimaryActivityCommand(
                         instance_id=identity.instance_id,expected_generation=identity.generation,
                         idempotency_key=_request_key(identity,"presence",request.idempotency_key),
                     ))
+                    observe(DiagnosticCode.PRESENCE_RECORDED,event_id=result.event_id,
+                            reason=DiagnosticReason.REPLAYED if result.replayed else DiagnosticReason.COMPLETED)
                     return {"type":"presence","presence_revision":result.presence_revision}
                 if request.action=="ack":
                     result=acknowledge_text_delivery(conn,actor,request.response_id)
+                    observed_turn=result.turn_id
+                    observe(DiagnosticCode.DELIVERY_ACKNOWLEDGED,response_id=result.response_id,
+                            reason=DiagnosticReason.REPLAYED if result.replayed else DiagnosticReason.COMPLETED)
                     return {"type":"ack","response_id":str(result.response_id),"replayed":result.replayed}
                 if request.action=="message":
                     _allowed_route(request.text)
@@ -172,6 +202,9 @@ class AuthenticatedTextApplication:
                         text=request.text,
                     ))
                     turn_id=entered.turn_id
+                    observed_turn=turn_id
+                    observe(DiagnosticCode.TURN_ADMITTED,event_id=entered.event_id,
+                            reason=DiagnosticReason.REPLAYED if entered.replayed else DiagnosticReason.COMPLETED)
                 else:
                     turn_id=request.turn_id
                 with conn.transaction():
@@ -179,24 +212,31 @@ class AuthenticatedTextApplication:
                         _scope(cur,identity)
                         item=_turn(cur,identity,turn_id)
                         _allowed_route(item["input_text"])
+                observed_turn=turn_id
+                observe(DiagnosticCode.TURN_VALIDATED,severity=Severity.DEBUG)
                 # No credential/session lock or transaction over provider work.
                 reply=respond_to_user_text(conn,actor,turn_id,self._gateway)
-                return _offer(conn,identity,reply)
+                response=_offer(conn,identity,reply)
+                observe(DiagnosticCode.RESPONSE_OFFERED,response_id=reply.response_id,
+                        reason=DiagnosticReason.REPLAYED if reply.replayed else DiagnosticReason.COMPLETED)
+                return response
         except (PermissionDenied,StaleSelection):
-            return {"type":"error","code":"NOT_AUTHORIZED"}
+            return fail(DiagnosticReason.NOT_AUTHORIZED)
         except InvalidatedResponse:
-            return {"type":"error","code":"STALE_EVIDENCE"}
+            return fail(DiagnosticReason.STALE_EVIDENCE)
         except StaleConversation:
-            return {"type":"error","code":"STALE"}
+            return fail(DiagnosticReason.STALE)
         except IdempotencyConflict:
-            return {"type":"error","code":"CONFLICT"}
+            return fail(DiagnosticReason.CONFLICT)
         except ModelUnavailable:
-            return {"type":"error","code":"MODEL_UNAVAILABLE"}
+            return fail(DiagnosticReason.MODEL_UNAVAILABLE,severity=Severity.ERROR,
+                        outcome=DiagnosticOutcome.FAILED)
         except (ValidationError,ValueError):
-            return {"type":"error","code":"INVALID_REQUEST"}
+            return fail(DiagnosticReason.INVALID_REQUEST)
         except Exception:
             # Never serialize SQL/provider diagnostics, input or token.
-            return {"type":"error","code":"INTERNAL_ERROR"}
+            return fail(DiagnosticReason.INTERNAL_ERROR,severity=Severity.ERROR,
+                        outcome=DiagnosticOutcome.FAILED)
 
 
 def serve_jsonl(application,reader,writer):
