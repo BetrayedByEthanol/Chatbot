@@ -6,12 +6,17 @@ results are fenced against later turns, persona switches and stale revisions.
 """
 
 import json
+from time import monotonic_ns
 from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
 
 from psycopg import Connection
 from psycopg.rows import dict_row
 
 from .contracts import TrustedActor
+from .diagnostics import (
+    DiagnosticSpan,DiagnosticDomain,DiagnosticCode,DiagnosticRoute,
+    DiagnosticOutcome,DiagnosticReason,Severity,
+)
 from .conversation_contracts import (
     HistoricalReadFence, ModelMessage, ModelReply, ModelUnavailable, RawContextFence, ResponseContext,
     StaleConversation, StaleHistoricalContext, TextInputCommand, TextInputResult, TextModelGateway,
@@ -2196,7 +2201,8 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                     *, max_turns: int = 12, max_context_chars: int = 12000,
                     adaptive_meaning_change: bool = False,
                     adaptive_goal_dialogue: bool = False,
-                    adaptive_procedure_guidance: bool = False
+                    adaptive_procedure_guidance: bool = False,
+                    diagnostic_span: DiagnosticSpan | None = None
                     ) -> TextResponseResult:
     """Small synchronous orchestration wrapper; no DB transaction spans the LLM.
 
@@ -2251,15 +2257,53 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
     # superseded turn, revoked selection, procedure fence, or model failure.
     # Preparation and each response commit finish before another model call.
     for attempt in range(2):
+        context_started=monotonic_ns() if diagnostic_span is not None else None
         context=prepare_text_context(
             connection,actor,turn_id,max_turns=max_turns,
             max_context_chars=max_context_chars,
         )
+        span=(diagnostic_span if type(diagnostic_span) is DiagnosticSpan
+              and diagnostic_span.matches(actor.user_id,context.instance_id,turn_id) else None)
+
+        def observed_counts(messages):
+            # Host metadata only; counts are not token estimates and do not
+            # include provider-side augmentation of the request.
+            return {"message_count":len(messages),
+                    "context_chars":sum(len(message.content) for message in messages)}
+
+        if span is not None:
+            span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.CONTEXT_PREPARED,
+                duration_ms=(monotonic_ns()-context_started)//1_000_000,
+                **observed_counts(context.messages))
+
+        def invoke_model(method,messages,**kwargs):
+            if span is None:
+                return method(messages,**kwargs)
+            started=monotonic_ns()
+            try:
+                reply=method(messages,**kwargs)
+            except Exception as exc:
+                span.observe(DiagnosticDomain.MODEL,DiagnosticCode.INFERENCE_FINISHED,
+                    severity=Severity.ERROR,outcome=DiagnosticOutcome.FAILED,
+                    reason=DiagnosticReason.MODEL_UNAVAILABLE if isinstance(exc,ModelUnavailable)
+                           else DiagnosticReason.INTERNAL_ERROR,
+                    duration_ms=(monotonic_ns()-started)//1_000_000,**observed_counts(messages))
+                raise
+            span.observe(DiagnosticDomain.MODEL,DiagnosticCode.INFERENCE_FINISHED,
+                duration_ms=(monotonic_ns()-started)//1_000_000,**observed_counts(messages))
+            return reply
+
+        def skipped(route):
+            if span is not None:
+                span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.INFERENCE_SKIPPED,
+                             reason=DiagnosticReason.NOT_REQUIRED,route=route)
+
         direct=adaptive_meaning_change and context.meaning_change_action is not None
         goal_direct=adaptive_goal_dialogue and context.goal_dialogue_action
         guidance_direct=adaptive_procedure_guidance and context.procedure_guidance_action
         if guidance_direct:
             from .procedure_guidance_contracts import ROUTE_ID
+            skipped(DiagnosticRoute.PROCEDURE_GUIDANCE)
             generated=ModelReply(model_id=ROUTE_ID,text="Procedure guidance response.")
         elif goal_direct:
             from .goal_conversation_contracts import ROUTE_ID
@@ -2267,13 +2311,15 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                 from .cognitive_goal_contracts import CognitiveGoalDraft
                 structured=getattr(gateway,"generate_structured",None)
                 if callable(structured):
-                    generated=structured(context.messages,schema=CognitiveGoalDraft.model_json_schema(),
+                    generated=invoke_model(structured,context.messages,schema=CognitiveGoalDraft.model_json_schema(),
                                          max_tokens=256)
                 else:
-                    generated=gateway.generate(context.messages)
+                    generated=invoke_model(gateway.generate,context.messages)
             else:
+                skipped(DiagnosticRoute.GOAL_DIALOGUE)
                 generated=ModelReply(model_id=ROUTE_ID,text="Goal dialogue response.")
         elif direct:
+            skipped(DiagnosticRoute.MEANING_CHANGE)
             generated=ModelReply(model_id="conversation.meaning_change.v1",
                                  text="Meaning change response.")
         else:
@@ -2289,22 +2335,31 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                                                    max_context_chars=max_context_chars)
             if (context.cognitive_goal_source is not None and context.cognitive_goal_source.proactive
                     and callable(proactive)):
-                generated=proactive(context.messages)
+                generated=invoke_model(proactive,context.messages)
             elif (adaptive_goal_dialogue and callable(suggest)
                     and suggestion_context_eligible(context)):
-                generated=suggest(context.messages)
+                generated=invoke_model(suggest,context.messages)
             elif (callable(enriched) and context.messages[-1].role=="user"
                     and should_interpret_with_model(context.messages[-1].content)):
-                generated=enriched(context.messages)
+                generated=invoke_model(enriched,context.messages)
             else:
-                generated=gateway.generate(context.messages)
+                generated=invoke_model(gateway.generate,context.messages)
         try:
-            return commit_text_response(connection,actor,context,generated,
+            committed=commit_text_response(connection,actor,context,generated,
                                         model_generated=not (direct or goal_direct or guidance_direct),meaning_change_direct=direct,
                                         goal_dialogue_direct=goal_direct,
                                         procedure_guidance_direct=guidance_direct,
                                         goal_suggestion_enabled=adaptive_goal_dialogue)
+            if span is not None:
+                span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.RESPONSE_COMMITTED,
+                    response_id=committed.response_id,
+                    reason=DiagnosticReason.REPLAYED if committed.replayed else DiagnosticReason.COMPLETED)
+            return committed
         except StaleHistoricalContext:
+            if span is not None:
+                span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.CONTEXT_RETRY,
+                    severity=Severity.WARNING,outcome=DiagnosticOutcome.FAILED if attempt else DiagnosticOutcome.DEFERRED,
+                    reason=DiagnosticReason.STALE_EVIDENCE)
             if attempt:
                 raise
             # A competing responder may have committed while this attempt
@@ -2315,6 +2370,6 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                     max_turns=max_turns,max_context_chars=max_context_chars,
                     adaptive_meaning_change=adaptive_meaning_change,
                     adaptive_goal_dialogue=adaptive_goal_dialogue,
-                    adaptive_procedure_guidance=adaptive_procedure_guidance,
+                    adaptive_procedure_guidance=adaptive_procedure_guidance,diagnostic_span=span,
                 )
     raise AssertionError("unreachable historical response retry")
