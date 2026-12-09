@@ -34,6 +34,7 @@ from .memory_extraction import (
     parse_explicit_claim,
 )
 from .model_gateway import OllamaChatGateway
+from .runtime_model_routing import configured_gateway,registry_mode_enabled
 from .operation_contracts import require_idle
 from .runtime import PermissionDenied, VersionConflict
 from .extraction_lineage import verify_admission_snapshot
@@ -488,7 +489,8 @@ def main(argv=None)->int:
     args=parser.parse_args(argv)
     if not args.dsn or not 0.1<=args.poll_seconds<=30:
         parser.error("valid --dsn and --poll-seconds are required")
-    gateway=OllamaChatGateway(model=args.model,timeout_seconds=50)
+    gateway=(configured_gateway(args.model,registry=True) if registry_mode_enabled()
+             else OllamaChatGateway(model=args.model,timeout_seconds=50))
     import time
     with psycopg.connect(args.dsn,autocommit=True) as conn:
         register_model_memory_consumer(conn)

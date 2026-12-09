@@ -65,7 +65,7 @@ def replace_registry(connection,actor,command: ReplaceRegistry)->RegistrySnapsho
         sort_keys=True,separators=(",",":")).encode()).hexdigest()
     uid=actor.user_id
     with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
-        cur.execute("SELECT id FROM users WHERE id=%s FOR UPDATE",(uid,))
+        cur.execute("SELECT id FROM users WHERE id=%s FOR NO KEY UPDATE",(uid,))
         if cur.fetchone() is None:
             raise PermissionDenied("model registry scope unavailable")
         _scope(cur,uid,command.instance_id)

@@ -71,6 +71,8 @@ class ModelReply:
     intent_candidate: ModelIntentCandidate | None = None
     goal_suggestion: ModelGoalSuggestion | None = None
     cognitive_goal_draft: CognitiveGoalDraft | None = None
+    # Host-owned registered dispatch reference; never parsed from model output.
+    dispatch_id: UUID | None = None
 
 
 @dataclass(frozen=True)

@@ -172,14 +172,18 @@ class _BoundGateway:
         return replace(result,dispatch_id=dispatch_id)
 
 
-def bind_conversation(connection,gateway,actor,context):
+def bind_conversation(connection,gateway,actor,context,*,context_getter=None):
     if type(gateway) is not RegistryRuntime:
         return gateway
     from .conversation import _pending_response_anchor
     from .memory_read_policy import require_historical_read_fence
     from .raw_context import require_raw_context_fence
     from .response_lineage import require_preference_fence
+    initial=context
     def guard(cur):
+        context=initial if context_getter is None else context_getter()
+        if (context.turn_id,context.instance_id)!=(initial.turn_id,initial.instance_id):
+            raise StaleConversation("registered response scope changed")
         item=_pending_response_anchor(cur,actor,context.turn_id)
         if (item["instance_id"]!=context.instance_id or item["conversation_id"]!=context.conversation_id
             or item["selection_generation"]!=context.selection_generation

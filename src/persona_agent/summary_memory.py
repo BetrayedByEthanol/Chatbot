@@ -525,7 +525,7 @@ def _validate_episode_citations(rows: tuple[dict, ...], draft: SummaryDraft) -> 
 
 def commit_summary(
     connection: Connection, lease: OperationLease, work: SummaryWork,
-    draft: SummaryDraft, model_id: str,
+    draft: SummaryDraft, model_id: str, *, dispatch_id=None,
 ) -> SummaryCommitted:
     """Fenced short transaction; append summary, optional episodes and watermark."""
     require_idle(connection)
@@ -572,6 +572,10 @@ def commit_summary(
             # Validate *all* derived episode evidence before any inserts.
             _validate_episode_citations(rows,draft)
             summary_id=uuid4()
+            if dispatch_id is not None:
+                from .model_admission import record_owner_commit
+                record_owner_commit(cur,dispatch_id,lease.user_id,lease.instance_id,
+                    "OPERATION",lease.operation_id,model_id,summary_id,claim_generation=lease.claim_generation)
             cur.execute(
                 """INSERT INTO conversation_summaries(
                      summary_id,conversation_id,user_id,instance_id,
@@ -665,10 +669,22 @@ def run_summary(
         )
     else:
         from .worker_diagnostics import invoke_observed
-        generated=invoke_observed(observation,gateway.generate,_prompt(work))
+        from .runtime_model_routing import bind_operation
+        from .model_registry_contracts import Workload
+        prompt=_prompt(work)
+        # Classify by actual owner-assembled input, not a model's opinion.
+        workload=(Workload.LONG_SUMMARY if sum(len(m.content) for m in prompt)>12000
+                  else Workload.SHORT_SUMMARY)
+        def guard(cur):
+            job=_locked_job(cur,lease)
+            if job["summary_id"] is not None or _digest(_read_range(cur,job))!=work.source_digest:
+                raise StaleSummary("summary source changed before registered dispatch")
+        active_gateway=bind_operation(connection,gateway,lease,workload,owner_guard=guard)
+        generated=invoke_observed(observation,active_gateway.generate,prompt)
         try:
             draft=_parse_summary(generated.text)
-            result=commit_summary(connection,lease,work,draft,generated.model_id)
+            result=commit_summary(connection,lease,work,draft,generated.model_id,
+                **({"dispatch_id":generated.dispatch_id} if generated.dispatch_id is not None else {}))
         except InvalidSummary as exc:
             fail_operation(connection,lease,reason=str(exc),delay_seconds=5)
             raise

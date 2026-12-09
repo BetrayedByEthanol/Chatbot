@@ -278,15 +278,20 @@ def main():
     """Operator-owned process configuration; never accept credentials in argv."""
     import os
     import sys
-    from .model_gateway import OllamaChatGateway
+    from .runtime_model_routing import configured_gateway,registry_mode_enabled
     dsn=os.environ.get("PERSONA_APPLICATION_DSN")
     model=os.environ.get("PERSONA_APPLICATION_MODEL")
-    if not dsn or not model:
+    try:
+        registry=registry_mode_enabled()
+    except ValueError:
+        sys.stderr.write("Invalid model routing mode.\n")
+        return 2
+    if not dsn or (not registry and not model):
         # Do not echo environment values or provider configuration.
         sys.stderr.write("Application operator configuration is missing.\n")
         return 2
     try:
-        gateway=OllamaChatGateway(model=model,
+        gateway=configured_gateway(model,registry=registry,
             base_url=os.environ.get("PERSONA_APPLICATION_MODEL_URL","http://127.0.0.1:11434"))
         # Explicit operator opt-in, one scope; never a client-provided actor.
         collection_user=os.environ.get("PERSONA_DIAGNOSTIC_COLLECTION_USER_ID")
