@@ -242,7 +242,19 @@ def trace_operation(connection,token,instance_id,operation_id):
                FROM procedure_agent_checkpoints WHERE user_id=%s AND instance_id=%s AND operation_id=%s
                ORDER BY claim_generation DESC LIMIT 33""",(*_scope(identity),operation_id))
         checkpoints=cur.fetchall()
-        return {"operation":dict(row),"dependencies":{"records":[dict(r) for r in deps[:200]],"truncated":len(deps)>200},
+        cur.execute(
+            """SELECT operation_id,conversation_id,start_sequence,end_sequence,committed_at,created_at
+               FROM cognitive_jobs WHERE user_id=%s AND instance_id=%s AND operation_id=%s""",
+            (*_scope(identity),operation_id))
+        cognition=cur.fetchone()
+        cur.execute(
+            """SELECT operation_id,conversation_id,start_sequence,end_sequence,summary_id,created_at
+               FROM conversation_summary_jobs WHERE user_id=%s AND instance_id=%s AND operation_id=%s""",
+            (*_scope(identity),operation_id))
+        summary=cur.fetchone()
+        return {"operation":dict(row),
+                "cognitive_job":dict(cognition) if cognition else None,
+                "summary_job":dict(summary) if summary else None,"dependencies":{"records":[dict(r) for r in deps[:200]],"truncated":len(deps)>200},
                 "checkpoints":{"records":[dict(r) for r in checkpoints[:32]],"truncated":len(checkpoints)>32},
                 "events":_event_metadata(cur,identity,operation_id=operation_id),
                 "diagnostics":_diagnostic_refs(cur,identity,operation_id=operation_id),

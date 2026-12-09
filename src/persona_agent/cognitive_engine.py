@@ -44,6 +44,8 @@ from .cognitive_lineage import reflection_lineage_current_sql
 from .expectation_contracts import ExpectationVersionConflict
 from .cognitive_inference import structured_request, resolve_draft, COGNITIVE_MAX_TOKENS
 from .model_gateway import StructuredModelFailure
+from .worker_diagnostics import invoke_observed,observe_attempt
+from .diagnostics import DiagnosticDomain
 
 
 def _range(cur,job:dict,*,project:bool=True) -> tuple[dict,...]:
@@ -585,7 +587,7 @@ def commit_cognition(
 
 
 def run_cognition(
-    connection:Connection,lease:OperationLease,gateway:TextModelGateway,
+    connection:Connection,lease:OperationLease,gateway:TextModelGateway,*,observation=None,
 ) -> CognitiveCommitted:
     """P0-leased cognition: inference runs outside any PostgreSQL transaction."""
     work=prepare_cognition(connection,lease)
@@ -608,13 +610,13 @@ def run_cognition(
             structured=getattr(gateway,"generate_structured",None)
             if callable(structured):
                 request=structured_request(work,_messages(work,span_wire=True))
-                generated=structured(request.messages,schema=request.schema,
+                generated=invoke_observed(observation,structured,request.messages,schema=request.schema,
                                      max_tokens=COGNITIVE_MAX_TOKENS)
                 draft=_parse(resolve_draft(generated.text,request,work))
             else:
                 # Legacy deterministic/custom gateways keep their UUID
                 # contract. Never fall back after a structured call fails.
-                generated=gateway.generate(_messages(work))
+                generated=invoke_observed(observation,gateway.generate,_messages(work))
                 draft=_parse(generated.text)
             result=commit_cognition(
                 connection,lease,work,draft,generated.model_id,
@@ -626,9 +628,13 @@ def run_cognition(
                 exc,(InvalidCognitiveProposal,StructuredModelFailure)) else str(exc))
             fail_operation(connection,lease,reason=reason,delay_seconds=5)
             raise
+    if observation is not None:
+        observation.committed(result.replayed)
     complete_operation(
         connection,lease,result_ref=f"cognition:{lease.operation_id}",
     )
+    if observation is not None:
+        observation.finished()
     return result
 
 
@@ -690,7 +696,7 @@ def list_eligible_cognitive_intentions(
 
 
 def run_one_cognitive_operation(
-    connection:Connection,gateway:TextModelGateway,*,worker_id:str,
+    connection:Connection,gateway:TextModelGateway,*,worker_id:str,diagnostics=None,
 ) -> CognitiveCommitted | None:
     lease=claim_operation(
         connection,worker_id=worker_id,
@@ -699,4 +705,5 @@ def run_one_cognitive_operation(
     )
     if lease is None:
         return None
-    return run_cognition(connection,lease,gateway)
+    with observe_attempt(diagnostics,lease,DiagnosticDomain.COGNITION) as observation:
+        return run_cognition(connection,lease,gateway,**({"observation":observation} if observation else {}))

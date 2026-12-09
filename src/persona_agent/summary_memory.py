@@ -643,7 +643,7 @@ def commit_summary(
 
 
 def run_summary(
-    connection: Connection, lease: OperationLease, gateway: TextModelGateway,
+    connection: Connection, lease: OperationLease, gateway: TextModelGateway,*,observation=None,
 ) -> SummaryCommitted:
     """Run after the P0 claim; model inference is entirely outside transactions.
 
@@ -664,14 +664,19 @@ def run_summary(
             episode_count=count,replayed=True,
         )
     else:
-        generated=gateway.generate(_prompt(work))
+        from .worker_diagnostics import invoke_observed
+        generated=invoke_observed(observation,gateway.generate,_prompt(work))
         try:
             draft=_parse_summary(generated.text)
             result=commit_summary(connection,lease,work,draft,generated.model_id)
         except InvalidSummary as exc:
             fail_operation(connection,lease,reason=str(exc),delay_seconds=5)
             raise
+    if observation is not None:
+        observation.committed(result.replayed)
     complete_operation(connection,lease,result_ref=f"summary:{result.summary_id}")
+    if observation is not None:
+        observation.finished()
     return result
 
 
