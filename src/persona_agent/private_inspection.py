@@ -228,12 +228,28 @@ def _emotion(cur,identity,fence,now):
         from .affect_lineage import source_current
         if not source_current(cur,*_scope(identity),appraisal["conversation_id"],appraisal["source_turn_id"]):
             appraisal=None
+    # Candidate-first: only the latest committed response is examined.
+    # A missing/invalidated hint must not resurrect an older reaction.
+    cur.execute(
+        """WITH latest AS MATERIALIZED (
+               SELECT r.response_id,r.turn_id,r.conversation_id,r.user_id,r.instance_id,
+                      r.reaction_hint,r.generated_at,r.delivery_status
+               FROM conversation_responses r WHERE r.user_id=%s AND r.instance_id=%s
+               ORDER BY generated_at DESC,response_id DESC LIMIT 1
+           )
+           SELECT response_id,turn_id,generated_at,delivery_status,
+                  CASE WHEN raw_context_sources_current(user_id,instance_id,conversation_id,ARRAY[turn_id])
+                         AND response_lineage_current(response_id,user_id,instance_id)
+                       THEN reaction_hint END AS reaction_hint FROM latest""",_scope(identity))
+    latest=cur.fetchone()
+    reaction=(dict(latest) if latest and latest["reaction_hint"] is not None else None)
     return {"as_of":now,"version":stored["version"] if stored else 0,
             "baseline":baseline,"persistent_mood":mood,
             "mood_status":"REPLAY_BOUND_EXCEEDED" if mood is None else "OWNER_PROJECTED",
             "last_source_at":stored["last_source_at"] if stored else None,
             "last_recorded_appraisal":dict(appraisal) if appraisal else None,
-            "immediate_reaction":None,"last_expressed_affect":None,
+            "immediate_reaction":reaction,"last_expressed_affect":None,
+            "reaction_semantics":"recorded intended guidance in committed response context; not observed expression",
             "expression_status":"NOT_RECORDED",
             "tentative_user_affect":({"label":cue["user_affect_label"],"confidence":float(cue["confidence"]),
                 "expires_at":cue["expires_at"],"source_turn_id":cue["source_turn_id"],

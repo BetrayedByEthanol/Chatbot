@@ -13,15 +13,19 @@ from .memory_read_policy import capture_historical_read_fence
 from .communication_preference_rules import parse_explicit_sentence_limit
 
 
-def immediate_reaction_context(current_text: str, max_chars: int) -> str:
-    """Current-turn expression only; no observer, inference or state write."""
+def prepare_immediate_reaction(current_text: str, max_chars: int):
+    """Return the existing owner guidance and its label only if included.
+
+    This is intended expression, never a classification of delivered text.
+    No extra model call, observer or state write.
+    """
     if affect_correction_label(current_text) is not None:
         text = ("Current-turn affect correction: accept the user's correction; "
                 "do not infer a replacement feeling or defend the older estimate.\n")
-        return text if len(text) <= max_chars else ""
+        return ("ACKNOWLEDGE_CORRECTION",text) if len(text)<=max_chars else (None,"")
     decision = appraise_emotional_cue(current_text)
     if decision is None:
-        return ""
+        return None,""
     guidance = {
         "WARMTH": "Respond warmly to the user's reported feeling.",
         "CONCERN": "Acknowledge the reported feeling with concern, without mirroring it.",
@@ -32,7 +36,12 @@ def immediate_reaction_context(current_text: str, max_chars: int) -> str:
     text = ("Current-turn persona reaction (optional expression, not lasting mood): "
             + guidance[decision.reaction.label]
             + " Follow the current request and explicit preferences.\n")
-    return text if len(text) <= max_chars else ""
+    return (decision.reaction.label,text) if len(text)<=max_chars else (None,"")
+
+
+def immediate_reaction_context(current_text: str, max_chars: int) -> str:
+    """Compatibility view of current-turn presentation guidance."""
+    return prepare_immediate_reaction(current_text,max_chars)[1]
 
 
 def prepare_affect_context(cur,user_id,instance_id,max_chars:int,fence=None,*,current_text=None):

@@ -929,7 +929,8 @@ def prepare_text_context(
             # Explicit communication preferences precede optional simulated
             # affect and tentative user-cue estimates. The whole block fits
             # inside the existing prompt budget; never drop the latest input.
-            from .affect_context import prepare_affect_context,immediate_reaction_context
+            from .affect_context import prepare_affect_context,prepare_immediate_reaction
+            reaction_hint=None
             affect_room=max_context_chars-len(prompt)-min(
                 len(history[-1].content),min(256,max_context_chars//4),
             )-160
@@ -942,7 +943,9 @@ def prepare_text_context(
                     current_text=item["input_text"],
                 )
                 prompt+=affect_block
-                prompt+=immediate_reaction_context(item["input_text"],min(650,affect_room)-len(affect_block))
+                reaction_hint,reaction_block=prepare_immediate_reaction(
+                    item["input_text"],min(650,affect_room)-len(affect_block))
+                prompt+=reaction_block
                 presentation_fence=merge_read_fences(presentation_fence,affect_fence)
             # MVP-03B.1: selectively add relevant approved Goal state and
             # lower-trust source-linked hypotheses to the existing context.
@@ -1266,6 +1269,7 @@ def prepare_text_context(
                 predictive_fence=(projection.fence if projection is not None else
                                   approach.fence if approach is not None else None),
                 approach_projection=approach,
+                reaction_hint=reaction_hint if prompt.startswith(base_prompt) else None,
                 raw_context_fence=RawContextFence(
                     tuple(sorted(raw_dependencies | grounding_dependencies |
                                  dialogue_dependencies.source_ids)),reusable,
@@ -1785,13 +1789,14 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                 INSERT INTO conversation_responses(
                     response_id,conversation_id,turn_id,user_id,instance_id,
                     selection_generation,context_revision,model_id,response_text,knowledge_excerpt,
-                    approach_capture_origin
-                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    approach_capture_origin,reaction_hint
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 """,
                 (response_id,context.conversation_id,context.turn_id,
                  actor.user_id,context.instance_id,
                  context.selection_generation,context.conversation_revision,
-                 generated.model_id,text,knowledge_answered,approach_origin),
+                 generated.model_id,text,knowledge_answered,approach_origin,
+                 context.reaction_hint if model_generated else None),
             )
             if context.subjective_projection is not None and (
                 context.predictive_fence!=context.subjective_projection.fence

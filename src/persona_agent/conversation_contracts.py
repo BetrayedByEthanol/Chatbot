@@ -143,6 +143,7 @@ class ResponseContext:
     approach_projection: ApproachProjection | None = None
     cognitive_goal_source: CognitiveGoalSource | None = None
     cognitive_goal_fence: HistoricalReadFence | None = None
+    reaction_hint: Literal["WARMTH","CONCERN","ENTHUSIASM","APPRECIATION","REPAIR","ACKNOWLEDGE_CORRECTION"] | None = None
 
 
 class TextModelGateway(Protocol):
