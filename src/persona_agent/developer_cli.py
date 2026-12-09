@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import time
+import warnings
 from uuid import UUID
 
 
@@ -248,9 +249,8 @@ def _execute(conn,token,instance,args,output):
             after=page.next_after
             if not args.follow:
                 return 0
-            # Drain available pages in bounded calls, avoid a hot idle loop.
-            if not page.has_more:
-                time.sleep(args.interval)
+            # Bound audit/read rate even while draining a backlog.
+            time.sleep(args.interval)
     name=args.view
     limit=args.limit or 100
     if name in views.VIEW_NAMES:
@@ -298,8 +298,10 @@ def main(argv=None,*,env=None,stdout=None,stderr=None):
         if not token:
             if not sys.stdin.isatty():
                 raise UsageError("Supply the inspection credential through a confidential environment or terminal.")
-            token=getpass.getpass("Inspection credential: ")
-    except (UsageError,argparse.ArgumentTypeError):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error",getpass.GetPassWarning)
+                token=getpass.getpass("Inspection credential: ")
+    except (UsageError,argparse.ArgumentTypeError,getpass.GetPassWarning):
         errors.write("Invalid or missing inspection configuration. Use persona --help.\n")
         return 2
     except (KeyboardInterrupt,EOFError):

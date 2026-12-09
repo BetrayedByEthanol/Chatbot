@@ -351,6 +351,11 @@ def inspect_doctor(connection,token,instance_id):
                  WHERE table_schema=current_schema() AND table_name='collected_diagnostics'
                    AND column_name='collection_sequence'
                ) AS diagnostic_tail_schema,
+               EXISTS (
+                 SELECT 1 FROM information_schema.columns
+                 WHERE table_schema=current_schema() AND table_name='collected_diagnostics'
+                   AND column_name='duration_ms'
+               ) AS diagnostic_measurements_schema,
                to_regclass('inspection_consents') IS NOT NULL AS consent_schema""")
         schema=cur.fetchone()
         head=None
