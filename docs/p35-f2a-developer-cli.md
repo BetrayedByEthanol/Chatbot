@@ -1,6 +1,6 @@
 # P3.5-F2a — Developer CLI, scoped state projections and live diagnostic tail
 
-9 December 2026. **Status:** first bounded F2 implementation candidate, executable acceptance pending. Base main `dc35173004614b0305b290ea0e91585c467d407f` (merged #251). [F1 closure](p35-f1-closure.md) is owner-approved. [Plan](phase3-5-plan.md) · [Supplemental stories 147–150](phase3-5-user-stories.md).
+9 December 2026. **Status:** merged in [PR #252](https://github.com/BetrayedByEthanol/Chatbot/pull/252), main merge `16a0139d48db169ac9f79bf2fc3ab55926861f8c`. Both Phase 0 and Phase 1 workflows passed on tested head `743272577c155e97e6444e343827be4914ee9d41`. This remains the historical F2a scope; [F2b continuation](p35-f2b-private-diagnostics.md) adds private projections and deeper diagnostics. Formal F2 acceptance remains open. Base main `dc35173004614b0305b290ea0e91585c467d407f` (merged #251). [F1 closure](p35-f1-closure.md) is owner-approved. [Plan](phase3-5-plan.md) · [Supplemental stories 147–150](phase3-5-user-stories.md).
 
 ## Scope and implementation review
 

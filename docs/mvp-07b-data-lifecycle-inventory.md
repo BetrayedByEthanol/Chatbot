@@ -48,3 +48,7 @@ This grouping is a starting point for the per-table/per-field owner inventory, i
 4. Test tenant isolation, correction/expiry, superseded responses, provider copies, restoration and replay. No destructive changes to authoritative records until policy and owner contracts are reviewed.
 
 07B1 initial inventory merged with PR #131. [07B2 first response-lineage increment](mvp-07b2-response-lineage.md) now addresses tracked cached/generated response eligibility and new derived assistant copies. Other owner-specific source invalidation, raw-turn and existing derived copies, policy and 07B3 remain open. Remote/untrusted deployment blocked by applicable 07A/07B gates.
+
+### F2b inspection continuation
+
+Private inspection reads eligible authoritative owner rows in place; it does not create a second private content store. The existing access-decision audit retains scope/action/outcome, not returned content. Migration 0117 adds nullable typed reaction guidance to the committed conversation response; it is intended context guidance, not observed expressed affect. The private projection applies the response/turn owner lineage gates. Explicit private export can create operator-owned copies outside runtime retention, and terminal history/recording is also outside runtime control. Consent revocation prevents future guarded reads but cannot erase previously delivered copies. These deployment and erasure obligations remain 07B3 work. Raw model I/O capture is not enabled.
