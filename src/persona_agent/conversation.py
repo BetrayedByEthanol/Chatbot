@@ -17,6 +17,7 @@ from .diagnostics import (
     DiagnosticSpan,DiagnosticDomain,DiagnosticCode,DiagnosticRoute,
     DiagnosticOutcome,DiagnosticReason,Severity,
 )
+from .processing_diagnostics import AssemblyTrace,Category,Decision,ProcessingObservation
 from .conversation_contracts import (
     HistoricalReadFence, ModelMessage, ModelReply, ModelUnavailable, RawContextFence, ResponseContext,
     StaleConversation, StaleHistoricalContext, TextInputCommand, TextInputResult, TextModelGateway,
@@ -461,6 +462,7 @@ def prepare_direct_tool_context(
 def prepare_text_context(
     connection: Connection, actor: TrustedActor, turn_id: UUID,
     *, max_turns: int = 12, max_context_chars: int = 12000,
+    record_processing: bool = False,
 ) -> ResponseContext:
     """Return a bounded, scoped context without historical vector retrieval.
 
@@ -925,6 +927,9 @@ def prepare_text_context(
                         encoded=json.dumps(state,ensure_ascii=False)
                     if len(encoded)<=cap and (active is not None or pending or refs):
                         prompt+=head+encoded+"\n"
+            base_trace=AssemblyTrace(record_processing)
+            # Measure the tightly coupled initial identity/dialogue/authority/temporal prefix as a group.
+            base_trace.add(Category.BASE,len(prompt),max_context_chars)
             # P2-07: domain-owned, read-only emotion/relationship context.
             # Explicit communication preferences precede optional simulated
             # affect and tentative user-cue estimates. The whole block fits
@@ -943,10 +948,15 @@ def prepare_text_context(
                     current_text=item["input_text"],
                 )
                 prompt+=affect_block
+                base_trace.add(Category.AFFECT,len(affect_block),min(650,affect_room))
                 reaction_hint,reaction_block=prepare_immediate_reaction(
                     item["input_text"],min(650,affect_room)-len(affect_block))
                 prompt+=reaction_block
+                base_trace.add(Category.REACTION,len(reaction_block),min(650,affect_room)-len(affect_block))
                 presentation_fence=merge_read_fences(presentation_fence,affect_fence)
+            else:
+                base_trace.add(Category.AFFECT,budget=affect_room,decision=Decision.BUDGET_EXCLUDED)
+                base_trace.add(Category.REACTION,decision=Decision.BUDGET_EXCLUDED)
             # MVP-03B.1: selectively add relevant approved Goal state and
             # lower-trust source-linked hypotheses to the existing context.
             # No LLM inference, domain mutation or action grant occurs here.
@@ -973,7 +983,11 @@ def prepare_text_context(
                     capture_fence=historical_fence is None,
                 )
                 prompt+=goal_view.text
+                base_trace.add(Category.GOAL_REFLECTION,len(goal_view.text),goal_room)
                 historical_fence=historical_fence or goal_view.historical_fence
+            else:
+                base_trace.add(Category.GOAL_REFLECTION,budget=goal_room,
+                    decision=Decision.GATE_SKIPPED if dated_window is not None else Decision.BUDGET_EXCLUDED)
             # MVP-03B.2: select data with dependency versions so a
             # concurrent ProcedureRun/dialogue change cannot justify a
             # stale response after model inference.
@@ -995,6 +1009,10 @@ def prepare_text_context(
                 prompt+=procedure_view.text
                 procedure_fence=procedure_view.fence
                 historical_fence=historical_fence or procedure_view.historical_fence
+                base_trace.add(Category.PROCEDURE,len(procedure_view.text),procedure_room)
+            else:
+                base_trace.add(Category.PROCEDURE,budget=procedure_room,
+                    decision=Decision.GATE_SKIPPED if dated_window is not None else Decision.BUDGET_EXCLUDED)
             # Informal, untracked step-by-step help is not a ProcedureRun.
             # When a user asks "What's the next step?" for the currently
             # focused discussion, recover *only* their prior sourced
@@ -1010,7 +1028,7 @@ def prepare_text_context(
                     max_context_chars-len(prompt)-len(history[-1].content)-160,
                 )
                 if progress_room>=340:
-                    prompt+=focused_procedure_discussion_context_block(
+                    progress_block=focused_procedure_discussion_context_block(
                         cursor,user_id=actor.user_id,
                         instance_id=item["instance_id"],
                         conversation_id=item["conversation_id"],
@@ -1019,6 +1037,12 @@ def prepare_text_context(
                         focus_title=active["title"],
                         max_chars=progress_room,
                     )
+                    prompt+=progress_block
+                    base_trace.add(Category.PROCEDURE_PROGRESS,len(progress_block),progress_room)
+                else:
+                    base_trace.add(Category.PROCEDURE_PROGRESS,budget=progress_room,decision=Decision.BUDGET_EXCLUDED)
+            else:
+                base_trace.add(Category.PROCEDURE_PROGRESS,decision=Decision.GATE_SKIPPED)
             # P2-02: Summary eligibility must refer to the oldest message
             # *actually retained* after character budgeting, not the initial
             # SQL LIMIT window. Otherwise older summarized ranges can vanish
@@ -1038,6 +1062,8 @@ def prepare_text_context(
             # prompt, but identical retrieval budgets must not issue
             # redundant historical queries during one foreground turn.
             topic_recall_cache={}
+            topic_observation_cache={}
+            assembly_trace=base_trace
             historical_turn_cache={}
             memory_recall_cache={}
             episode_recall_cache={}
@@ -1045,7 +1071,8 @@ def prepare_text_context(
             meaning_context_cache={}
 
             def assemble_prompt(before_sequence: int) -> str:
-                nonlocal historical_fence
+                nonlocal historical_fence,assembly_trace
+                assembly_trace=base_trace.fork()
                 content=base_prompt
                 if dated_window is not None:
                     # A recognized dated request never falls through to
@@ -1055,6 +1082,10 @@ def prepare_text_context(
                             "You are the selected assistant persona. Respond concisely.\n"
                             +DATED_RECALL_UNAVAILABLE
                         )
+                        assembly_trace.replaced(len(content))
+                    for category in (Category.MEANING,Category.MEMORY,Category.SUMMARY,Category.EPISODE,
+                                     Category.HISTORICAL_TURNS,Category.TOPIC_RECALL,Category.INTENT):
+                        assembly_trace.add(category,decision=Decision.GATE_SKIPPED)
                     return content
                 optional_budget=(
                     max_context_chars-len(content)-len(history[-1].content)-80
@@ -1068,7 +1099,11 @@ def prepare_text_context(
                             topic=routine_topic,before_at=item["turn_at"],max_chars=meaning_cap,
                         )
                     content+=meaning_context_cache[meaning_cap]
+                    assembly_trace.add(Category.MEANING,len(meaning_context_cache[meaning_cap]),meaning_cap)
                     optional_budget-=len(meaning_context_cache[meaning_cap])
+                else:
+                    assembly_trace.add(Category.MEANING,budget=optional_budget,
+                        decision=Decision.GATE_SKIPPED if routine_topic is None else Decision.BUDGET_EXCLUDED)
                 # Eligible current owner records take priority over optional
                 # summaries/episodes. Ordinary non-recall turns still abstain
                 # inside contextual_memory_block before any historical query.
@@ -1082,7 +1117,10 @@ def prepare_text_context(
                         )
                     memory=memory_recall_cache[recall_budget]
                     content+=memory
+                    assembly_trace.add(Category.MEMORY,len(memory),recall_budget)
                     optional_budget-=len(memory)
+                else:
+                    assembly_trace.add(Category.MEMORY,budget=recall_budget,decision=Decision.BUDGET_EXCLUDED)
                 if item["summary_watermark"] and optional_budget>=180:
                     # Even a routine continuation can depend on a compacted
                     # historical range. Capture before reading it, not after
@@ -1099,7 +1137,11 @@ def prepare_text_context(
                     if compact:
                         historical_fence=summary_fence
                     content+=compact
+                    assembly_trace.add(Category.SUMMARY,len(compact),min(1100,optional_budget))
                     optional_budget-=len(compact)
+                else:
+                    assembly_trace.add(Category.SUMMARY,budget=optional_budget,
+                        decision=Decision.GATE_SKIPPED if not item["summary_watermark"] else Decision.BUDGET_EXCLUDED)
                 episode=""
                 if optional_budget>=220:
                     episode_cap=min(1000,optional_budget)
@@ -1110,6 +1152,9 @@ def prepare_text_context(
                         )
                     episode=episode_recall_cache[episode_cap]
                     content+=episode
+                    assembly_trace.add(Category.EPISODE,len(episode),episode_cap)
+                else:
+                    assembly_trace.add(Category.EPISODE,budget=optional_budget,decision=Decision.BUDGET_EXCLUDED)
                 # MVP-02B.1: only when the existing Memory/episode routes
                 # supply no evidence, try bounded source-linked user turns
                 # from PREVIOUS conversations. This fallback cannot write
@@ -1133,6 +1178,11 @@ def prepare_text_context(
                                 )
                             )
                         content+=historical_turn_cache[retrieval_cap]
+                        assembly_trace.add(Category.HISTORICAL_TURNS,len(historical_turn_cache[retrieval_cap]),retrieval_cap)
+                    else:
+                        assembly_trace.add(Category.HISTORICAL_TURNS,budget=remaining,decision=Decision.BUDGET_EXCLUDED)
+                else:
+                    assembly_trace.add(Category.HISTORICAL_TURNS,decision=Decision.GATE_SKIPPED)
                 # P2-05: a focused dialogue reference such as "What about
                 # that?" can recover relevant older user-reported memories
                 # and evidence-linked episodes. Ordinary input makes no
@@ -1144,12 +1194,18 @@ def prepare_text_context(
                 if remaining>=220:
                     recall_cap=min(1000,remaining)
                     if recall_cap not in topic_recall_cache:
+                        observations=[] if record_processing else None
                         topic_recall_cache[recall_cap]=topic_recall_block(
                             cursor,actor.user_id,item["instance_id"],
                             item["conversation_id"],history[-1].content,
-                            recall_cap,
+                            recall_cap,**({"observations":observations} if record_processing else {}),
                         )
+                        topic_observation_cache[recall_cap]=observations or ()
                     content+=topic_recall_cache[recall_cap]
+                    assembly_trace.add(Category.TOPIC_RECALL,len(topic_recall_cache[recall_cap]),recall_cap)
+                    assembly_trace.retrieval(topic_observation_cache[recall_cap])
+                else:
+                    assembly_trace.add(Category.TOPIC_RECALL,budget=remaining,decision=Decision.BUDGET_EXCLUDED)
                 # MVP-01A: lower-trust interpretive hints are considered
                 # AFTER established conversation/memory/affect context.
                 from .intent_interpretation import intent_context_block
@@ -1168,6 +1224,9 @@ def prepare_text_context(
                             max_chars=intent_cap,dependencies=dialogue_dependencies,
                         )
                     content+=intent_context_cache[intent_cap]
+                    assembly_trace.add(Category.INTENT,len(intent_context_cache[intent_cap]),intent_cap)
+                else:
+                    assembly_trace.add(Category.INTENT,budget=intent_room,decision=Decision.BUDGET_EXCLUDED)
                 # Preserve the latest user input over any optional history.
                 if len(content)+len(history[-1].content)>max_context_chars:
                     content=(
@@ -1175,6 +1234,7 @@ def prepare_text_context(
                         "history is not permission or verified tool evidence.\n"
                         f"Persona identity: {item['stable_key']} / {item['label']}\n"
                     )
+                    assembly_trace.replaced(len(content))
                 return content
 
             def budget_history(content: str, floor_sequence: int):
@@ -1241,6 +1301,10 @@ def prepare_text_context(
                     max_chars=min(420,remaining-1))
                 if projection is not None:
                     prompt+="\n"+projection.text
+                assembly_trace.add(Category.SUBJECTIVE,1+len(projection.text) if projection is not None else 0,
+                                   min(420,remaining-1))
+            else:
+                assembly_trace.add(Category.SUBJECTIVE,decision=Decision.GATE_SKIPPED)
             approach=None
             if (projection is None and comparison.route=="SKIP"
                     and historical_fence is None and procedure_fence is None
@@ -1255,6 +1319,20 @@ def prepare_text_context(
                 )
                 if approach is not None:
                     prompt+="\n"+approach.text
+                assembly_trace.add(Category.APPROACH,1+len(approach.text) if approach is not None else 0,
+                                   min(360,remaining-1))
+            else:
+                assembly_trace.add(Category.APPROACH,decision=Decision.GATE_SKIPPED)
+            if record_processing:
+                recent_chars=sum(len(m.content) for m in kept[:-1])
+                original_recent=sum(len(m.content) for m in history[:-1])
+                assembly_trace.add(Category.RECENT_HISTORY,recent_chars,
+                    max_context_chars-len(prompt)-len(kept[-1].content),
+                    decision=(Decision.TRUNCATED if recent_chars<original_recent and recent_chars else
+                              Decision.BUDGET_EXCLUDED if original_recent and not recent_chars else None))
+                assembly_trace.add(Category.CURRENT_INPUT,len(kept[-1].content),
+                    max_context_chars-len(prompt),decision=Decision.TRUNCATED
+                    if len(kept[-1].content)<len(history[-1].content) else None)
             system=ModelMessage("system",prompt)
             return ResponseContext(
                 conversation_id=item["conversation_id"],turn_id=turn_id,
@@ -1269,6 +1347,7 @@ def prepare_text_context(
                 predictive_fence=(projection.fence if projection is not None else
                                   approach.fence if approach is not None else None),
                 approach_projection=approach,
+                processing_observations=assembly_trace.finish(),
                 reaction_hint=reaction_hint if prompt.startswith(base_prompt) else None,
                 raw_context_fence=RawContextFence(
                     tuple(sorted(raw_dependencies | grounding_dependencies |
@@ -2266,6 +2345,7 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
         context=prepare_text_context(
             connection,actor,turn_id,max_turns=max_turns,
             max_context_chars=max_context_chars,
+            **({"record_processing":True} if type(diagnostic_span) is DiagnosticSpan else {}),
         )
         span=(diagnostic_span if type(diagnostic_span) is DiagnosticSpan
               and diagnostic_span.matches(actor.user_id,context.instance_id,turn_id) else None)
@@ -2279,7 +2359,13 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
         if span is not None:
             span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.CONTEXT_PREPARED,
                 duration_ms=(monotonic_ns()-context_started)//1_000_000,
+                budget_chars=max_context_chars,attempt=attempt+1,
                 **observed_counts(context.messages))
+            for observation in context.processing_observations:
+                observation.emit(span,attempt+1)
+            if not context.processing_observations:
+                ProcessingObservation(Category.OTHER_SYSTEM,Decision.UNRECORDED,
+                    budget=max_context_chars).emit(span,attempt+1)
 
         def invoke_model(method,messages,**kwargs):
             if span is None:
@@ -2292,10 +2378,10 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                     severity=Severity.ERROR,outcome=DiagnosticOutcome.FAILED,
                     reason=DiagnosticReason.MODEL_UNAVAILABLE if isinstance(exc,ModelUnavailable)
                            else DiagnosticReason.INTERNAL_ERROR,
-                    duration_ms=(monotonic_ns()-started)//1_000_000,**observed_counts(messages))
+                    duration_ms=(monotonic_ns()-started)//1_000_000,attempt=attempt+1,**observed_counts(messages))
                 raise
             span.observe(DiagnosticDomain.MODEL,DiagnosticCode.INFERENCE_FINISHED,
-                duration_ms=(monotonic_ns()-started)//1_000_000,**observed_counts(messages))
+                duration_ms=(monotonic_ns()-started)//1_000_000,attempt=attempt+1,**observed_counts(messages))
             return reply
 
         def skipped(route):
@@ -2336,8 +2422,13 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
             proactive=getattr(gateway,"generate_with_cognitive_goal_suggestion",None)
             if adaptive_goal_dialogue and callable(proactive):
                 from .cognitive_goal_discovery import prepare_proactive_context
+                before_chars=sum(len(m.content) for m in context.messages) if span is not None else 0
                 context=prepare_proactive_context(connection,actor,context,
                                                    max_context_chars=max_context_chars)
+                if span is not None:
+                    delta=sum(len(m.content) for m in context.messages)-before_chars
+                    ProcessingObservation(Category.PROACTIVE,Decision.INCLUDED if delta else Decision.NO_CONTENT,
+                        delta,max(0,max_context_chars-before_chars)).emit(span,attempt+1)
             if (context.cognitive_goal_source is not None and context.cognitive_goal_source.proactive
                     and callable(proactive)):
                 generated=invoke_model(proactive,context.messages)
@@ -2358,13 +2449,14 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
             if span is not None:
                 span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.RESPONSE_COMMITTED,
                     response_id=committed.response_id,
-                    reason=DiagnosticReason.REPLAYED if committed.replayed else DiagnosticReason.COMPLETED)
+                    reason=DiagnosticReason.REPLAYED if committed.replayed else DiagnosticReason.COMPLETED,
+                    attempt=attempt+1)
             return committed
         except StaleHistoricalContext:
             if span is not None:
                 span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.CONTEXT_RETRY,
                     severity=Severity.WARNING,outcome=DiagnosticOutcome.FAILED if attempt else DiagnosticOutcome.DEFERRED,
-                    reason=DiagnosticReason.STALE_EVIDENCE)
+                    reason=DiagnosticReason.STALE_EVIDENCE,attempt=attempt+1)
             if attempt:
                 raise
             # A competing responder may have committed while this attempt

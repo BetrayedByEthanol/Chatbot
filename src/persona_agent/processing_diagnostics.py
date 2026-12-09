@@ -58,8 +58,7 @@ class AssemblyTrace:
     def replaced(self,chars):
         if self.enabled:
             self.observations=[replace(o,decision=Decision.REPLACED)
-                if o.code is DiagnosticCode.CONTEXT_COMPONENT and o.decision in (
-                    Decision.INCLUDED,Decision.TRUNCATED) else o
+                if o.decision in (Decision.INCLUDED,Decision.TRUNCATED) else o
                 for o in self.observations]
             self.add(Category.FALLBACK,chars)
 
