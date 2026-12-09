@@ -12,7 +12,7 @@ from uuid import UUID
 
 from .diagnostics import (
     DiagnosticBuffer,DiagnosticCode,DiagnosticDomain,DiagnosticEvent,
-    DiagnosticOutcome,DiagnosticPage,DiagnosticReason,DiagnosticRecord,Severity,
+    DiagnosticOutcome,DiagnosticPage,DiagnosticReason,DiagnosticRecord,DiagnosticRoute,Severity,
 )
 from .inspection import InspectionAction,_authorized_read,_issuer
 from .operation_contracts import require_idle
@@ -74,15 +74,18 @@ def collect_diagnostics(connection,actor,instance_id,buffer,*,limit=100):
                     """INSERT INTO collected_diagnostics(
                         record_id,user_id,instance_id,trace_id,recorded_at,expires_at,
                         severity,domain,code,outcome,reason,turn_id,response_id,
-                        event_id,operation_id,profile_id,profile_revision,collection_sequence)
-                       SELECT %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+                        event_id,operation_id,profile_id,profile_revision,collection_sequence,
+                        route,duration_ms,message_count,context_chars)
+                       SELECT %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
                        WHERE %s::timestamptz>clock_timestamp()
                          AND %s::timestamptz<=clock_timestamp()+interval '5 seconds'
                        ON CONFLICT(record_id) DO NOTHING""",
                     (record.record_id,e.user_id,e.instance_id,e.trace_id,
                      record.recorded_at,expires,e.severity.value,e.domain.value,e.code.value,
                      e.outcome.value,e.reason.value,e.turn_id,e.response_id,e.event_id,
-                     e.operation_id,e.profile_id,e.profile_revision,sequence+1,expires,record.recorded_at))
+                     e.operation_id,e.profile_id,e.profile_revision,sequence+1,
+                     e.route.value if e.route is not None else None,e.duration_ms,e.message_count,e.context_chars,
+                     expires,record.recorded_at))
                 inserted+=cur.rowcount
                 sequence+=cur.rowcount
             cur.execute(
@@ -117,7 +120,7 @@ def inspect_collected_diagnostics(connection,token,instance_id,*,limit=100,
         cur.execute(
             """SELECT record_id,user_id,instance_id,trace_id,recorded_at,severity,
                       domain,code,outcome,reason,turn_id,response_id,event_id,
-                      operation_id,profile_id,profile_revision
+                      operation_id,profile_id,profile_revision,route,duration_ms,message_count,context_chars
                FROM collected_diagnostics
                WHERE user_id=%s AND instance_id=%s AND expires_at>clock_timestamp()
                  AND severity>=%s AND (%s::text IS NULL OR domain=%s)
@@ -135,7 +138,9 @@ def inspect_collected_diagnostics(connection,token,instance_id,*,limit=100,
                 code=DiagnosticCode(r["code"]),outcome=DiagnosticOutcome(r["outcome"]),
                 reason=DiagnosticReason(r["reason"]),turn_id=r["turn_id"],
                 response_id=r["response_id"],event_id=r["event_id"],operation_id=r["operation_id"],
-                profile_id=r["profile_id"],profile_revision=r["profile_revision"])
+                profile_id=r["profile_id"],profile_revision=r["profile_revision"],
+                route=DiagnosticRoute(r["route"]) if r["route"] else None,
+                duration_ms=r["duration_ms"],message_count=r["message_count"],context_chars=r["context_chars"])
             records.append(DiagnosticRecord(r["record_id"],r["recorded_at"],event))
         return DiagnosticPage(tuple(records),len(rows)>limit)
 
@@ -207,7 +212,7 @@ def tail_collected_diagnostics(connection,token,instance_id,*,after=0,limit=100,
         cur.execute(
             """SELECT collection_sequence,record_id,trace_id,recorded_at,severity,
                       domain,code,outcome,reason,turn_id,response_id,event_id,
-                      operation_id,profile_id,profile_revision
+                      operation_id,profile_id,profile_revision,route,duration_ms,message_count,context_chars
                FROM collected_diagnostics WHERE user_id=%s AND instance_id=%s
                  AND collection_sequence>%s AND collection_sequence<=%s
                  AND expires_at>clock_timestamp()

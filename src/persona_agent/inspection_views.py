@@ -146,7 +146,8 @@ def _event_metadata(cur,identity,*,ids=(),operation_id=None,limit=32):
 def _diagnostic_refs(cur,identity,*,turn_id=None,operation_id=None,limit=100):
     cur.execute(
         """SELECT record_id,trace_id,recorded_at,severity,domain,code,outcome,reason,
-                  turn_id,response_id,event_id,operation_id,profile_id,profile_revision
+                  turn_id,response_id,event_id,operation_id,profile_id,profile_revision,
+                  route,duration_ms,message_count,context_chars
            FROM collected_diagnostics WHERE user_id=%s AND instance_id=%s
              AND expires_at>clock_timestamp() AND
                ((%s::uuid IS NOT NULL AND turn_id=%s)
@@ -352,10 +353,12 @@ def inspect_doctor(connection,token,instance_id):
                ) AS diagnostic_tail_schema,
                to_regclass('inspection_consents') IS NOT NULL AS consent_schema""")
         schema=cur.fetchone()
-        cur.execute(
-            """SELECT last_sequence FROM diagnostic_collection_scopes
-               WHERE user_id=%s AND instance_id=%s""",_scope(identity))
-        head=cur.fetchone()
+        head=None
+        if schema["diagnostic_tail_schema"]:
+            cur.execute(
+                """SELECT last_sequence FROM diagnostic_collection_scopes
+                   WHERE user_id=%s AND instance_id=%s""",_scope(identity))
+            head=cur.fetchone()
         return {"database":"REACHABLE","authorization":"GRANTED","instance":dict(row),
                 "schema":dict(schema),"collected_high_watermark":head["last_sequence"] if head else None,
                 "provider":"NOT_CHECKED","workers":"NOT_CHECKED",

@@ -53,6 +53,26 @@ class DiagnosticCode(StrEnum):
     OPERATION_ADMITTED = "OPERATION_ADMITTED"
     OPERATION_FINISHED = "OPERATION_FINISHED"
     INFERENCE_FINISHED = "INFERENCE_FINISHED"
+    CONTEXT_PREPARED = "CONTEXT_PREPARED"
+    INFERENCE_SKIPPED = "INFERENCE_SKIPPED"
+    RESPONSE_COMMITTED = "RESPONSE_COMMITTED"
+    CONTEXT_RETRY = "CONTEXT_RETRY"
+
+
+class DiagnosticRoute(StrEnum):
+    MODEL = "MODEL"
+    CLOCK = "CLOCK"
+    TEXT_ANALYSIS = "TEXT_ANALYSIS"
+    PREFERENCE_RECALL = "PREFERENCE_RECALL"
+    PERSONAL_FACT_RECALL = "PERSONAL_FACT_RECALL"
+    ENTITY_RECALL = "ENTITY_RECALL"
+    ENTITY_REPORT = "ENTITY_REPORT"
+    ENTITY_CLARIFICATION = "ENTITY_CLARIFICATION"
+    MEANING_RECALL = "MEANING_RECALL"
+    KNOWLEDGE_RECALL = "KNOWLEDGE_RECALL"
+    PROCEDURE_GUIDANCE = "PROCEDURE_GUIDANCE"
+    GOAL_DIALOGUE = "GOAL_DIALOGUE"
+    MEANING_CHANGE = "MEANING_CHANGE"
 
 
 class DiagnosticOutcome(StrEnum):
@@ -93,6 +113,10 @@ class DiagnosticEvent:
     operation_id: UUID | None = None
     profile_id: UUID | None = None
     profile_revision: int | None = None
+    route: DiagnosticRoute | None = None
+    duration_ms: int | None = None
+    message_count: int | None = None
+    context_chars: int | None = None
 
     def __post_init__(self):
         # Strict allowlist; do not coerce arbitrary strings or include rejected
@@ -116,6 +140,11 @@ class DiagnosticEvent:
             or not 1<=self.profile_revision<=2**63-1
         ):
             raise ValueError("invalid diagnostic profile revision")
+        if self.route is not None and type(self.route) is not DiagnosticRoute:
+            raise ValueError("invalid diagnostic route")
+        for value in (self.duration_ms,self.message_count,self.context_chars):
+            if value is not None and (type(value) is not int or not 0<=value<=2**31-1):
+                raise ValueError("invalid diagnostic measurement")
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,3 +290,23 @@ def emit_diagnostic(buffer,**fields):
         return buffer.emit(DiagnosticEvent(**fields))
     except Exception:
         return False
+
+
+@dataclass(frozen=True,slots=True)
+class DiagnosticSpan:
+    """Trusted request correlation; no authority or private payload."""
+    buffer: DiagnosticBuffer
+    user_id: UUID
+    instance_id: UUID
+    trace_id: UUID
+    turn_id: UUID
+
+    def matches(self,user_id,instance_id,turn_id):
+        return (type(self.buffer) is DiagnosticBuffer and
+                (self.user_id,self.instance_id,self.turn_id)==(user_id,instance_id,turn_id))
+
+    def observe(self,domain,code,*,severity=Severity.DEBUG,outcome=DiagnosticOutcome.SUCCESS,
+                reason=DiagnosticReason.COMPLETED,**metadata):
+        return emit_diagnostic(self.buffer,user_id=self.user_id,instance_id=self.instance_id,
+            trace_id=self.trace_id,turn_id=self.turn_id,domain=domain,code=code,
+            severity=severity,outcome=outcome,reason=reason,**metadata)
