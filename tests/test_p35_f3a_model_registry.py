@@ -159,3 +159,59 @@ def test_operator_cli_no_secret_echo(dsn):
     out,err=io.StringIO(),io.StringIO()
     assert main(["replace"],env=env,stdin=io.StringIO('{"api_key":"secret-value"}'),stdout=out,stderr=err)==2
     assert "secret-value" not in err.getvalue() and not out.getvalue()
+
+
+def test_missing_credential_falls_back_only_before_dispatch(dsn,monkeypatch):
+    from persona_agent.model_registry_contracts import RoutingPolicy,ModelProfile
+    uid,iid=seed(dsn)
+    spec=fixture_spec()
+    local,cloud=spec.providers
+    primary,summary,coder=spec.profiles
+    backup=ModelProfile(profile_id=uuid4(),provider_id=local.provider_id,model="local-coder",
+        capabilities=("TEXT",),allowed_workloads=("TOOL_DEVELOPMENT",))
+    spec=RegistrySpec(providers=spec.providers,profiles=(*spec.profiles,backup),
+        policies=(RoutingPolicy(workload="TOOL_DEVELOPMENT",mode="FALLBACK",
+                                profile_ids=(coder.profile_id,backup.profile_id)),))
+    call(dsn,replace_registry,operator(uid),replace_command(iid,spec))
+    model=FakeGateway("OK")
+    attempts=[]
+    def factory(user,provider,profile,**kwargs):
+        attempts.append(profile.profile_id)
+        if provider.provider_id==cloud.provider_id:
+            raise ModelUnavailable("credential unavailable")
+        return model
+    monkeypatch.setattr("persona_agent.model_probe._build_gateway",factory)
+    result=call(dsn,probe_model,operator(uid),iid,workload=Workload.TOOL_DEVELOPMENT)
+    assert result.outcome=="SUCCESS" and result.profile_id==backup.profile_id
+    assert attempts==[coder.profile_id,backup.profile_id] and len(model.calls)==1
+    class FailedCloud:
+        def generate(self,messages):
+            assert messages==PROBE_MESSAGES
+            raise ModelUnavailable("transport failure")
+    attempts.clear()
+    def failed_factory(user,provider,profile,**kwargs):
+        attempts.append(profile.profile_id)
+        return FailedCloud() if profile.profile_id==coder.profile_id else model
+    monkeypatch.setattr("persona_agent.model_probe._build_gateway",failed_factory)
+    result=call(dsn,probe_model,operator(uid),iid,workload=Workload.TOOL_DEVELOPMENT)
+    assert result.outcome=="FAILED" and result.profile_id==coder.profile_id
+    assert attempts==[coder.profile_id] and len(model.calls)==1
+
+
+def test_live_registered_ollama(dsn):
+    """Opt-in disposable local smoke; no cloud credentials or private content."""
+    import os
+    from persona_agent.model_registry_contracts import ProviderConfig,ModelProfile,RoutingPolicy
+    if os.environ.get("P35_F3A_LIVE_OLLAMA")!="1":
+        pytest.skip("explicit registered Ollama smoke not enabled")
+    uid,iid=seed(dsn)
+    provider=ProviderConfig(provider_id=uuid4(),kind="OLLAMA",endpoint="http://127.0.0.1:11434")
+    profile=ModelProfile(profile_id=uuid4(),provider_id=provider.provider_id,
+        model=os.environ["P35_F3A_MODEL"],capabilities=("TEXT",),
+        allowed_workloads=("CONVERSATION",),allowed_data=("SYNTHETIC",))
+    spec=RegistrySpec(providers=(provider,),profiles=(profile,),
+        policies=(RoutingPolicy(workload="CONVERSATION",mode="FIXED",profile_ids=(profile.profile_id,)),))
+    call(dsn,replace_registry,operator(uid),replace_command(iid,spec))
+    result=call(dsn,probe_model,operator(uid),iid,workload=Workload.CONVERSATION)
+    assert result.outcome=="SUCCESS" and result.profile_id==profile.profile_id
+    assert result.registry_revision==1 and result.duration_ms>=0

@@ -1,6 +1,6 @@
 # P3.5-F2c — Advanced processing diagnostics
 
-9 December 2026. **Status:** implementation / bounded closure candidate, executable acceptance pending. Base main `ab082ee2520c0d580442a091e237d953c0f1e435` (merged #253). [F2a](p35-f2a-developer-cli.md) · [F2b](p35-f2b-private-diagnostics.md) · [Closure ledger](p35-f2-closure.md).
+9 December 2026. **Status:** merged [#254](https://github.com/BetrayedByEthanol/Chatbot/pull/254) as `267c05f565236992c5b5c5790274c6463da5dd33`; exact tested head `f29bf32e6b94a6aad80e7ac48c3d15e62281fd77` passed [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/48393789409) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/48393789520). Base main `ab082ee2520c0d580442a091e237d953c0f1e435` (merged #253). [F2a](p35-f2a-developer-cli.md) · [F2b](p35-f2b-private-diagnostics.md) · [Closure ledger](p35-f2-closure.md).
 
 ## Implemented
 
@@ -28,7 +28,7 @@ Character counts are actual measured host-side counts, not token estimates or co
 
 ## Verification
 
-New/extended regression coverage: [processing contracts](../tests/test_p35_f2c_processing_contracts.py), [CLI actual turn trace](../tests/test_p35_f2a_developer_cli.py), [private diagnostics](../tests/test_p35_f2b_private_diagnostics.py), [one-time Goal closure](../tests/test_phase3_goals.py), [recurring assessment](../tests/test_p3_f103_recurring_metric_assessment.py), [Goal proposal worker](../tests/test_mvp03a4_goal_autonomy.py), [background Procedure](../tests/test_phase4_autonomy.py), [documentation consistency](../tests/test_documentation_consistency.py). These check owner parity, withdrawal/reassessment, selected value preservation, actual allocation totals, proposal and execution gate evidence and inspection without state mutation. Local executable validation is blocked by repository clone DNS and missing PostgreSQL/Psycopg. New CI must pass on the exact candidate head; no pass is asserted here. No performance threshold or deployment acceptance claimed.
+New/extended regression coverage: [processing contracts](../tests/test_p35_f2c_processing_contracts.py), [CLI actual turn trace](../tests/test_p35_f2a_developer_cli.py), [private diagnostics](../tests/test_p35_f2b_private_diagnostics.py), [one-time Goal closure](../tests/test_phase3_goals.py), [recurring assessment](../tests/test_p3_f103_recurring_metric_assessment.py), [Goal proposal worker](../tests/test_mvp03a4_goal_autonomy.py), [background Procedure](../tests/test_phase4_autonomy.py), [documentation consistency](../tests/test_documentation_consistency.py). These check owner parity, withdrawal/reassessment, selected value preservation, actual allocation totals, proposal and execution gate evidence and inspection without state mutation. Local executable validation is blocked by repository clone DNS and missing PostgreSQL/Psycopg. Exact-head CI and owner merge have now been verified; see the closure ledger. No performance threshold or deployment acceptance claimed.
 
 ## Boundaries for continuation
 
