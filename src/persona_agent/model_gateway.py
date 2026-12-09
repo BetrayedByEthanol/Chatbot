@@ -189,7 +189,8 @@ class OllamaChatGateway:
                 # is not proof of truncation when the provider reports stop.
                 if document.get("done_reason") == "length":
                     raise failure(ModelGatewayFailureCode.GENERATION_LIMIT,
-                                  "model generation reached its limit")
+                                  "structured model generation reached its limit" if structured
+                                  else "model generation reached its limit")
             text = document["message"]["content"]
             if not isinstance(text, str):
                 raise TypeError("model content is not text")

@@ -16,7 +16,7 @@ from uuid import UUID
 from .conversation_contracts import ModelMessage,ModelReply,ModelUnavailable
 from .model_gateway import OllamaChatGateway,ModelGatewayFailureCode,StructuredModelFailure,_request_failure_message
 from .model_registry_contracts import (
-    CredentialRef,ProviderKind,ProviderConfig,ModelProfile,OPENAI_ENDPOINT,DataClass,ModelCapability,
+    CredentialRef,ProviderKind,ProviderConfig,ModelProfile,OPENAI_ENDPOINT,
 )
 
 
@@ -147,7 +147,7 @@ def _build_gateway(user_id,provider:ProviderConfig,profile:ModelProfile,*,env=No
     if not provider.enabled or not profile.enabled or profile.provider_id!=provider.provider_id:
         raise ModelUnavailable("model provider unavailable")
     settings=dict(model=profile.model,timeout_seconds=min(provider.timeout_seconds,15) if probe else provider.timeout_seconds,
-                  max_context_chars=profile.max_context_chars,max_output_tokens=min(profile.max_output_tokens,32) if probe else profile.max_output_tokens,
+                  max_context_chars=profile.max_context_chars,max_output_tokens=min(profile.max_output_tokens,128) if probe else profile.max_output_tokens,
                   max_response_chars=profile.max_response_chars)
     if provider.kind is ProviderKind.OLLAMA:
         return OllamaChatGateway(base_url=provider.endpoint,request_opener=restricted_open,**settings)

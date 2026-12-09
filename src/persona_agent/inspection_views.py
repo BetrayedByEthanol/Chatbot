@@ -400,6 +400,7 @@ def inspect_doctor(connection,token,instance_id):
                  WHERE table_schema=current_schema() AND table_name='collected_diagnostics'
                    AND column_name='context_category'
                ) AS processing_diagnostics_schema,
+               to_regclass('model_registry_revisions') IS NOT NULL AS model_registry_schema,
                to_regclass('inspection_consents') IS NOT NULL AS consent_schema""")
         schema=cur.fetchone()
         head=None
