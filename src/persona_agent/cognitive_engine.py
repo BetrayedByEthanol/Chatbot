@@ -619,9 +619,13 @@ def run_cognition(
                                AND user_id=%s AND instance_id=%s""",
                             (lease.operation_id,lease.user_id,lease.instance_id))
                 job=cur.fetchone()
-                if job is None or job["committed_at"] is not None or _digest(_range(cur,job))!=work.source_digest:
+                if job is None or job["committed_at"] is not None:
                     raise StaleCognition("cognitive source changed before registered dispatch")
                 require_current_pattern_candidates(cur,work)
+                from .workflow_evidence import lock_scope
+                lock_scope(cur,lease.user_id,lease.instance_id)
+                if _digest(_range(cur,job))!=work.source_digest:
+                    raise StaleCognition("cognitive source changed before registered dispatch")
             active_gateway=bind_operation(connection,gateway,lease,Workload.COGNITIVE_REFLECTION,owner_guard=guard)
             structured=getattr(active_gateway,"generate_structured",None)
             if callable(structured):

@@ -677,6 +677,8 @@ def run_summary(
                   else Workload.SHORT_SUMMARY)
         def guard(cur):
             job=_locked_job(cur,lease)
+            from .workflow_evidence import lock_scope
+            lock_scope(cur,lease.user_id,lease.instance_id)
             if job["summary_id"] is not None or _digest(_read_range(cur,job))!=work.source_digest:
                 raise StaleSummary("summary source changed before registered dispatch")
         active_gateway=bind_operation(connection,gateway,lease,workload,owner_guard=guard)

@@ -116,9 +116,10 @@ class _BoundGateway:
         decisions=[]
         plan=self._plan(capability,chars,tokens)
         with self._connection.transaction(),self._connection.cursor(row_factory=dict_row) as cur:
-            # Owner locks first, then the short model admission lock. The
-            # guard rechecks exact owner source and authority; no network.
-            self._guard(cur)
+            # This per-user registry lock is only used by model admission
+            # and provisioning. Ordinary owner writes do not acquire it.
+            # Take it before owner reads, then revalidate the source and
+            # authority after any wait, in the existing owner lock order.
             current=lock_registry(cur,self._uid)
             if current.revision!=self._snapshot.revision:
                 reason="STALE_REGISTRY"
@@ -143,8 +144,8 @@ class _BoundGateway:
                     decisions.append(entry)
                 if profile is None and reason=="ELIGIBLE":
                     reason="UNSUPPORTED"
-            # Check lease/session/current source again after the possible
-            # registry lock wait. This is the dispatch linearization point.
+            # Check live lease/session/current source after the registry
+            # lock wait. This is the short dispatch linearization boundary.
             self._guard(cur)
             insert_dispatch(cur,dispatch_id=dispatch_id,user_id=self._uid,instance_id=self._iid,
                 revision=self._snapshot.revision,source_kind=self._kind,source_id=self._source,

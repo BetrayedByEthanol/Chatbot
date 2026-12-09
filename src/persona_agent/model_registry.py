@@ -118,12 +118,14 @@ def inspect_models(connection,token,instance_id):
         spec=current.spec
         from .model_admission import dispatch_metadata
         cur.execute("""SELECT profile_id,count(*) AS active_requests FROM model_dispatches
-                       WHERE user_id=%s AND status='ACTIVE' GROUP BY profile_id ORDER BY profile_id LIMIT 65""",
-                    (identity.user_id,))
+                       WHERE user_id=%s AND instance_id=%s AND status='ACTIVE'
+                       GROUP BY profile_id ORDER BY profile_id LIMIT 65""",
+                    (identity.user_id,identity.instance_id))
         active=cur.fetchall()
         return {"view":"models","available":True,"registry_revision":current.revision,
                 "dispatches":dispatch_metadata(cur,identity.user_id,identity.instance_id),
-                "user_profile_capacity":{"records":[dict(r) for r in active[:64]],"truncated":len(active)>64},
+                "scope_active_requests":{"records":[dict(r) for r in active[:64]],"truncated":len(active)>64,
+                    "semantics":"this instance only; not total per-user profile occupancy"},
                 "providers":[{"provider_id":p.provider_id,"kind":p.kind.value,"enabled":p.enabled,
                               "credential_configured":p.credential is not None,
                               "credential_revoked":bool(p.credential and p.credential.credential_id in spec.revoked_credentials),
