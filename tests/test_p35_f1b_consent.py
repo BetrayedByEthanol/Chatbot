@@ -83,6 +83,12 @@ def test_typed_consent_replay_exact_recipient_role_category_and_flags(dsn):
         with pytest.raises(PermissionDenied):
             access(dsn,credential,instance,action,scope)
     assert snapshot(dsn,user)==before
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        decisions=conn.execute("SELECT action,outcome,content_scope FROM inspection_audit WHERE session_id=%s",
+                               (credential.session_id,)).fetchall()
+        assert ("READ_PRIVATE","ALLOWED","MODEL_IO") in decisions
+        assert ("READ_PRIVATE","DENIED","COGNITION") in decisions
+        assert ("CAPTURE_PRIVATE","ALLOWED","MODEL_IO") in decisions
 
 
 def test_withdrawal_and_source_revocation_fence_all_sensitive_sessions(dsn):
@@ -149,7 +155,16 @@ def test_approved_inactive_inspection_and_operator_withdrawal(dsn):
     before=snapshot(dsn,user)
     assert call(dsn,inspect_instance,credential.token,instance).mode=="INACTIVE"
     assert access(dsn,credential,instance)
-    assert call(dsn,revoke_inspection_consent,operator(user),grant.grant_id)
+    gateway=FakeGateway()
+    host=AuthenticatedTextApplication(dsn,gateway)
+    revoke={"token":app.token,"request":{"action":"revoke_inspection","grant_id":str(grant.grant_id)}}
+    assert host.handle(json.dumps(revoke).encode())["type"]=="inspection_consent_revoked"
+    # This one action is withdrawal-only; the old app bearer remains unable
+    # to access chat or approve a new grant on the inactive instance.
+    assert host.handle(json.dumps({"token":app.token,"request":{"action":"status"}}).encode())["code"]=="NOT_AUTHORIZED"
+    assert host.handle(json.dumps({"token":app.token,"request":approval().model_dump(mode="json")}).encode())["code"]=="NOT_AUTHORIZED"
+    assert not gateway.calls
+    assert not call(dsn,revoke_inspection_consent,operator(user),grant.grant_id)
     with pytest.raises(PermissionDenied):
         access(dsn,credential,instance)
     assert snapshot(dsn,user)==before

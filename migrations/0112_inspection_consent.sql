@@ -53,4 +53,6 @@ ALTER TABLE inspection_audit DROP CONSTRAINT inspection_audit_action_check,
 ALTER TABLE inspection_audit DROP CONSTRAINT inspection_audit_session_id_fkey,
     ADD CONSTRAINT inspection_audit_session_id_fkey FOREIGN KEY(session_id)
       REFERENCES inspection_sessions(session_id);
+ALTER TABLE inspection_audit ADD COLUMN content_scope text CHECK (content_scope IN
+      ('CONVERSATION','MEMORY','COGNITION','AFFECT','RELATIONSHIP','WORKFLOW','MODEL_IO'));
 CREATE INDEX inspection_audit_retention_idx ON inspection_audit(recorded_at,audit_id);

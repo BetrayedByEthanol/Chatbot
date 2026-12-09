@@ -105,10 +105,11 @@ def _issuer(actor):
     return hashlib.sha256(actor.source_id.encode("utf-8")).hexdigest()
 
 
-def _audit(cur,session_id,action,outcome,reason):
+def _audit(cur,session_id,action,outcome,reason,content_scope=None):
     cur.execute(
-        """INSERT INTO inspection_audit(session_id,action,outcome,reason)
-           VALUES (%s,%s,%s,%s)""",(session_id,action,outcome,reason))
+        """INSERT INTO inspection_audit(session_id,action,outcome,reason,content_scope)
+           VALUES (%s,%s,%s,%s,%s)""",(session_id,action,outcome,reason,
+           content_scope.value if type(content_scope) is InspectionContent else None))
 
 
 def _unknown_denial(cur):
@@ -176,7 +177,7 @@ def issue_inspection_session(connection,actor,instance_id,*,principal_id,role,
             if issued is None:
                 raise PermissionDenied("inspection consent unavailable")
             expires_at=issued["expires_at"]
-            _audit(cur,session_id,"ISSUE","ALLOWED","ISSUED")
+            _audit(cur,session_id,"ISSUE","ALLOWED","ISSUED",content_scope)
     return InspectionCredential(session_id,token,expires_at)
 
 
@@ -265,7 +266,9 @@ def _authorized_read(connection,token,instance_id,action,query,*,content_scope=N
                         allowed=True
                         reason="GRANTED"
                 _audit(cur,row["session_id"],action.value,
-                       "ALLOWED" if allowed else "DENIED",reason)
+                       "ALLOWED" if allowed else "DENIED",reason,
+                       content_scope if action in (InspectionAction.READ_PRIVATE,
+                           InspectionAction.EXPORT_PRIVATE,InspectionAction.CAPTURE_PRIVATE) else None)
     if not allowed:
         raise PermissionDenied("inspection not authorized")
     return result
@@ -275,7 +278,8 @@ def check_inspection_access(connection,token,instance_id,action,*,content_scope=
     """Audit an access decision, not a delivery or command receipt.
 
     Do not cache this snapshot as a grant. Real owner queries must call the
-    guarded read path again. All admin mutation requests are denied in F1.
+    guarded read path again with the exact content class and enforce source
+    eligibility. All admin mutation requests are denied in F1.
     """
     return _authorized_read(connection,token,instance_id,action,lambda cur,identity:identity,
                             content_scope=content_scope)

@@ -15,7 +15,7 @@ from uuid import UUID,uuid4
 
 from psycopg.rows import dict_row
 
-from .application_auth import authenticate_application
+from .application_auth import _digest,authenticate_application
 from .application_contracts import ApproveInspection,InspectionContent,RevokeInspection
 from .conversation import _selection
 from .lifecycle import TrustedPlatformActor
@@ -100,16 +100,30 @@ def _revoke(cur,user_id,grant_id,kind,instance_id=None,*,session_id=None,issuer_
 
 
 def revoke_user_inspection_grant(connection,token,request):
+    """Narrow withdrawal-only authentication, even when instance is inactive.
+
+    Possession of a live application bearer only permits withdrawing consent
+    for its own user/instance. This path cannot return an execution actor,
+    reveal other scope data or approve a grant; it never touches selection.
+    If the bearer is revoked/expired its own grants are already ineligible.
+    """
     require_idle(connection)
     if type(request) is not RevokeInspection:
         raise ValueError("invalid inspection revocation request")
-    identity=authenticate_application(connection,token)
+    digest=_digest(token)
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cur:
-            _selection(cur,identity.actor,identity.instance_id,identity.generation,
-                       identity.conversation_id)
-            return _revoke(cur,identity.user_id,request.grant_id,"USER",identity.instance_id,
-                           session_id=identity.session_id)
+            cur.execute(
+                """SELECT session_id,user_id,instance_id,expires_at,revoked_at
+                   FROM application_sessions WHERE token_sha256=%s FOR SHARE""",(digest,))
+            identity=cur.fetchone()
+            cur.execute("SELECT clock_timestamp() AS now")
+            now=cur.fetchone()["now"]
+            if (identity is None or identity["revoked_at"] is not None
+                or identity["expires_at"]<=now):
+                raise PermissionDenied("inspection consent unavailable")
+            return _revoke(cur,identity["user_id"],request.grant_id,"USER",identity["instance_id"],
+                           session_id=identity["session_id"])
 
 
 def revoke_inspection_consent(connection,actor,grant_id):
