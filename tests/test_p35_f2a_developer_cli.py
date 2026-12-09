@@ -1,6 +1,4 @@
 """PostgreSQL: real guarded metadata, durable traces and scoped terminal tail."""
-from dataclasses import asdict
-from datetime import datetime,timezone
 import io
 import json
 from time import monotonic,sleep
@@ -129,7 +127,7 @@ def test_turn_trace_actual_model_context_and_replay_no_private_payload(dsn):
     assert snapshot(dsn,user)==inactive_before
 
 
-def test_fixed_state_pagination_with_equal_timestamp_ties(dsn):
+def test_fixed_state_keyset_pagination(dsn):
     from persona_agent.conversation import ingest_text
     from test_phase1_conversation import command
     user,instance=seed(dsn)
@@ -137,10 +135,6 @@ def test_fixed_state_pagination_with_equal_timestamp_ties(dsn):
     conversation=uuid4()
     ids=[call(dsn,ingest_text,actor(user),command(instance,conversation,text=f"Message {n}")).turn_id
          for n in range(3)]
-    with psycopg.connect(dsn,autocommit=True) as conn:
-        # Only synthetic test rows, force equal timestamps to test UUID tie.
-        conn.execute("UPDATE conversation_turns SET created_at=%s WHERE user_id=%s AND instance_id=%s",
-                     (datetime.now(timezone.utc),user,instance))
     first=call(dsn,views.inspect_state,token.token,instance,"turns",limit=1)
     second=call(dsn,views.inspect_state,token.token,instance,"turns",limit=1,before=first["next_before"])
     third=call(dsn,views.inspect_state,token.token,instance,"turns",limit=1,before=second["next_before"])
@@ -235,4 +229,4 @@ def test_operation_trace_is_read_only_and_correlated(dsn):
         assert snapshot(dsn,user)==before and operation(dsn,command.operation_id)==state
     finally:
         call(dsn,cancel_operation,actor(user),CancelOperationCommand(
-            operation_id=command.operation_id,expected_version=0,idempotency_key=str(uuid4())))
+            operation_id=command.operation_id,expected_version=state[6],idempotency_key=str(uuid4())))

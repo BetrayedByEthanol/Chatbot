@@ -113,4 +113,5 @@ def respond_to_user_text(
     dispatched("MODEL")  # dispatch path, not proof of an inference call
     return respond_to_text(connection,actor,turn_id,gateway,
                            adaptive_meaning_change=True,adaptive_goal_dialogue=True,
-                           adaptive_procedure_guidance=True,diagnostic_span=span)
+                           adaptive_procedure_guidance=True,
+                           **({"diagnostic_span":span} if span is not None else {}))

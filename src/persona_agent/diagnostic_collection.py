@@ -10,6 +10,8 @@ credential, exception, prompt or model reasoning fields can enter the sink.
 from dataclasses import dataclass
 from uuid import UUID
 
+from psycopg.rows import dict_row
+
 from .diagnostics import (
     DiagnosticBuffer,DiagnosticCode,DiagnosticDomain,DiagnosticEvent,
     DiagnosticOutcome,DiagnosticPage,DiagnosticReason,DiagnosticRecord,DiagnosticRoute,Severity,
@@ -45,7 +47,7 @@ def collect_diagnostics(connection,actor,instance_id,buffer,*,limit=100):
         raise ValueError("invalid diagnostic buffer")
     batch=buffer._collection_batch(actor.user_id,instance_id,limit)
     with connection.transaction():
-        with connection.cursor() as cur:
+        with connection.cursor(row_factory=dict_row) as cur:
             cur.execute("SET LOCAL lock_timeout='2s'")
             cur.execute("SET LOCAL statement_timeout='5s'")
             cur.execute("SELECT 1 FROM persona_instances WHERE user_id=%s AND id=%s",
@@ -62,7 +64,7 @@ def collect_diagnostics(connection,actor,instance_id,buffer,*,limit=100):
                 """SELECT last_sequence FROM diagnostic_collection_scopes
                    WHERE user_id=%s AND instance_id=%s FOR UPDATE""",
                 (actor.user_id,instance_id))
-            sequence=cur.fetchone()[0]
+            sequence=cur.fetchone()["last_sequence"]
             cur.execute(
                 """DELETE FROM collected_diagnostics WHERE user_id=%s AND instance_id=%s
                    AND expires_at<=clock_timestamp()""",(actor.user_id,instance_id))
