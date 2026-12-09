@@ -187,7 +187,7 @@ class AuthenticatedTextApplication:
                 if request.action=="approve_inspection":
                     from .inspection_consent import approve_inspection_grant
                     grant=approve_inspection_grant(conn,envelope.token.get_secret_value(),request)
-                    observe(DiagnosticCode.CONSENT_GRANTED,
+                    observe(DiagnosticCode.CONSENT_APPROVAL_RECORDED,
                             reason=DiagnosticReason.REPLAYED if grant.replayed else DiagnosticReason.COMPLETED)
                     return {"type":"inspection_consent","grant_id":str(grant.grant_id),
                             "expires_at":grant.expires_at.isoformat(),

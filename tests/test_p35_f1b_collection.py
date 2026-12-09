@@ -1,5 +1,5 @@
 """PostgreSQL collection tests using independent bounded producer buffers."""
-from dataclasses import replace
+from datetime import datetime,timedelta,timezone
 from uuid import uuid4
 
 import pytest
@@ -40,6 +40,14 @@ def collect(dsn,user,instance,buffer,**kwargs):
 def test_shared_collection_scope_filters_cap_and_no_runtime_mutation(dsn,monkeypatch):
     import persona_agent.diagnostic_collection as module
     monkeypatch.setattr(module,"SCOPE_CAPACITY",3)
+    import persona_agent.diagnostics as diagnostics
+    class Clock:
+        current=datetime.now(timezone.utc)
+        @classmethod
+        def now(cls,zone):
+            cls.current+=timedelta(milliseconds=1)
+            return cls.current
+    monkeypatch.setattr(diagnostics,"datetime",Clock)
     user,instance,alternate=seed(dsn,two=True)
     foreign,other=seed(dsn)
     token=credential(dsn,user,instance)

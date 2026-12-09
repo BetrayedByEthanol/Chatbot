@@ -157,7 +157,9 @@ def test_approved_inactive_inspection_and_operator_withdrawal(dsn):
     assert access(dsn,credential,instance)
     gateway=FakeGateway()
     host=AuthenticatedTextApplication(dsn,gateway)
+    other_app=call(dsn,issue_application_session,operator(user),other,2)
     revoke={"token":app.token,"request":{"action":"revoke_inspection","grant_id":str(grant.grant_id)}}
+    assert host.handle(json.dumps({**revoke,"token":other_app.token}).encode())["code"]=="NOT_AUTHORIZED"
     assert host.handle(json.dumps(revoke).encode())["type"]=="inspection_consent_revoked"
     # This one action is withdrawal-only; the old app bearer remains unable
     # to access chat or approve a new grant on the inactive instance.

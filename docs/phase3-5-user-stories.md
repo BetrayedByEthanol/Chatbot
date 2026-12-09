@@ -251,7 +251,7 @@ As an operator, I want reproducible evidence that diagnostics and administration
 
 ## P3.5-F1 candidate evidence (9 December 2026)
 
-[First bounded F1 slice](p35-f1-inspection-observability.md) implements scoped inspection credentials, metadata audit, bounded telemetry and application instrumentation. US-145/146 criteria remain pending tested-head evidence; no story/exit promotion. Private payload access, export, administrative mutation and broader owner instrumentation remain gated.
+[First bounded F1 slice](p35-f1-inspection-observability.md) merged #250, exact tested head Phase 0/1 CI PASS. [F1b candidate](p35-f1b-consent-collection.md) adds precise authenticated user consent, withdrawal and expiry fencing, category-specific read/export/capture permissions, bounded shared metadata collection and cleanup. Candidate tests/acceptance pending; no story/exit promotion. Actual private payload access/capture/export, administrative mutation, host integration and broader owner instrumentation remain gated by respective owner-path work.
 
 ## Evidence and status maintenance
 
