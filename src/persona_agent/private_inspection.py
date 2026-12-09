@@ -8,7 +8,6 @@ or superseded private values as a fallback. This is not a general transcript
 privacy classifier: authorized eligible user text can itself contain secrets.
 """
 from dataclasses import dataclass
-from datetime import datetime,timezone
 from uuid import UUID
 
 from .application_contracts import InspectionContent
@@ -20,7 +19,7 @@ from .memory_read_policy import (
     eligible_record_sql,eligible_episode_source_sql,summary_range_current_sql,
 )
 from .cognitive_lineage import reflection_lineage_current_sql
-from .affect_lineage import fence_with_expiry,projection_current
+from .affect_lineage import fence_with_expiry
 from .runtime import PermissionDenied
 
 
@@ -261,7 +260,7 @@ def _relationship(cur,identity,fence,limit,now):
             "semantics":"recorded interactions and explicit preferences, not inferred attachment"}
 
 
-def _run_steps(cur,identity,run_id):
+def _run_steps(cur,identity,run_id,*,include_content=True):
     from .procedure_run_state import _verified_step_current
     from .procedure_runtime_branch import branch_state
     cur.execute(
@@ -285,7 +284,7 @@ def _run_steps(cur,identity,run_id):
         verified=_verified_step_current(cur,run,row)
         steps.append({**{k:row[k] for k in ("position","executor","status","version","last_step_event_id","evidence_current")},
             "independently_verified":verified,
-            "content":{k:row[k] for k in ("step_id","instruction","success_test")} if run["evidence_current"] else None})
+            "content":{k:row[k] for k in ("step_id","instruction","success_test")} if include_content and run["evidence_current"] else None})
     return {"run":{k:run[k] for k in ("run_id","version","status","template_id","template_version",
                                     "variant_id","variant_revision","evidence_current")},
             "branch_state":branch,"steps":steps,"truncated":len(rows)>20,
