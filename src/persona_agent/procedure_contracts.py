@@ -278,18 +278,55 @@ class ReviewProcedureContributionCommand(ProcedureUserCommand):
     method_quote:str=Field(min_length=1,max_length=800)
     reason:str=Field(min_length=10,max_length=800)
     obstacle_context_sha256:str|None=Field(default=None,pattern=r"^[0-9a-f]{64}$")
+    decision:Literal["ACCEPT","RETIRE"]="ACCEPT"
 
     @model_serializer(mode="wrap")
     def serialize_obstacle_pin(self,handler):
         data=handler(self)
         if self.obstacle_context_sha256 is None:
             data.pop("obstacle_context_sha256",None)
+        if self.decision=="ACCEPT":
+            data.pop("decision",None)
         return data
 
     @model_validator(mode="after")
     def review_shape(self):
         if not all(v.strip() for v in (self.goal_quote,self.method_quote,self.reason)):
             raise ValueError("procedure contribution review requires exact quotes and reason")
+        if self.decision=="RETIRE" and (self.expected_previous_review_id is None
+                                        or self.obstacle_context_sha256 is not None):
+            raise ValueError("retirement requires an existing review and no positive context pin")
+        return self
+
+
+class ReviewTaskMethodContributionCommand(ProcedureUserCommand):
+    """Exact Task-bound revised standalone AGENT method; no strategy invented."""
+    run_id:UUID
+    expected_run_version:int=Field(ge=1)
+    task_id:UUID
+    expected_task_version:int=Field(ge=1)
+    goal_id:UUID
+    expected_goal_version:int=Field(ge=1)
+    variant_id:UUID
+    expected_variant_revision:int=Field(ge=2)
+    method_sha256:str=Field(pattern=r"^[0-9a-f]{64}$")
+    expected_previous_review_id:UUID|None=None
+    decision:Literal["ACCEPT","RETIRE"]="ACCEPT"
+    goal_quote:str=Field(min_length=1,max_length=600)
+    task_quote:str=Field(min_length=1,max_length=600)
+    method_quote:str=Field(min_length=1,max_length=800)
+    reason:str=Field(min_length=10,max_length=800)
+    obstacle_context_sha256:str|None=Field(default=None,pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def review_shape(self):
+        if not all(v.strip() for v in (self.goal_quote,self.task_quote,self.method_quote,self.reason)):
+            raise ValueError("Task method review requires exact quotes and reason")
+        if self.decision=="ACCEPT" and self.obstacle_context_sha256 is None:
+            raise ValueError("Task method acceptance requires exact obstacle context")
+        if self.decision=="RETIRE" and (self.expected_previous_review_id is None
+                                        or self.obstacle_context_sha256 is not None):
+            raise ValueError("retirement requires an existing review and no positive context pin")
         return self
 
 
@@ -310,12 +347,34 @@ class ProcedureContributionView(BaseModel):
     goal_version:int|None
     selection_id:UUID|None
     latest_review_id:UUID|None=None
+    reviewed_selection_id:UUID|None=None
     reviewed_report_id:UUID|None=None
     latest_goal_report_id:UUID|None=None
+    latest_decision:Literal["ACCEPT","RETIRE"]|None=None
     obstacle_context_sha256:str|None=None
     obstacles:tuple[ProcedureObstacleEvidence,...]=Field(default=(),max_length=16)
     obstacle_context_available:bool=True
     state:Literal["NOT_REQUIRED","UNREVIEWED","CURRENT","REASSESSMENT_REQUIRED"]
+    dispatch_authorized:Literal[False]=False
+
+
+class TaskMethodContributionView(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    run_id:UUID
+    run_version:int=Field(ge=1)
+    task_id:UUID
+    task_version:int=Field(ge=1)
+    goal_id:UUID
+    goal_version:int=Field(ge=1)
+    variant_id:UUID
+    variant_revision:int=Field(ge=2)
+    method_sha256:str
+    latest_review_id:UUID|None=None
+    latest_decision:Literal["ACCEPT","RETIRE"]|None=None
+    obstacle_context_sha256:str|None=None
+    obstacles:tuple[ProcedureObstacleEvidence,...]=Field(default=(),max_length=16)
+    obstacle_context_available:bool=True
+    state:Literal["UNREVIEWED","CURRENT","REASSESSMENT_REQUIRED"]
     dispatch_authorized:Literal[False]=False
 
 
@@ -325,7 +384,7 @@ class ProcedureChangeResult(BaseModel):
     revision: int = Field(ge=1)
     event_id: UUID
     action: Literal["SHARED_VERSION_PUBLISHED", "PERSONAL_VARIANT_CREATED", "PERSONAL_VARIANT_REVISED",
-                    "PROCEDURE_CONTRIBUTION_REVIEWED"]
+                    "PROCEDURE_CONTRIBUTION_REVIEWED","TASK_METHOD_CONTRIBUTION_REVIEWED"]
     replayed: bool = False
 
 

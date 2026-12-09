@@ -92,3 +92,32 @@ def test_task_bound_method_schema_preserves_absent_strategy_and_review_links(bin
                    {"contribution_review_id":uuid4()},{"run_version":None}):
         with pytest.raises(ValueError):
             SemanticMethodStep.model_validate({**source,**change})
+
+def test_revised_task_private_method_can_have_exact_review_without_selected_strategy():
+    ctx=context()
+    source=ctx.items[0].method.model_dump()
+    source.update(binding="TASK_PRIVATE",task_id=uuid4(),run_id=uuid4(),run_version=1,
+                  strategy_id=None,selection_id=None,intended_contribution=None,
+                  strategy_approach=None,contribution_state="CURRENT",contribution_review_id=uuid4())
+    method=SemanticMethodStep.model_validate(source)
+    assert method.selection_id is None and method.contribution_review_id
+    for changes in ({"contribution_review_id":None},{"variant_revision":1},{"selection_id":uuid4()}):
+        with pytest.raises(ValueError):
+            SemanticMethodStep.model_validate(source|changes)
+
+
+def test_historical_task_method_requires_review_and_completion_identity():
+    source=context().items[0].method.model_dump()
+    source.update(binding="TASK_PRIVATE",task_id=uuid4(),run_id=uuid4(),run_version=3,
+                  variant_revision=2,strategy_id=None,selection_id=None,
+                  intended_contribution=None,strategy_approach=None,
+                  contribution_state="HISTORICAL_CURRENT",contribution_review_id=uuid4(),
+                  contribution_completion_id=uuid4())
+    method=SemanticMethodStep.model_validate(source)
+    assert method.contribution_state=="HISTORICAL_CURRENT"
+    assert method.contribution_completion_id==source["contribution_completion_id"]
+    for change in ({"contribution_completion_id":None},{"contribution_review_id":None},
+                   {"variant_revision":1},{"contribution_state":"CURRENT"},
+                   {"binding":"GOAL_PRIVATE"},{"run_id":None}):
+        with pytest.raises(ValueError):
+            SemanticMethodStep.model_validate(source|change)

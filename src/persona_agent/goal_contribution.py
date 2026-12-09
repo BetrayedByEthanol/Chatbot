@@ -96,6 +96,51 @@ def _pins_current(cur,parent,ids,*,require_latest=True):
         for r in rows)
 
 
+def _edge_scope_inventory(cur,parent):
+    """Bound only the new method-attribution inventory, not Goal-wide history."""
+    from .procedure_obstacle_context import MAX_OBSTACLES,_scope as method_scope
+    cur.execute(
+        """SELECT g.evidence_id,g.goal_version,g.source_conversation_id,g.source_turn_id,
+                  e.event_type,e.trust_level,e.payload
+           FROM goal_evidence g JOIN events e ON e.event_id=g.event_id
+             AND e.user_id=g.user_id AND e.instance_id=g.instance_id
+           WHERE g.goal_id=%s AND g.user_id=%s AND g.instance_id=%s
+             AND g.evidence_kind='OBSTACLE'
+             AND (e.payload ? 'affected_method' OR e.payload ? 'scope_approval_turn_id')
+           ORDER BY g.goal_version,g.evidence_id LIMIT %s""",(*_scope(parent),MAX_OBSTACLES+1))
+    rows=cur.fetchall()
+    if len(rows)>MAX_OBSTACLES:
+        return None
+    excluded=[]
+    unresolved=[]
+    for row in rows:
+        valid=_pins_current(cur,parent,(row["evidence_id"],),require_latest=False)
+        scope,_=method_scope(cur,parent,row,valid)
+        if scope=="AFFECTED_METHOD":
+            excluded.append(row["evidence_id"])
+        else:
+            unresolved.append(row["evidence_id"])
+    return excluded,unresolved
+
+
+def _edge_pins_current(cur,parent,ids):
+    inventory=_edge_scope_inventory(cur,parent)
+    if inventory is None:
+        return False
+    excluded,unresolved=inventory
+    # Loss of previously excluded attribution can make an older report
+    # relevant again, even if a newer ordinary report exists.
+    if any(eid not in ids for eid in unresolved):
+        return False
+    cur.execute(
+        """SELECT evidence_id FROM goal_evidence WHERE goal_id=%s AND user_id=%s
+           AND instance_id=%s AND NOT (evidence_id=ANY(%s::uuid[]))
+           ORDER BY goal_version DESC,evidence_id LIMIT 1""",(*_scope(parent),excluded))
+    latest=cur.fetchone()
+    return (latest is None or latest["evidence_id"] in ids) and _pins_current(
+        cur,parent,ids,require_latest=False)
+
+
 def _material_changed(cur,row,child,parent,*,contextual=True):
     # Parent evidence, reviewed outcome or strategy selection after the
     # review can change the contribution's suitability. Selecting a child
@@ -104,10 +149,14 @@ def _material_changed(cur,row,child,parent,*,contextual=True):
     # Terminal status cannot silently revive after reopen.
     scope=_scope(parent)
     version=row["reviewed_parent_version"]
+    inventory=_edge_scope_inventory(cur,parent) if contextual else ([],[])
+    if inventory is None:
+        return True
+    excluded,_=inventory
     cur.execute(
         """SELECT (%s AND (
               EXISTS(SELECT 1 FROM goal_evidence WHERE goal_id=%s AND user_id=%s
-                   AND instance_id=%s AND goal_version>%s)
+                   AND instance_id=%s AND goal_version>%s AND NOT (evidence_id=ANY(%s::uuid[])))
            OR EXISTS(SELECT 1 FROM goal_outcome_assessments WHERE goal_id=%s AND user_id=%s
                    AND instance_id=%s AND goal_version>%s)))
            OR EXISTS(SELECT 1 FROM goal_strategy_selections WHERE goal_id=%s AND user_id=%s
@@ -119,7 +168,7 @@ def _material_changed(cur,row,child,parent,*,contextual=True):
            OR EXISTS(SELECT 1 FROM goal_strategy_selections WHERE goal_id=%s AND user_id=%s
                    AND instance_id=%s AND goal_version>%s)
            AS changed""",
-        (contextual,*scope,version,*scope,version,*scope,version,*scope,version,
+        (contextual,*scope,version,excluded,*scope,version,*scope,version,*scope,version,
          *_scope(child),row["reviewed_child_version"],*_scope(child),row["reviewed_child_version"]))
     return cur.fetchone()["changed"]
 
@@ -158,7 +207,7 @@ def contribution_review_state(cur,child,parent):
         or row["child_signature"]!=_signature(child)
         or not _quotes_match(row,child,parent)
         or _material_changed(cur,row,child,parent)
-        or not _pins_current(cur,parent,row["parent_evidence_ids"])):
+        or not _edge_pins_current(cur,parent,row["parent_evidence_ids"])):
         return "REASSESSMENT_REQUIRED",rid
     return "CURRENT",rid
 
@@ -253,7 +302,7 @@ def review_goal_contribution(connection,actor,command:ReviewGoalContributionComm
             origin_current=(_goal_source_current(cur,child) if child["creation_authority"]=="USER_APPROVED"
                             else delegated_original_issue(cur,child,parent) is None)
             if (decision!="ELIGIBLE" or not origin_current
-                or not _pins_current(cur,parent,row["parent_evidence_ids"])):
+                or not _edge_pins_current(cur,parent,row["parent_evidence_ids"])):
                 raise VersionConflict("contribution evidence requires reassessment")
             state,_=contribution_review_state(cur,{**child,"version":version},parent)
             if state!="CURRENT":

@@ -36,7 +36,8 @@ class SemanticMethodStep(BaseModel):
     selection_id:UUID|None=None
     contribution_review_id:UUID|None=None
     reviewed_report_id:UUID|None=None
-    contribution_state:Literal["NOT_REQUIRED","UNREVIEWED","CURRENT","REASSESSMENT_REQUIRED"]
+    contribution_completion_id:UUID|None=None
+    contribution_state:Literal["NOT_REQUIRED","UNREVIEWED","CURRENT","REASSESSMENT_REQUIRED","HISTORICAL_CURRENT"]
     intended_contribution:str|None=Field(default=None,min_length=1,max_length=600)
     strategy_approach:str|None=Field(default=None,min_length=1,max_length=600)
     title:str=Field(min_length=1,max_length=160)
@@ -63,16 +64,29 @@ class SemanticMethodStep(BaseModel):
     def exact_binding(self):
         if (self.variant_id is None)!=(self.variant_revision is None):
             raise ValueError("method variant identity incomplete")
+        if (self.contribution_completion_id is not None)!=(self.contribution_state=="HISTORICAL_CURRENT"):
+            raise ValueError("historical contribution requires exact completion identity")
+        if self.contribution_state=="HISTORICAL_CURRENT" and (
+                self.binding!="TASK_PRIVATE" or self.variant_revision is None
+                or self.variant_revision<2 or self.contribution_review_id is None):
+            raise ValueError("historical contribution requires revised Task method review")
         linked=(self.strategy_id,self.selection_id,self.intended_contribution,self.strategy_approach)
         if self.binding=="GOAL_PRIVATE":
             if self.variant_id is None or any(x is None for x in linked):
                 raise ValueError("Goal-private method requires exact strategy and variant")
         elif (self.task_id is None or self.run_id is None or self.run_version is None
               or any(x is not None for x in linked)
-              or self.contribution_state!="NOT_REQUIRED"
-              or self.contribution_review_id is not None or self.reviewed_report_id is not None
               or (self.binding=="TASK_SHARED")!=(self.variant_id is None)):
             raise ValueError("Task-bound method must not invent a Goal-private link")
+        elif self.binding=="TASK_SHARED" or self.variant_revision==1:
+            if (self.contribution_state!="NOT_REQUIRED" or self.contribution_review_id is not None
+                    or self.reviewed_report_id is not None):
+                raise ValueError("unchanged Task-bound method does not require revised-method review")
+        elif (self.contribution_state in ("NOT_REQUIRED","UNREVIEWED")
+              and (self.contribution_review_id is not None or self.reviewed_report_id is not None)):
+            raise ValueError("Task method review identity has no matching state")
+        elif self.contribution_state=="CURRENT" and self.contribution_review_id is None:
+            raise ValueError("current Task method requires exact review identity")
         return self
 
 
@@ -276,6 +290,8 @@ def messages(context:SemanticPlanContext)->tuple[ModelMessage,...]:
         "Honor DEFER_PURSUIT without pressure; clarify conditional, stale or conflicting evidence rather "
         "than adding work. If blocks_positive_advice is true, use NEEDS_CLARIFICATION. "
         "SUFFICIENT_FOR_NOW is advisory structural coverage, not a certificate of real-world feasibility. "
+        "HISTORICAL_CURRENT is exact completed Task-method contribution evidence, not current execution "
+        "eligibility or new permission. Do not treat it as a grant or infer parent achievement. "
         "Assess feasibility conservatively: unknown resources, unconfirmed preconditions, blocked steps, "
         "unresolved choices or missing permissions are not evidence of feasibility. "
         "For assessment_scope METHOD, SUFFICIENT_FOR_NOW means this method is suitable for human review, "

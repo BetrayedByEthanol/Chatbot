@@ -1353,3 +1353,202 @@ def test_linked_method_live_selection_withdrawal_after_claim(dsn,monkeypatch,rev
             assert _read_authorized_execution(cur,lease)[1]==approved.max_words
     invalidate(dsn,user,instance,saved,"EXPIRE")
     _f123_assert_execution_revoked(dsn,user,approved,lease)
+
+# F12.4: contribution review is a distinct owner decision, not a P2 grant.
+def test_revised_standalone_task_method_requires_exact_review_and_live_proof(dsn,monkeypatch):
+    from psycopg.rows import dict_row
+    import test_phase3_goals as goals
+    from test_phase3_runs import published,start_command
+    from test_phase3_tasks import make_goal,make_task
+    from test_phase3_agent_operations import configured_pool,agent_method
+    from test_goal_dependency_readiness import version
+    from test_goal_planning import plan
+    from persona_agent.procedure_state import (create_personalized_approach,
+        publish_shared_procedure,revise_personalized_approach)
+    from persona_agent.procedure_run_state import start_procedure_run
+    from persona_agent.procedure_contracts import ReviewTaskMethodContributionCommand
+    from persona_agent.procedure_task_contribution import (
+        read_task_method_contribution,review_task_method_contribution,
+    )
+    from persona_agent.procedure_contribution import procedure_revision_issue
+    from persona_agent.procedure_agent_state import _read_authorized_execution
+    from persona_agent.runtime import VersionConflict
+    from workflow_evidence_helpers import link_memory,invalidate
+
+    _close_fixture_turns(dsn,monkeypatch)
+    definition=agent_method()
+    user,persona,instance,conv,template=published(dsn,defined=definition)
+    configured_pool(dsn)
+    goal=make_goal(dsn,user,instance,conv)
+    variant=procedure_fixtures.variant_command(dsn,user,instance,conv,template,1)
+    call(dsn,create_personalized_approach,user_actor(user),variant)
+    changed=definition.model_copy(update={"steps":(definition.steps[0].model_copy(update={
+        "instruction":"Analyze the updated local input and count words"}),)})
+    call(dsn,publish_shared_procedure,user_actor(user),procedure_fixtures.publication(
+        dsn,user,persona,instance,conv,template,1,changed))
+    call(dsn,revise_personalized_approach,user_actor(user),procedure_fixtures.revise_command(
+        dsn,user,instance,conv,variant.variant_id,1,2))
+    task,_,_=make_task(dsn,user,instance,conv,goal,version(dsn,user,instance,goal),
+                        executor="AGENT",capability=SLOW_TOOL,title="Inspect revised input")
+    run=start_command(dsn,user,instance,conv,template,version=2,
+                      variant=variant.variant_id,revision=2,task=task)
+    call(dsn,start_procedure_run,user_actor(user),run)
+    # A separately approved shared method is immutable, not implicitly
+    # revised by the newer publication or the private revision.
+    other,_,_=make_task(dsn,user,instance,conv,goal,version(dsn,user,instance,goal),
+                         executor="AGENT",capability=SLOW_TOOL,title="Inspect independent input")
+    shared=start_command(dsn,user,instance,conv,template,version=1,task=other)
+    call(dsn,start_procedure_run,user_actor(user),shared)
+    def issue(r):
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            with conn.transaction(),conn.cursor(row_factory=dict_row) as cur:
+                return procedure_revision_issue(cur,user,instance,r,goal)
+    def view():
+        return call(dsn,read_task_method_contribution,user_actor(user),instance,run.run_id)
+    def command(decision="ACCEPT",**changes):
+        v=view()
+        text="I reviewed the exact Task-bound method against the agreed goal."
+        src=goals.turn(dsn,user,instance,conv,text)
+        fields=dict(instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+            conversation_id=conv,evidence_turn_id=src.turn_id,evidence_quote=text,
+            run_id=v.run_id,expected_run_version=v.run_version,
+            task_id=v.task_id,expected_task_version=v.task_version,
+            goal_id=v.goal_id,expected_goal_version=v.goal_version,
+            variant_id=v.variant_id,expected_variant_revision=v.variant_revision,
+            method_sha256=v.method_sha256,expected_previous_review_id=v.latest_review_id,
+            decision=decision,goal_quote="Balanced meals",task_quote="Inspect revised input",
+            method_quote=changed.steps[0].instruction,
+            reason="I explicitly reviewed this method for the approved Task contribution.",
+            obstacle_context_sha256=v.obstacle_context_sha256 if decision=="ACCEPT" else None)
+        return ReviewTaskMethodContributionCommand(**(fields|changes))
+    def approve(cmd):
+        return procedure_fixtures.approve(dsn,user,instance,cmd)
+    def submit(cmd):
+        return call(dsn,review_task_method_contribution,user_actor(user),cmd)
+    assert view().state=="UNREVIEWED"
+    assert issue(run.run_id)=="PROCEDURE_CONTRIBUTION_REVIEW"
+    assert issue(shared.run_id) is None
+    original=plan(dsn,user,instance,goal).snapshot.procedure_work_sha256
+    with pytest.raises(PermissionDenied):
+        submit(command())
+    with pytest.raises(VersionConflict,match="binding or version"):
+        submit(approve(command(task_id=other)))
+    with pytest.raises(VersionConflict,match="exact Goal, Task"):
+        submit(approve(command(task_quote="Not in the approved task")))
+    first=approve(command())
+    accepted=submit(first)
+    assert submit(first).replayed
+    assert view().latest_review_id==accepted.event_id and view().state=="CURRENT"
+    assert issue(run.run_id) is None
+    assert plan(dsn,user,instance,goal).snapshot.procedure_work_sha256!=original
+    assert check(dsn,"SELECT count(*) FROM operations WHERE user_id=%s",(user,))==[(0,)]
+    stale=approve(command())
+    retirement=approve(command("RETIRE"))
+    retired=submit(retirement)
+    assert submit(retirement).replayed
+    assert view().latest_review_id==retired.event_id and view().latest_decision=="RETIRE"
+    assert issue(run.run_id)=="PROCEDURE_CONTRIBUTION_REVIEW"
+    with pytest.raises(VersionConflict,match="review head changed"):
+        submit(stale)
+    saved=link_memory(dsn,user,instance,conv,retirement.approval_turn_id)
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    assert issue(run.run_id)=="PROCEDURE_CONTRIBUTION_REVIEW"
+    assert issue(shared.run_id) is None
+    renewed=approve(command())
+    submit(renewed)
+    assert view().state=="CURRENT"
+    saved=link_memory(dsn,user,instance,conv,renewed.approval_turn_id)
+    grant=prepare_approval(dsn,user,instance,conv,run.run_id)
+    call(dsn,authorize_background_agent_step,user_actor(user),grant)
+    ready(dsn,user,instance)
+    assert check(dsn,"SELECT decision,reason FROM background_alignment_task_checks WHERE user_id=%s AND task_id=%s",
+                 (user,task))==[("ELIGIBLE","VALIDATED")]
+    assert check(dsn,"SELECT decision,reason FROM background_alignment_task_checks WHERE user_id=%s AND task_id=%s",
+                 (user,other))==[("ELIGIBLE","VALIDATED")]
+    assert call(dsn,dispatch_one_background_step,producer(user),instance,1).operation_id==grant.operation_id
+    lease=_f123_claim(dsn,user,grant)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with conn.transaction(),conn.cursor(row_factory=dict_row) as cur:
+            assert _read_authorized_execution(cur,lease)[1]==grant.max_words
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    _f123_assert_execution_revoked(dsn,user,grant,lease)
+
+
+def test_recursive_contribution_gates_changed_branch_not_independent_sibling(dsn,monkeypatch):
+    from psycopg.rows import dict_row
+    import test_phase3_goals as goals
+    from test_goal_planning import create_planning_goal,contribution_command,accept_contribution
+    from test_goal_dependency_readiness import version
+    from test_phase3_tasks import make_task,make_goal
+    from test_phase3_runs import start_command
+    from test_mvp06d_strategy_research import select_command
+    from test_p3_f123_method_obstacle_evidence import record_scope
+    from persona_agent.goal_state import select_goal_strategy,list_goals
+    from persona_agent.procedure_run_state import start_procedure_run
+    from persona_agent.procedure_agent_state import _read_authorized_execution
+    from persona_agent.operation_control import acknowledge_cancel
+    from persona_agent.runtime import VersionConflict
+    from workflow_evidence_helpers import link_memory,invalidate
+
+    user,instance,conv,root,template,_,_,methods=_f123_method_fixture(dsn,monkeypatch,(2,))
+    variant,root_task,_=methods[0]
+    child=create_planning_goal(dsn,user,instance,conv,"inspect damaged part",parent=root)
+    accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,root,child))
+    grand=create_planning_goal(dsn,user,instance,conv,"inspect bracket",parent=child)
+    accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,child,grand))
+    leaf=create_planning_goal(dsn,user,instance,conv,"inspect screws",parent=grand)
+    accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,grand,leaf))
+    sibling=create_planning_goal(dsn,user,instance,conv,"prepare tools",parent=root)
+    accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,root,sibling))
+    independent=make_goal(dsn,user,instance,conv)
+    before={g.goal_id:(g.desired_outcome,g.success_criterion) for g in
+            call(dsn,list_goals,user_actor(user),instance)}
+    def alignment(gid):
+        return goals.alignment_projection(dsn,user,instance,gid)[:2]
+    assert all(alignment(g)==("ELIGIBLE","VALIDATED") for g in (root,child,grand,leaf,sibling,independent))
+    report,_=record_scope(dsn,user,instance,conv,root,variant)
+    saved=link_memory(dsn,user,instance,conv,report.approval_turn_id)
+    assert all(alignment(g)==("ELIGIBLE","VALIDATED") for g in (child,grand,leaf,sibling))
+    work={}
+    for gid in (leaf,sibling,independent):
+        task,_,_=make_task(dsn,user,instance,conv,gid,version(dsn,user,instance,gid),
+                           executor="AGENT",capability=SLOW_TOOL,title="Inspect approved local input")
+        run=start_command(dsn,user,instance,conv,template,version=2,task=task)
+        call(dsn,start_procedure_run,user_actor(user),run)
+        work[gid]=(task,run.run_id)
+    source=goals.turn(dsn,user,instance,conv,"Try planning meals on Sundays")
+    strategy,_=goals.strategy(dsn,user,instance,conv,source,grand,"Changed grandchild method")
+    call(dsn,select_goal_strategy,user_actor(user),select_command(
+        dsn,user,instance,conv,grand,strategy,version(dsn,user,instance,grand)))
+    assert alignment(grand)[0]==alignment(leaf)[0]=="REVIEW"
+    assert all(alignment(g)==("ELIGIBLE","VALIDATED") for g in (root,child,sibling,independent))
+    assert {g.goal_id:(g.desired_outcome,g.success_criterion) for g in
+            call(dsn,list_goals,user_actor(user),instance)}==before
+    grant=prepare_approval(dsn,user,instance,conv,work[sibling][1])
+    call(dsn,authorize_background_agent_step,user_actor(user),grant)
+    ready(dsn,user,instance)
+    assert check(dsn,"SELECT decision,reason FROM background_alignment_task_checks WHERE user_id=%s AND task_id=%s",
+                 (user,root_task))==[("REVIEW","PROCEDURE_CONTRIBUTION_REVIEW")]
+    assert check(dsn,"SELECT decision,reason FROM background_alignment_task_checks WHERE user_id=%s AND task_id=%s",
+                 (user,work[leaf][0]))==[("REVIEW","GOAL_LINEAGE_UNVERIFIED")]
+    for gid in (sibling,independent):
+        assert check(dsn,"SELECT decision,reason FROM background_alignment_task_checks WHERE user_id=%s AND task_id=%s",
+                     (user,work[gid][0]))==[("ELIGIBLE","VALIDATED")]
+    assert call(dsn,dispatch_one_background_step,producer(user),instance,1).operation_id==grant.operation_id
+    lease=_f123_claim(dsn,user,grant)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with conn.transaction(),conn.cursor(row_factory=dict_row) as cur:
+            assert _read_authorized_execution(cur,lease)[1]==grant.max_words
+    invalidate(dsn,user,instance,saved,"EXPIRE")
+    assert alignment(sibling)[0]=="REVIEW"
+    assert alignment(independent)==("ELIGIBLE","VALIDATED")
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with conn.transaction(),conn.cursor(row_factory=dict_row) as cur:
+            with pytest.raises(VersionConflict,match="Goal contribution"):
+                _read_authorized_execution(cur,lease)
+    assert check(dsn,"SELECT count(*) FROM procedure_agent_operation_results WHERE operation_id=%s",
+                 (grant.operation_id,))==[(0,)]
+    current=check(dsn,"SELECT version FROM operations WHERE operation_id=%s",(grant.operation_id,))[0][0]
+    call(dsn,cancel_operation,user_actor(user),CancelOperationCommand(
+        operation_id=grant.operation_id,expected_version=current,idempotency_key=uuid4().hex))
+    call(dsn,acknowledge_cancel,lease)

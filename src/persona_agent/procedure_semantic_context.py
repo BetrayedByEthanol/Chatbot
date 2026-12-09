@@ -12,6 +12,7 @@ from uuid import NAMESPACE_URL,uuid5
 from .goal_plan_semantics import MAX_ITEMS,SemanticMethodStep,SemanticPlanItem
 from .procedure_contribution import _selection,_selection_current,_latest,_required,_current
 from .procedure_state import _definition,_render_plan
+from .procedure_task_contribution import task_method_planning_state
 from .runtime import PermissionDenied,VersionConflict
 from .workflow_evidence import current,source_current
 
@@ -216,6 +217,14 @@ def method_items(cur,actor,goal,variant,*,remaining,run=None,tasks=()):
     review_state=("NOT_REQUIRED" if not required
         else "CURRENT" if _current(cur,variant,goal,selection,review)
         else "REASSESSMENT_REQUIRED" if review else "UNREVIEWED")
+    reviewed_report_id=review["reviewed_report_id"] if review else None
+    completion_id=None
+    task_review=(binding=="TASK_PRIVATE" and revision>=2
+                 and any(step.executor=="AGENT" for step in steps))
+    if task_review:
+        review_state,head,completion_id=task_method_planning_state(cur,actor,iid,run["run_id"],gid)
+        review_id=head["event_id"] if head else None
+        reviewed_report_id=head["payload"].get("reviewed_report_id") if head else None
     if run is not None:
         if run["steps_sha256"]!=digest or len(rows)!=len(steps):
             raise MethodContextUnavailable()
@@ -225,6 +234,14 @@ def method_items(cur,actor,goal,variant,*,remaining,run=None,tasks=()):
                 or any(row[k]!=getattr(step,k) for k in ("step_id","instruction","success_test","executor","capability"))):
                 raise MethodContextUnavailable()
             actual[step.step_id]=row
+    # Acceptance can precede explicit run FINISH. Only a fully resolved
+    # exact completed method may lose its execution-readiness blocker.
+    # An incomplete method, or one completed via a different run, cannot.
+    if (completion_id is not None and task.effective_completion
+        and task.completion_id==completion_id
+        and all(row["status"] in ("USER_CONFIRMED","VERIFIED") for row in actual.values())
+        and "LINKED_TASK_NOT_READY" in common_blockers):
+        common_blockers.remove("LINKED_TASK_NOT_READY")
     optional=definition.runtime_optional_step
     if optional is not None:
         common_blockers.append("RUNTIME_BRANCH_UNRESOLVED")
@@ -246,7 +263,7 @@ def method_items(cur,actor,goal,variant,*,remaining,run=None,tasks=()):
             variant_revision=revision,template_id=template_id,template_version=template_version,
             goal_version=goal["version"],strategy_id=variant["strategy_id"] if linked else None,
             selection_id=selection["selection_id"] if selection else None,contribution_review_id=review_id,
-            reviewed_report_id=review["reviewed_report_id"] if review else None,
+            reviewed_report_id=reviewed_report_id,contribution_completion_id=completion_id,
             contribution_state=review_state,intended_contribution=variant["intended_contribution"] if linked else None,
             strategy_approach=strategy["approach"] if strategy else None,title=definition.title,purpose=definition.purpose,
             applicability=definition.applicability,limitations=definition.limitations,
@@ -273,8 +290,15 @@ def method_items(cur,actor,goal,variant,*,remaining,run=None,tasks=()):
     # context across independently committed owner changes.
     if variant is not None:
         after=read_variant(cur,actor,iid,variant["variant_id"])
-        latest=_latest(cur,after) if _required(after) else None
-        if (after["current_revision"]!=revision or (latest["review_id"] if latest else None)!=review_id):
+        if task_review:
+            fresh_state,latest,fresh_completion=task_method_planning_state(cur,actor,iid,run["run_id"],gid)
+            latest_id=latest["event_id"] if latest else None
+            if fresh_state!=review_state or fresh_completion!=completion_id:
+                raise VersionConflict("Task method contribution context changed")
+        else:
+            latest=_latest(cur,after) if _required(after) else None
+            latest_id=latest["review_id"] if latest else None
+        if after["current_revision"]!=revision or latest_id!=review_id:
             raise VersionConflict("procedure method context changed")
     return tuple(items)
 
@@ -346,6 +370,13 @@ def procedure_work_pin(cur,actor,goal,*,remaining):
                 step_pins=[(s["step_id"],s["version"],s["status"],
                             str(s["last_step_event_id"]) if s["last_step_event_id"] else None,
                             s["evidence_current"]) for s in steps])
+            if (variant_id is not None and run["variant_goal_id"] is None
+                    and run["variant_revision"]>=2 and any(s["executor"]=="AGENT" for s in steps)):
+                state,head,completion_id=task_method_planning_state(cur,actor,iid,run["run_id"],goal["goal_id"])
+                pin.update(task_method_review_state=state,
+                           task_method_review_id=str(head["event_id"]) if head else None)
+                if completion_id is not None:
+                    pin["task_method_completion_id"]=str(completion_id)
         pins.append(pin)
     try:
         fresh=_run_rows(cur,goal,min(remaining,MAX_ITEMS))
@@ -353,6 +384,13 @@ def procedure_work_pin(cur,actor,goal,*,remaining):
         raise VersionConflict("Goal planning Procedure review budget exceeded") from exc
     if _pins(fresh)!=_pins(rows):
         raise VersionConflict("procedure run context changed")
+    for run,pin in zip(fresh,pins):
+        if "task_method_review_state" in pin:
+            state,head,completion_id=task_method_planning_state(cur,actor,iid,run["run_id"],goal["goal_id"])
+            if (state!=pin["task_method_review_state"]
+                    or (str(head["event_id"]) if head else None)!=pin["task_method_review_id"]
+                    or (str(completion_id) if completion_id else None)!=pin.get("task_method_completion_id")):
+                raise VersionConflict("Task method contribution context changed")
     # Compare heads too, without acquiring the variant's earlier lock.
     for variant_id,before in variants.items():
         variant=read_variant(cur,actor,iid,variant_id)
