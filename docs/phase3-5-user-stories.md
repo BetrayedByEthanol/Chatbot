@@ -1,0 +1,254 @@
+# Phase 3.5 — Supplemental debugging and administration user stories
+
+**Status:** Planned for the requested Phase 3.5 implementation checkpoint; new criteria unimplemented/unassessed. **Baseline:** main `83b50105dc1d171a80f669479978ea1b17dafb7e` (9 December 2026). [Phase 3.5 plan](phase3-5-plan.md) · [Roadmap](development-roadmap.md).
+
+18 supplemental stories PPA-US-145–162, deliberately after proposed TDEV 125–144. No canonical story is replaced, promoted, renumbered or moved; existing 124-row matrix and seven architectural phase exits remain intact. Priority P0 is within checkpoint, not original MVP. Authority: requested planning scope; detailed interface/engineering choices proposed for owner review. Existing confirmed architecture invariants remain binding. Do not infer formal architecture amendment, production deployment or TDEV/CRA approval. All stories require automated acceptance and explicit evidence before status changes. Existing partial foundations are reuse evidence, not completion of these criteria.
+
+| Work package | Supplemental IDs |
+|---|---|
+| P3.5-F1 | 145, 146 |
+| P3.5-F2 | 147, 148, 149, 150 |
+| P3.5-F3 | 152, 153, 154 |
+| P3.5-F4 | 155, 156 |
+| P3.5-F5 | 157, 158, 160, 161 |
+| P3.5-F6 | 151, 159 |
+| P3.5-F7 | 162 |
+| Total | 18 |
+
+### PPA-US-145 — Authorize scoped diagnostic and administrative access
+
+**Checkpoint:** P3.5-F1 · **Priority:** P0 · **Owner:** Shared Infrastructure / Authorization · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As a platform operator, I want separate user, observer, administrator and developer permissions so that inspection never becomes unrestricted access or execution authority.
+
+**Acceptance criteria**
+1. Server assigns authenticated actor, explicit user/instance scope, action permission and revocation state; deny unauthorized/cross-scope access for CLI and UI.
+2. Private content inspection/export requires separate grant; metadata defaults, sensitive read/denial/mutation audit is bounded and redacted.
+3. Inspect authorized inactive and selected instances without activation, presence update, persona computation or state mutation except diagnostic/audit access records.
+
+**Source trace / reuse:** 001, 004, 006, 009, 015; application_auth.py (reuse, not equivalence).
+
+### PPA-US-146 — Record structured and privacy-safe diagnostic events
+
+**Checkpoint:** P3.5-F1 · **Priority:** P0 · **Owner:** Shared Infrastructure / domain owners · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As a developer, I want filterable diagnostic logs with causal identifiers and observed decisions, so that I can diagnose runtime failures without storing private data by default.
+
+**Acceptance criteria**
+1. Record timestamp, severity, domain, event/trace/turn/operation/profile refs as applicable, outcome and bounded reason; distinguish diagnostic logs, durable events, audit and cognitive records.
+2. Support configurable levels ERROR/WARNING/INFO/DEBUG/TRACE and filtering; no secrets at any level, raw payload capture separate time-limited privilege, retention and deletion policy.
+3. Bound queue/sink/output and show dropped records; failed logging does not silently mutate domain state or block conversation; no new model inference for diagnostics.
+
+**Source trace / reuse:** 012, 015; observability.py; ARCH §12.
+
+### PPA-US-147 — Trace a conversation turn or operation end to end
+
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Conversation / Execution / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As a developer, I want a causal trace showing actual stages, context, model and tool decisions, owner commits and delivery, so that I can locate wrong decisions or latency.
+
+**Acceptance criteria**
+1. Trace by turn/response revision or operation, including related late cognition, proposal accept/reject/defer and event/outbox refs where instrumented.
+2. Expose known inclusion/exclusion, routing and gating reasons, measured durations and usage references; unknown/not recorded stays unknown.
+3. Read-only bounded query; no inference to invent explanation or fill every domain; redacted prompt inspection only with explicit privilege.
+
+**Source trace / reuse:** 012, 010; get_turn_trace/get_conversation_metrics.
+
+### PPA-US-148 — Inspect private cognitive and conversational state
+
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Memory / Cognitive / Emotion / Relationship / Conversation · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As an authorized developer or observer, I want to inspect the agent's state and how it changes, so that I can validate continuity, emotion and learning.
+
+**Acceptance criteria**
+1. Inspect current/recent turns, dialogue topics/threads, summaries/watermarks, memory types/source lineage/currentness, retrieval candidates when recorded, reflections and intentions, predictions and relationship.
+2. Distinguish baseline, persistent mood, immediate reaction, last recorded expressed affect and user estimate/confidence/expiry; no inference of hidden reasoning or verified user emotions.
+3. Scoped paginated read views include revision/time and unknown state; no extra inference or mutation, respect correction/deletion policy.
+
+**Source trace / reuse:** 001, 012; session_review.py and existing owners; ARCH §§19–20.
+
+### PPA-US-149 — Inspect goal, procedure and runtime execution state
+
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Goal / Task / Procedure / Execution / Runtime · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As a developer, I want to inspect the goal and task graph and operation lifecycle, so that I can diagnose stalled or rejected work.
+
+**Acceptance criteria**
+1. Show goal hierarchy/relationships, strategy selection/evidence, task dependencies and outcome qualification, procedure versions/run/step progress, currentness and known gate reasons.
+2. Show selection/mode/epoch, preparation and ALIGN findings, priorities, queue/lease/claim/checkpoint/retry status, tool result/effect and notification status where present.
+3. Inspection never claims or advances operations, completes tasks, changes presence or enables P2; inactive reads use explicit scope.
+
+**Source trace / reuse:** 002, 003, 007, 046, 048, 052, 054; goal_state.py, operation_scheduler.py.
+
+### PPA-US-150 — Provide a terminal-first developer CLI
+
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Developer tooling / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As a developer, I want live logs, traces and state commands with text and JSON output, so that I can debug before a graphical UI is available.
+
+**Acceptance criteria**
+1. Install one CLI entry point with doctor, debug --follow/filter, trace turn/operation, inspect domains/models/budgets, bounded pagination and actionable exit statuses.
+2. CLI queries existing shared inspection interfaces; no direct mutations or unrestricted SQL; explicit scope and identical redaction in JSON/text.
+3. Keep terminal review and injection harnesses isolated; optional dry-run/replay uses separate disposable state/fakes and no real side effects; no accidental reset of persistent runtime.
+
+**Source trace / reuse:** 011, 012; terminal-review-harnesses.md.
+
+### PPA-US-151 — Launch and manage a persistent local application safely
+
+**Checkpoint:** P3.5-F6 · **Priority:** P0 · **Owner:** Runtime Infrastructure / Persona Runtime · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As a local operator, I want reproducible startup, dependency health and controlled stop/restart, so that normal interaction and background work are not tied to a UI window.
+
+**Acceptance criteria**
+1. Launch/connect and report database, migrations, model provider, application and worker health; fail clearly without echoing credentials.
+2. Opening/closing user/admin clients is distinct from explicit presence, selection and application stop; inspect/launch admin never activates persona.
+3. Stop only owned processes with bounded graceful drain/checkpoint or explicit forced stop, preserve database and other workloads; restart restores state/config and does not repeat external effects.
+
+**Source trace / reuse:** 002, 003, 007, 011; application_host.py, run_terminal_review.sh (isolated harness only).
+
+### PPA-US-152 — Configure model providers and secure credentials
+
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Authorization · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As an administrator, I want to register local Ollama and OpenAI API providers with secure credentials, so that provider integration does not require code edits.
+
+**Acceptance criteria**
+1. Version provider configuration, endpoint, enabled state, timeout and opaque credential reference; create/rotate/revoke through confidential authorized path, never return or log raw key.
+2. Restrict endpoints and cloud destinations, prevent credential forwarding to unapproved origins; connection tests use bounded authorized synthetic data.
+3. Retain Ollama adapter behavior; implement provider-neutral OpenAI API adapter for agreed text/structured capabilities with normalized failures; fake-provider and real smoke evidence distinguished.
+
+**Source trace / reuse:** 009, 010; OllamaChatGateway; MODEL-REF-01 proposal.
+
+### PPA-US-153 — Register model profiles with explicit permitted workloads
+
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As an administrator, I want model capabilities, limits and allowed workloads configurable, so that an expensive cloud model can be restricted to tool creation.
+
+**Acceptance criteria**
+1. Create/list/update/enable/disable revisioned profiles referencing provider, model identifier, supported capabilities, context/output/concurrency limits and data policy.
+2. Allow multiple profiles against one provider/key; explicit allowlist covers conversation, short/long summarization, cognition, memory, goal/procedure/research/tool selection/development/code review and embeddings as implemented; unsupported workloads deny.
+3. A development-only OpenAI profile cannot receive conversation/summarization calls; local long-context summarizer can be distinct from primary conversation model; no development or tool authority from a profile.
+
+**Source trace / reuse:** 010, 008; MODEL-REF-01/02 proposals; TDEV 129/136 proposed dependencies.
+
+### PPA-US-154 — Route inference with versioned workload policies
+
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As an administrator, I want fixed, fallback, adaptive and disabled policies per workload, so that the best eligible model can be selected without hidden cloud use.
+
+**Acceptance criteria**
+1. Select only enabled profiles matching workload, capabilities, privacy and authority, with execution admission; fixed/fallback/disabled deterministic, adaptive restricted to measured eligible profiles or deterministic preference.
+2. Persona override may narrow global policy only; no silent cloud fallback, no extra mandatory inference, unavailable model fails/defer safely.
+3. Record requested workload, policy/profile revisions and selection reasons; queued/running work rechecks revocation and privacy before dispatch; configuration survives restart and changes do not silently rewrite past attribution.
+
+**Source trace / reuse:** 008, 009, 010, 012; MODEL-REF-02 proposal.
+
+### PPA-US-155 — Account for inference usage and context allocation
+
+**Checkpoint:** P3.5-F4 · **Priority:** P0 · **Owner:** Model Gateway / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As an administrator and developer, I want to inspect token usage and context composition by workload and model, so that I can measure costs and improve response performance.
+
+**Acceptance criteria**
+1. Normalize provider input/output and optional cache/reasoning token counts as available; distinguish actual/estimated/unknown, rate currency/version, latency and request/profile/operation correlation.
+2. Show per-turn context category allocation and limits, model/workload/instance totals, retries/failure usage; avoid double count on duplicate completion.
+3. No fabricated first-token latency or GPU/price metrics; usage metadata excludes raw prompts, credentials and provider reasoning content.
+
+**Source trace / reuse:** 008, 012; ModelReply lacks usage; observability.py.
+
+### PPA-US-156 — Configure and enforce model and operation budgets
+
+**Checkpoint:** P3.5-F4 · **Priority:** P0 · **Owner:** Execution / Authorization · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As an administrator, I want resource and token limits applied before dispatch, so that optional cognition and expensive tools cannot exhaust interactive capacity.
+
+**Acceptance criteria**
+1. Configure scoped global/provider/model/workload/instance/operation hard/soft limits, windows and reservations; most restrictive applicable hard cap governs.
+2. Reserve/reconcile/release atomically via existing Execution admission, including retry/crash/unknown usage; reject/defer over budget, preserve P0 capacity and existing P2 authority.
+3. Inspect configured vs measured/estimated use, quota alerts and denial reasons; concurrency tests prevent double charge/unsafe oversubscription; no new scheduler.
+
+**Source trace / reuse:** 007, 008, 009, 012; configure_resource_pool.
+
+### PPA-US-157 — Create and manage goals through an authorized administrative workflow
+
+**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Goal / Task / Authorization · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As an authorized user or administrator, I want to enter goals directly and review priorities and outcomes, so that I can manage the persona without awkward conversational commands.
+
+**Acceptance criteria**
+1. Present explicit objective, success criterion, scope, horizon/window, parent/priority and action preview; owner validates constraints and authorization.
+2. Use a reviewed typed administrative approval source with actor, evidence, exact approved action, expected version, receipt and audit; no fabricated conversational turn or platform role automatically authorizing a user objective. If approval incomplete, inert proposal and existing approval route.
+3. Create/approve goal, change permitted priority/status, inspect evidence and read back committed or pending result; stale/replay/unauthorized changes safe, strategies/tool permissions not implicitly authorized.
+
+**Source trace / reuse:** 006, 009, 046, 048, 051, 058; goal_state.py existing exact user confirmation.
+
+### PPA-US-158 — Manage persona and runtime configuration through typed owner commands
+
+**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Persona Runtime / domain owners / Authorization · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As an administrator, I want controlled configuration and operational actions, so that the running application can be managed without database editing.
+
+**Acceptance criteria**
+1. View/edit allowed persona configuration, model routing, budgets, tool enablement and authorized permissions through versioned owner contracts; stable identity/role changes require explicit approved configuration.
+2. Cancel or safely retry eligible task/operation through owner; unknown external effects require reconciliation, never force READY or bypass epoch/generation fence.
+3. Audit actor, action, scope, receipt and outcome; conflict/revocation/idempotency enforced. Inspection and administrative login cannot change presence; explicit lifecycle actions separate.
+
+**Source trace / reuse:** 002, 006, 007, 009, 104; operation_control.py, lifecycle.py.
+
+### PPA-US-159 — Provide a functional separate local administration UI
+
+**Checkpoint:** P3.5-F6 · **Priority:** P0 · **Owner:** Application / Administration · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As an administrator, I want a simple local UI for configuration, state and usage, so that I can manage the agent without using developer commands for routine work.
+
+**Acceptance criteria**
+1. Pages expose overview, conversation/trace, cognitive/memory/affect/relationship, goals/strategies/tasks/procedures, tools/operations, models/routing, budgets/audit using shared API.
+2. Authorized configuration and goal workflows display validation, exact action confirmation, stale conflict and accepted/pending outcome; no raw credential retrieval; private access explicit.
+3. Normal user chat stays separate, app/worker continue when admin UI closes, loopback/trusted transport only by default; no remote deployment claim or visual polish dependency.
+
+**Source trace / reuse:** 001, 006, 010, 012; application_host.py.
+
+### PPA-US-160 — Review and correct private state without bypassing evidence
+
+**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Memory / Cognitive / Emotion / Privacy · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As an authorized user or administrator, I want to review and request correction of memory, reflections and affect, so that inaccurate internal state can be resolved transparently.
+
+**Acceptance criteria**
+1. Show source, confidence status, revision and currentness; distinguish user fact, hypothesis, self-report, affect estimate and persona expression.
+2. Correction/invalidation/deletion request routes through appropriate owner with explicit authority, provenance and version; no arbitrary thought-as-fact or unreviewed persistent emotion editing.
+3. Respect retention/withdrawal and derived diagnostic access; report pending/incomplete propagation rather than claim erasure; no raw prompt or private dump published to public repo.
+
+**Source trace / reuse:** 001, 006, 015; ARCH §§19–20; CRA-13 proposed.
+
+### PPA-US-161 — Inspect and control operational health and capabilities
+
+**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Execution / Runtime / Tool Gateway · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As an operator, I want to review registered tools, worker status and operation outcomes and exercise safe controls, so that background failures can be diagnosed and contained.
+
+**Acceptance criteria**
+1. Inspect registry capabilities/permissions, operation correlation, current leases/epochs, preparation/alignment, checkpoints, retry/unknown effects, resource pools and errors with scoped metadata.
+2. Authorized cancellation, disable/revoke, or safe retry follows existing owner commands and immediately affects eligibility/dispatch per contract; no forced execution of inactive work.
+3. Recover from crash and restart without duplicate effects; admin monitoring cannot block P0 or create new P2 admission; capability registration/use remain separate authorization.
+
+**Source trace / reuse:** 002, 003, 007, 008, 009, 012; existing Phase 4 contracts.
+
+### PPA-US-162 — Demonstrate integrated Phase 3.5 acceptance
+
+**Checkpoint:** P3.5-F7 · **Priority:** P0 · **Owner:** Evaluation / Shared Infrastructure / all owners · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+
+As an operator, I want reproducible evidence that diagnostics and administration are safe and usable before expanding autonomy, so that regressions are visible.
+
+**Acceptance criteria**
+1. Run consolidated E1–E7 gate, existing Phase 0/1 and affected Phase 2–4 tests on exact candidate; include isolated negative authorization, stale/retry, secret redaction, selection, restart and contention cases.
+2. Exercise real local model and persistent application; record normalized usage and measured target-host overhead with agreed thresholds. Cloud smoke with authorized credential separately, otherwise explicitly blocked/local-only scope decision.
+3. Publish nonprivate traceability and per-criterion PASS/FAIL/BLOCKED/NOT RUN with exact evidence; no original formal phase exit waived, no new TDEV authority, no private artifacts in Git.
+
+**Source trace / reuse:** 011, 012, 008; ARCH §14; Phase 3.5 exit criteria.
+
+## Evidence and status maintenance
+
+For each criterion retain test reference, tested commit, actual result, integration/provider/hardware evidence where applicable, unresolved limitations and owner acceptance. Keep private artifacts outside Git. Existing canonical implementation classifications remain unchanged until separately reconciled. The integrated [exit criteria E1–E7](phase3-5-plan.md#exit-criteria) govern the checkpoint, not the initial Phase 0–1 MVP. No new story status is promoted by this planning document.
