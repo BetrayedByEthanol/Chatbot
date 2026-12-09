@@ -383,3 +383,123 @@ def test_registered_memory_extraction_remains_reviewed_candidate(dsn,monkeypatch
     row=dispatch_rows(dsn,uid,iid)[0]
     assert row["workload"]=="MEMORY_EXTRACTION" and row["source_kind"]=="DELIVERY"
     assert row["status"]=="SUCCEEDED" and row["owner_result_id"]==pending[0].candidate_id
+
+
+@pytest.mark.parametrize("method,flags",[
+    ("generate_interpreted",{}),
+    ("generate_with_goal_suggestion",{"suggest_goal":True}),
+    ("generate_with_cognitive_goal_suggestion",{"suggest_cognitive_goal":True}),
+])
+@pytest.mark.parametrize("fits",[True,False])
+def test_optional_enrichment_admits_exact_wire_context_or_plain(dsn,monkeypatch,method,flags,fits):
+    from persona_agent.model_gateway import interpreted_messages
+    from test_phase1_model_gateway import FakeHTTPResponse
+    uid,iid=seed(dsn)
+    entered=call(dsn,ingest_text,actor(uid),command(iid,text="I've been thinking about gardening."))
+    context=call(dsn,prepare_text_context,actor(uid),entered.turn_id)
+    full=interpreted_messages(context.messages,**flags)
+    base_chars=sum(len(m.content) for m in context.messages)
+    full_chars=sum(len(m.content) for m in full)
+    limit=full_chars if fits else full_chars-1
+    assert 512<=limit and base_chars<limit
+    install_models(dsn,uid,iid,{"CONVERSATION":("local-enriched",)},
+                   structured=("local-enriched",),context_limit=limit)
+    requests=[]
+    def opener(req,timeout):
+        payload=json.loads(req.data)
+        requests.append(payload)
+        reply='{"reply":"Garden reply.","intent":null}' if payload.get("format")=="json" else "Garden reply."
+        return FakeHTTPResponse(json.dumps({"message":{"content":reply}}).encode())
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",opener)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        bound=bind_conversation(conn,RegistryRuntime(),actor(uid),context)
+        assert getattr(bound,method)(context.messages).text=="Garden reply."
+    assert len(requests)==1
+    request=requests[0]
+    assert request.get("format")==("json" if fits else None)
+    expected=full if fits else context.messages
+    assert request["messages"]==[{"role":m.role,"content":m.content} for m in expected]
+    row,=dispatch_rows(dsn,uid,iid)
+    assert row["context_chars"]==sum(len(m["content"]) for m in request["messages"])
+    assert row["context_chars"]==(full_chars if fits else base_chars)
+    assert row["capability"]==("STRUCTURED" if fits else "TEXT")
+    assert row["status"]=="SUCCEEDED"
+    assert row["decisions"][0]["optional_enrichment"]==("SELECTED" if fits else "CONTEXT_LIMIT")
+
+
+@pytest.mark.parametrize("structured_backup",[False,True])
+def test_optional_enrichment_uses_capacity_eligible_fallback(dsn,monkeypatch,structured_backup):
+    from persona_agent.intent_interpretation import should_interpret_with_model
+    from test_phase1_model_gateway import FakeHTTPResponse
+    uid,iid=seed(dsn)
+    structured=("primary","backup") if structured_backup else ("primary",)
+    install_models(dsn,uid,iid,{"CONVERSATION":("primary","backup")},structured=structured)
+    first=call(dsn,ingest_text,actor(uid),command(iid,text="Explain an oak tree."))
+    text="I've been thinking about gardening."
+    assert should_interpret_with_model(text)
+    second=call(dsn,ingest_text,actor(uid),command(iid,text=text))
+    entered,release=Event(),Event()
+    requests=[]
+    def opener(req,timeout):
+        payload=json.loads(req.data)
+        requests.append(payload)
+        if payload["model"]=="primary":
+            entered.set()
+            assert release.wait(10)
+        reply='{"reply":"Garden reply.","intent":null}' if payload.get("format")=="json" else "Garden reply."
+        return FakeHTTPResponse(json.dumps({"message":{"content":reply}}).encode())
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",opener)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future=pool.submit(call,dsn,respond_to_text,actor(uid),first.turn_id,RegistryRuntime())
+        try:
+            assert entered.wait(5)
+            reply=call(dsn,respond_to_text,actor(uid),second.turn_id,RegistryRuntime())
+            assert reply.model_id=="backup" and reply.text=="Garden reply."
+            row=next(r for r in dispatch_rows(dsn,uid,iid) if r["source_id"]==second.turn_id)
+            assert row["decisions"][0]["reason"]=="CAPACITY"
+            assert row["decisions"][1]["optional_enrichment"]==(
+                "SELECTED" if structured_backup else "CAPABILITY_MISSING")
+            assert row["capability"]==("STRUCTURED" if structured_backup else "TEXT")
+            assert row["owner_result_id"]==reply.response_id
+            assert row["context_chars"]==sum(len(m["content"]) for m in requests[1]["messages"])
+        finally:
+            release.set()
+        assert future.result(timeout=10).model_id=="primary"
+    assert [r["model"] for r in requests]==["primary","backup"]
+    assert requests[1].get("format")==("json" if structured_backup else None)
+
+
+def test_proactive_enrichment_downgrade_restores_ordinary_context(dsn,monkeypatch):
+    from persona_agent.cognitive_goal_discovery import prepare_proactive_context
+    from persona_agent.response_orchestrator import respond_to_user_text
+    from test_phase1_model_gateway import FakeHTTPResponse
+    from test_phase2_cognition import proactive_discussion,PROACTIVE_REPORT
+    from test_mvp06a_goal_conversation import candidates,goals
+    uid,iid,conv,_,_=proactive_discussion(dsn)
+    turn=call(dsn,ingest_text,actor(uid),command(iid,conversation=conv,text=PROACTIVE_REPORT))
+    ordinary=call(dsn,prepare_text_context,actor(uid),turn.turn_id)
+    enriched=call(dsn,prepare_proactive_context,actor(uid),ordinary,max_context_chars=12000)
+    assert enriched.cognitive_goal_source is not None
+    ordinary_chars=sum(len(m.content) for m in ordinary.messages)
+    install_models(dsn,uid,iid,{"CONVERSATION":("small",)},structured=("small",),
+                   context_limit=max(512,ordinary_chars))
+    requests=[]
+    def opener(req,timeout):
+        requests.append(json.loads(req.data))
+        return FakeHTTPResponse(b'{"message":{"content":"That sounds difficult."}}')
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",opener)
+    reply=call(dsn,respond_to_user_text,actor(uid),turn.turn_id,RegistryRuntime())
+    assert reply.text=="That sounds difficult."
+    request,=requests
+    assert "format" not in request
+    assert request["messages"]==[{"role":m.role,"content":m.content} for m in ordinary.messages]
+    assert "Optional cognitive Goal discovery evidence" not in repr(request)
+    assert candidates(dsn,uid,iid)==() and goals(dsn,uid,iid)==()
+    row,=dispatch_rows(dsn,uid,iid)
+    assert row["context_chars"]==ordinary_chars and row["owner_result_id"]==reply.response_id
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        ids,reusable=conn.execute(
+            "SELECT source_turn_ids,reusable FROM conversation_response_raw_lineage WHERE response_id=%s",
+            (reply.response_id,)).fetchone()
+    assert set(ids)==set(ordinary.raw_context_fence.source_turn_ids)
+    assert reusable==ordinary.raw_context_fence.reusable
