@@ -1681,7 +1681,15 @@ def test_f125_consolidated_material_contribution_and_independent_execution(dsn,m
         user_id=user,source_id="p4-test-result"),grants[1].operation_id)
     assert result.resolution=="VERIFIED"
     assert call(dsn,dispatch_one_background_step,producer(user),instance,1) is None
-    assert check(dsn,"SELECT task_id,status FROM operations WHERE user_id=%s",(user,))==[(bt,"COMPLETED")]
+    # Background preparation also journals operations with no Task.
+    # Require exactly the separately authorized AGENT operation, not
+    # zero unrelated preparation work.
+    assert check(dsn,"SELECT operation_id,task_id,status FROM operations "
+                 "WHERE user_id=%s AND instance_id=%s AND operation_type=%s",
+                 (user,instance,PROCEDURE_AGENT_OPERATION))==[(grants[1].operation_id,bt,"COMPLETED")]
+    assert check(dsn,"SELECT operation_id,task_id,status FROM operations "
+                 "WHERE user_id=%s AND instance_id=%s AND task_id IS NOT NULL",
+                 (user,instance))==[(grants[1].operation_id,bt,"COMPLETED")]
     assert check(dsn,"SELECT count(*) FROM procedure_agent_operation_results WHERE operation_id=%s",
                  (grants[1].operation_id,))==[(1,)]
     # No objective rewrite, achievement, implicit Task completion or new
