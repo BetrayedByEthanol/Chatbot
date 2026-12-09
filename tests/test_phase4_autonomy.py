@@ -1552,3 +1552,140 @@ def test_recursive_contribution_gates_changed_branch_not_independent_sibling(dsn
     call(dsn,cancel_operation,user_actor(user),CancelOperationCommand(
         operation_id=grant.operation_id,expected_version=current,idempotency_key=uuid4().hex))
     call(dsn,acknowledge_cancel,lease)
+
+
+def test_f125_consolidated_material_contribution_and_independent_execution(dsn,monkeypatch):
+    """US-058 C1/C2: real owner decisions, fresh ALIGN and registered P2 work.
+
+    The semantic relevance decision is explicitly user-approved testimony,
+    not independently judged by a model or this fixture. A changed child
+    edge and affected revised method must not grant or stall other work.
+    """
+    import test_phase3_goals as goals
+    from test_goal_planning import create_planning_goal,contribution_command,accept_contribution
+    from test_goal_dependency_readiness import version
+    from test_phase3_tasks import make_task
+    from test_phase3_runs import start_command
+    from test_mvp06d_strategy_research import select_command
+    from test_p3_f123_method_obstacle_evidence import record_scope
+    from persona_agent.goal_state import select_goal_strategy,list_goals
+    from persona_agent.procedure_contracts import ReviewProcedureContributionCommand
+    from persona_agent.procedure_contribution import (
+        read_procedure_contribution,review_procedure_contribution,procedure_revision_issue,
+    )
+    from persona_agent.procedure_run_state import start_procedure_run
+    from persona_agent.runtime import VersionConflict
+    from psycopg.rows import dict_row
+
+    user,instance,conv,root,template,_,_,methods=_f123_method_fixture(dsn,monkeypatch,(2,2))
+    (affected,at,ar),(independent,bt,br)=methods
+    child=create_planning_goal(dsn,user,instance,conv,"inspect damaged part",parent=root)
+    child_review=accept_contribution(dsn,user,instance,contribution_command(
+        dsn,user,instance,conv,root,child))
+    leaf=create_planning_goal(dsn,user,instance,conv,"inspect screws",parent=child)
+    leaf_review=accept_contribution(dsn,user,instance,contribution_command(
+        dsn,user,instance,conv,child,leaf))
+    sibling=create_planning_goal(dsn,user,instance,conv,"prepare tools",parent=root)
+    accept_contribution(dsn,user,instance,contribution_command(dsn,user,instance,conv,root,sibling))
+
+    tasks={}
+    for gid in (leaf,sibling):
+        task,_,_=make_task(dsn,user,instance,conv,gid,version(dsn,user,instance,gid),
+                           executor="AGENT",capability=SLOW_TOOL,title="Inspect approved local input")
+        run=start_command(dsn,user,instance,conv,template,version=2,task=task)
+        call(dsn,start_procedure_run,user_actor(user),run)
+        tasks[gid]=(task,run.run_id)
+    before={g.goal_id:(g.desired_outcome,g.success_criterion,g.status) for g in
+            call(dsn,list_goals,user_actor(user),instance)}
+    def alignment(gid):
+        return goals.alignment_projection(dsn,user,instance,gid)[:2]
+    def method_state(variant):
+        return call(dsn,read_procedure_contribution,user_actor(user),instance,variant)
+    def issue(run):
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            with conn.transaction(),conn.cursor(row_factory=dict_row) as cur:
+                return procedure_revision_issue(cur,user,instance,run,root)
+    def command(decision="ACCEPT",**changes):
+        v=method_state(affected)
+        src=goals.turn(dsn,user,instance,conv,"Review the affected revised method explicitly.")
+        fields=dict(instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+            conversation_id=conv,evidence_turn_id=src.turn_id,
+            evidence_quote="Review the affected revised method explicitly.",
+            variant_id=affected,expected_revision=2,goal_id=root,
+            expected_goal_version=v.goal_version,selection_id=v.selection_id,
+            expected_previous_review_id=v.latest_review_id,decision=decision,
+            goal_quote="Balanced meals",method_quote="Registered read-only operation has a trusted result",
+            reason="I explicitly reviewed whether this method serves the unchanged approved outcome.",
+            obstacle_context_sha256=v.obstacle_context_sha256 if decision=="ACCEPT" else None)
+        return ReviewProcedureContributionCommand(**(fields|changes))
+    def submit(cmd):
+        return call(dsn,review_procedure_contribution,user_actor(user),
+                    procedure_fixtures.approve(dsn,user,instance,cmd))
+
+    assert all(alignment(g)==("ELIGIBLE","VALIDATED") for g in (root,child,leaf,sibling))
+    assert issue(ar) is None and issue(br) is None
+    # A contribution review alone grants no execution. The sibling will
+    # deliberately have no separate grant throughout this scenario.
+    grants=[prepare_approval(dsn,user,instance,conv,r) for r in (ar,br,tasks[leaf][1])]
+    for grant in grants:
+        call(dsn,authorize_background_agent_step,user_actor(user),grant)
+    assert check(dsn,"SELECT count(*) FROM operations WHERE user_id=%s",(user,))==[(0,)]
+
+    src=goals.turn(dsn,user,instance,conv,"Try planning meals on Sundays")
+    strategy,_=goals.strategy(dsn,user,instance,conv,src,child,"Changed descendant approach")
+    call(dsn,select_goal_strategy,user_actor(user),select_command(
+        dsn,user,instance,conv,child,strategy,version(dsn,user,instance,child)))
+    assert alignment(child)[0]==alignment(leaf)[0]=="REVIEW"
+    assert alignment(sibling)==("ELIGIBLE","VALIDATED")
+    with pytest.raises(VersionConflict,match="exact approved objective quotes"):
+        accept_contribution(dsn,user,instance,contribution_command(
+            dsn,user,instance,conv,root,child,previous=child_review.entity_id,
+            parent_quote="Unapproved replacement outcome"))
+    renewed=accept_contribution(dsn,user,instance,contribution_command(
+        dsn,user,instance,conv,root,child,previous=child_review.entity_id))
+    assert renewed.entity_id!=child_review.entity_id
+    assert alignment(child)==("ELIGIBLE","VALIDATED")
+    assert alignment(leaf)[0]=="REVIEW"  # the separate affected edge is not renewed
+    accept_contribution(dsn,user,instance,contribution_command(
+        dsn,user,instance,conv,child,leaf,decision="RETIRE",previous=leaf_review.entity_id))
+    assert alignment(leaf)[0]=="REVIEW"
+
+    obstacle,_=record_scope(dsn,user,instance,conv,root,affected)
+    assert issue(ar)=="PROCEDURE_CONTRIBUTION_REVIEW" and issue(br) is None
+    assert alignment(child)==alignment(sibling)==("ELIGIBLE","VALIDATED")
+    view=method_state(affected)
+    assert [o.evidence_id for o in view.obstacles]==[obstacle.evidence_id]
+    assert method_state(independent).state=="CURRENT"
+    with pytest.raises(VersionConflict,match="obstacle context changed"):
+        submit(command(obstacle_context_sha256="0"*64))
+    accepted=submit(command())
+    assert method_state(affected).latest_review_id==accepted.entity_id
+    assert issue(ar) is None
+    # A later explicit negative decision wins, even with an existing grant.
+    retired=submit(command("RETIRE"))
+    assert method_state(affected).latest_review_id==retired.entity_id
+    assert issue(ar)=="PROCEDURE_CONTRIBUTION_REVIEW" and issue(br) is None
+    assert check(dsn,"SELECT count(*) FROM operations WHERE user_id=%s",(user,))==[(0,)]
+
+    ready(dsn,user,instance)
+    for task,expected in ((at,("REVIEW","PROCEDURE_CONTRIBUTION_REVIEW")),
+                          (bt,("ELIGIBLE","VALIDATED")),
+                          (tasks[leaf][0],("REVIEW","GOAL_LINEAGE_UNVERIFIED")),
+                          (tasks[sibling][0],("ELIGIBLE","VALIDATED"))):
+        assert check(dsn,"SELECT decision,reason FROM background_alignment_task_checks "
+                     "WHERE user_id=%s AND task_id=%s",(user,task))==[expected]
+    assert call(dsn,dispatch_one_background_step,producer(user),instance,1).operation_id==grants[1].operation_id
+    lease=call(dsn,run_one_agent_step,worker_id="f125-consolidated-contribution")
+    assert lease.operation_id==grants[1].operation_id and lease.background_epoch==1
+    result=call(dsn,reconcile_agent_step,TrustedPlatformActor(
+        user_id=user,source_id="p4-test-result"),grants[1].operation_id)
+    assert result.resolution=="VERIFIED"
+    assert call(dsn,dispatch_one_background_step,producer(user),instance,1) is None
+    assert check(dsn,"SELECT task_id,status FROM operations WHERE user_id=%s",(user,))==[(bt,"COMPLETED")]
+    assert check(dsn,"SELECT count(*) FROM procedure_agent_operation_results WHERE operation_id=%s",
+                 (grants[1].operation_id,))==[(1,)]
+    # No objective rewrite, achievement, implicit Task completion or new
+    # grant for the independently aligned sibling follows from the review.
+    assert {g.goal_id:(g.desired_outcome,g.success_criterion,g.status) for g in
+            call(dsn,list_goals,user_actor(user),instance)}==before
+    assert check(dsn,"SELECT status FROM goal_tasks WHERE user_id=%s",(user,))==[("PLANNED",)]*4
