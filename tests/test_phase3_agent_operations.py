@@ -1970,3 +1970,178 @@ def test_resolved_conflict_evidence_at_contested_claim(dsn,isolated_contested_po
         _cancel_dependency_claim(dsn,user,remaining)
     finally:
         _priority_pool(dsn,8)
+
+
+@pytest.mark.parametrize("change",["FINISH","REVIEW_WITHDRAWAL","COMPLETION_WITHDRAWAL",
+                                    "RETIRE","REOPEN","OTHER_RUN"])
+def test_revised_task_method_completion_remains_historical_planning_evidence(dsn,change):
+    """Actual acceptance, not merely a VERIFIED step or synthetic DB status.
+
+    All cases first prove the exact reviewed run can contribute completed
+    evidence. The alternative-run case also gives another run an ACCEPT
+    at the same Task version, without executing that other run.
+    """
+    import test_phase3_procedures as methods
+    from persona_agent.goal_plan_advice import assess_goal_plan
+    from persona_agent.goal_state import list_goals
+    from persona_agent.procedure_contracts import ReviewTaskMethodContributionCommand
+    from persona_agent.procedure_contribution import procedure_revision_issue
+    from persona_agent.procedure_state import (create_personalized_approach,
+        publish_shared_procedure,revise_personalized_approach)
+    from persona_agent.procedure_task_contribution import (
+        read_task_method_contribution,review_task_method_contribution,
+        task_method_planning_state,task_method_state,
+    )
+    from persona_agent.task_contracts import CreateTaskCommand,ReopenVerifiedAgentTaskCommand
+    from persona_agent.task_state import create_task,reopen_verified_agent_task
+    from persona_agent.task_outcome_contracts import TextStatisticsCriterion
+    from test_goal_planning import plan
+    from test_p3_f84_contextual_goal_advice import ContextGateway
+    from test_p3_f84_contextual_goal_advice import request
+    from workflow_evidence_helpers import link_memory,invalidate
+
+    definition=agent_method()
+    user,persona,instance,conv,template=published(dsn,defined=definition)
+    configured_pool(dsn)
+    goal=make_goal(dsn,user,instance,conv)
+    variant=methods.variant_command(dsn,user,instance,conv,template,1)
+    call(dsn,create_personalized_approach,actor(user),variant)
+    changed=definition.model_copy(update={"steps":(definition.steps[0].model_copy(update={
+        "instruction":"Analyze the updated local input and count words"}),)})
+    call(dsn,publish_shared_procedure,actor(user),methods.publication(
+        dsn,user,persona,instance,conv,template,1,changed))
+    call(dsn,revise_personalized_approach,actor(user),methods.revise_command(
+        dsn,user,instance,conv,variant.variant_id,1,2))
+    criterion=TextStatisticsCriterion(input_text=changed.steps[0].instruction,max_words=5)
+    source=turn(dsn,user,instance,conv,"Create the approved exact statistics task.")
+    task=CreateTaskCommand(instance_id=instance,expected_generation=1,idempotency_key=uuid4().hex,
+        conversation_id=conv,evidence_turn_id=source.turn_id,evidence_quote="Create the approved exact statistics task.",
+        task_id=uuid4(),goal_id=goal,expected_goal_version=1,title="Text statistics",
+        action_description="Return the approved text statistics",completion_criterion=criterion.render(),
+        evidence_requirement="Claim-fenced registered result and exact criterion check",
+        executor="AGENT",capability=SLOW_TOOL)
+    call(dsn,create_task,actor(user),approve_task(dsn,user,instance,task))
+
+    def start():
+        cmd=start_command(dsn,user,instance,conv,template,version=2,
+                          variant=variant.variant_id,revision=2,task=task.task_id)
+        call(dsn,start_procedure_run,actor(user),cmd)
+        return cmd.run_id
+
+    def review(run,decision="ACCEPT"):
+        v=call(dsn,read_task_method_contribution,actor(user),instance,run)
+        text="Review the exact method against the approved Task and Goal."
+        src=turn(dsn,user,instance,conv,text)
+        cmd=ReviewTaskMethodContributionCommand(instance_id=instance,expected_generation=1,
+            idempotency_key=uuid4().hex,conversation_id=conv,evidence_turn_id=src.turn_id,evidence_quote=text,
+            run_id=v.run_id,expected_run_version=v.run_version,
+            task_id=v.task_id,expected_task_version=v.task_version,
+            goal_id=v.goal_id,expected_goal_version=v.goal_version,
+            variant_id=v.variant_id,expected_variant_revision=v.variant_revision,
+            method_sha256=v.method_sha256,expected_previous_review_id=v.latest_review_id,
+            decision=decision,goal_quote="Balanced meals",task_quote="Text statistics",
+            method_quote=changed.steps[0].instruction,
+            reason="I explicitly reviewed the exact Task-bound method contribution.",
+            obstacle_context_sha256=v.obstacle_context_sha256 if decision=="ACCEPT" else None)
+        cmd=methods.approve(dsn,user,instance,cmd)
+        result=call(dsn,review_task_method_contribution,actor(user),cmd)
+        return result,cmd
+
+    def states(run):
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            with conn.transaction(),conn.cursor(row_factory=dict_row) as cur:
+                return (task_method_state(cur,user,instance,run,goal)[0],
+                    task_method_planning_state(cur,actor(user),instance,run,goal),
+                    procedure_revision_issue(cur,user,instance,run,goal))
+
+    run=start()
+    accepted,review_cmd=review(run)
+    assert states(run)[0]=="CURRENT" and states(run)[1][0]=="CURRENT"
+    other=None
+    if change=="OTHER_RUN":
+        other=start()
+        review(other)
+        assert states(other)[0]=="CURRENT"
+    grant=authorization(dsn,user,instance,conv,run)
+    call(dsn,schedule_agent_step,actor(user),grant)
+    lease=call(dsn,run_one_agent_step,worker_id="task-method-history")
+    assert lease.operation_id==grant.operation_id
+    assert call(dsn,reconcile_agent_step,platform(user),grant.operation_id).resolution=="VERIFIED"
+    assert qualify(dsn,user,instance,task.task_id,grant.operation_id,criterion).disposition=="MATCHED"
+    completed=accept_task(dsn,user,accept_command(instance,task.task_id,grant.operation_id,criterion))
+    assert completed.version==2
+    task_view=call(dsn,list_tasks,actor(user),instance,goal)[0]
+    assert task_view.effective_completion and task_view.completion_id==completed.completion_id
+    assert task_view.status=="AGENT_VERIFIED" and not task_view.actionable
+    live,historical,issue=states(run)
+    assert live=="REASSESSMENT_REQUIRED" and issue=="PROCEDURE_CONTRIBUTION_REVIEW"
+    assert historical[0]=="HISTORICAL_CURRENT" and historical[1]["event_id"]==accepted.event_id
+    assert historical[2]==completed.completion_id
+
+    def advice():
+        v=plan(dsn,user,instance,goal)
+        assert v.snapshot.reviewable,v.snapshot.next_review
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            gateway=ContextGateway(conn)
+            result=assess_goal_plan(conn,actor(user),request(instance,v),gateway)
+            assert gateway.calls==1 and result.reason_code=="MODEL_ADVICE"
+            items=[i for i in gateway.data["items"] if i["kind"]=="PROCEDURE_STEP"]
+            return result,items,v.snapshot.procedure_work_sha256
+
+    result,items,before_pin=advice()
+    exact=next(i for i in items if i["method"]["run_id"]==str(run))
+    assert exact["method"]["contribution_state"]=="HISTORICAL_CURRENT"
+    assert exact["method"]["contribution_review_id"]==str(accepted.event_id)
+    assert exact["method"]["contribution_completion_id"]==str(completed.completion_id)
+    assert exact["status"]=="VERIFIED" and exact["effective_completion"]
+    assert not exact["blockers"] and not exact["actionable"]
+    assert not result.dispatch_authorized and result.approval_required
+    assert call(dsn,list_goals,actor(user),instance)[0].status=="ACTIVE"
+    assert plan(dsn,user,instance,goal).latest_review_id is None
+
+    if change=="OTHER_RUN":
+        assert states(other)[1][0]=="REASSESSMENT_REQUIRED" and states(other)[1][2] is None
+        unrelated=next(i for i in items if i["method"]["run_id"]==str(other))
+        assert "METHOD_CONTRIBUTION_REVIEW" in unrelated["blockers"]
+        assert unrelated["method"]["contribution_completion_id"] is None
+        assert result.recommendation=="NEEDS_CLARIFICATION"
+        return
+    assert result.recommendation=="SUFFICIENT_FOR_NOW"
+    if change=="FINISH":
+        state=call(dsn,read_procedure_run,actor(user),instance,run)
+        run_status(dsn,user,instance,conv,run,state.version,"FINISH")
+        assert states(run)[1][2]==completed.completion_id
+        after,finished,_=advice()
+        assert after.recommendation=="SUFFICIENT_FOR_NOW"
+        assert finished[0]["method"]["run_status"]=="USER_CONFIRMED"
+        assert not finished[0]["blockers"]
+        return
+    if change=="REVIEW_WITHDRAWAL":
+        saved=link_memory(dsn,user,instance,conv,review_cmd.approval_turn_id)
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+    elif change=="COMPLETION_WITHDRAWAL":
+        saved=link_memory(dsn,user,instance,conv,grant.evidence_turn_id)
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+    elif change=="RETIRE":
+        retired,retire_cmd=review(run,"RETIRE")
+        saved=link_memory(dsn,user,instance,conv,retire_cmd.approval_turn_id)
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+        assert states(run)[1][1]["event_id"]==retired.event_id
+    else:
+        text="The result needs a fresh verified execution."
+        src=turn(dsn,user,instance,conv,text)
+        cmd=ReopenVerifiedAgentTaskCommand(instance_id=instance,expected_generation=1,
+            idempotency_key=uuid4().hex,conversation_id=conv,evidence_turn_id=src.turn_id,
+            evidence_quote=text,task_id=task.task_id,expected_task_version=completed.version,
+            completion_id=completed.completion_id,reason=text)
+        call(dsn,reopen_verified_agent_task,actor(user),approve_task(dsn,user,instance,cmd))
+    live,historical,issue=states(run)
+    assert live=="REASSESSMENT_REQUIRED" and issue=="PROCEDURE_CONTRIBUTION_REVIEW"
+    assert historical[0]=="REASSESSMENT_REQUIRED" and historical[2] is None
+    v=plan(dsn,user,instance,goal)
+    assert v.snapshot.procedure_work_sha256!=before_pin
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        result=assess_goal_plan(conn,actor(user),request(instance,v),ContextGateway(conn))
+        assert result.recommendation=="NEEDS_CLARIFICATION"
+        assert not result.dispatch_authorized
+        assert conn.execute("SELECT count(*) FROM operations WHERE user_id=%s",(user,)).fetchone()==(1,)
