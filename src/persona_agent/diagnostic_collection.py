@@ -26,7 +26,7 @@ SCOPE_CAPACITY=1024
 class CollectionResult:
     offered: int
     inserted: int
-    duplicate_or_expired: int
+    skipped: int  # duplicate, expired or out-of-bound timestamp
     expired_removed: int
     capacity_removed: int
 

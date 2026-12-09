@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 
 from psycopg.rows import dict_row
 
+from .application_contracts import InspectionContent
 from .diagnostics import DiagnosticBuffer, Severity
 from .inspection_consent import lock_live_consent
 from .lifecycle import TrustedPlatformActor
@@ -123,7 +124,7 @@ def _unknown_denial(cur):
 
 def issue_inspection_session(connection,actor,instance_id,*,principal_id,role,
                              ttl_seconds=3600,private_read=False,
-                             private_export=False,sensitive_grant_ref=None,private_capture=False):
+                             private_export=False,sensitive_grant_ref=None,private_capture=False,content_scope=None):
     """Server-only provisioning; bearer is returned once and never logged.
 
     Role is attribution, not an implicit private grant. Sensitive access
@@ -138,8 +139,10 @@ def issue_inspection_session(connection,actor,instance_id,*,principal_id,role,
         or not 1<=ttl_seconds<=86400 or type(private_read) is not bool
         or type(private_export) is not bool or type(private_capture) is not bool
         or ((private_export or private_capture) and not private_read)
-        or (private_read and (type(sensitive_grant_ref) is not UUID or ttl_seconds>900))
-        or (not private_read and sensitive_grant_ref is not None)):
+        or (private_read and (type(sensitive_grant_ref) is not UUID or ttl_seconds>900
+                              or type(content_scope) is not InspectionContent))
+        or (private_capture and content_scope is not InspectionContent.MODEL_IO)
+        or (not private_read and (sensitive_grant_ref is not None or content_scope is not None))):
         raise ValueError("invalid inspection grant")
     session_id=uuid4()
     token="ins_"+secrets.token_urlsafe(32)
@@ -152,7 +155,7 @@ def issue_inspection_session(connection,actor,instance_id,*,principal_id,role,
             consent_expiry=None
             if private_read:
                 consent_expiry=lock_live_consent(cur,sensitive_grant_ref,actor.user_id,
-                    instance_id,principal_id,role.value,private_export=private_export,
+                    instance_id,principal_id,role.value,content_scope=content_scope,private_export=private_export,
                     private_capture=private_capture)
                 if consent_expiry is None:
                     raise PermissionDenied("inspection consent unavailable")
@@ -202,7 +205,7 @@ def revoke_inspection_session(connection,actor,session_id):
             return True
 
 
-def _authorized_read(connection,token,instance_id,action,query):
+def _authorized_read(connection,token,instance_id,action,query,*,content_scope=None):
     """Internal fixed query dispatch, not a client callback interface.
 
     Access audit and the read commit together. Denials commit before raising,
@@ -246,9 +249,10 @@ def _authorized_read(connection,token,instance_id,action,query):
                 elif action in (InspectionAction.READ_PRIVATE,InspectionAction.EXPORT_PRIVATE,
                                 InspectionAction.CAPTURE_PRIVATE) and lock_live_consent(
                         cur,row["sensitive_grant_ref"],row["user_id"],row["instance_id"],
-                        row["principal_id"],row["role"],
+                        row["principal_id"],row["role"],content_scope=content_scope,
                         private_export=action is InspectionAction.EXPORT_PRIVATE,
-                        private_capture=action is InspectionAction.CAPTURE_PRIVATE) is None:
+                        private_capture=action is InspectionAction.CAPTURE_PRIVATE,
+                        not_after=row["expires_at"]) is None:
                     reason="PERMISSION_REQUIRED"
                 else:
                     identity=InspectionIdentity(row["session_id"],row["principal_id"],
@@ -267,13 +271,14 @@ def _authorized_read(connection,token,instance_id,action,query):
     return result
 
 
-def check_inspection_access(connection,token,instance_id,action):
+def check_inspection_access(connection,token,instance_id,action,*,content_scope=None):
     """Audit an access decision, not a delivery or command receipt.
 
     Do not cache this snapshot as a grant. Real owner queries must call the
     guarded read path again. All admin mutation requests are denied in F1.
     """
-    return _authorized_read(connection,token,instance_id,action,lambda cur,identity:identity)
+    return _authorized_read(connection,token,instance_id,action,lambda cur,identity:identity,
+                            content_scope=content_scope)
 
 
 def inspect_instance(connection,token,instance_id):
@@ -340,7 +345,7 @@ def prune_inspection_audit(connection,actor,*,limit=1000):
                    SELECT a.audit_id FROM inspection_audit a
                    JOIN inspection_sessions s ON s.session_id=a.session_id
                    WHERE s.user_id=%s AND a.recorded_at<clock_timestamp()-interval '7 days'
-                   ORDER BY a.recorded_at,a.audit_id LIMIT %s
+                   ORDER BY a.recorded_at,a.audit_id LIMIT %s FOR UPDATE OF a SKIP LOCKED
                ) DELETE FROM inspection_audit a USING expired e
                  WHERE a.audit_id=e.audit_id""",(actor.user_id,limit))
         return result.rowcount

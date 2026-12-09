@@ -11,6 +11,8 @@ CREATE TABLE inspection_consents (
     selection_generation bigint NOT NULL CHECK (selection_generation>=1),
     principal_id uuid NOT NULL,
     role text NOT NULL CHECK (role IN ('USER','OBSERVER','ADMINISTRATOR','DEVELOPER')),
+    content_scope text NOT NULL CHECK (content_scope IN
+      ('CONVERSATION','MEMORY','COGNITION','AFFECT','RELATIONSHIP','WORKFLOW','MODEL_IO')),
     requested_ttl_seconds integer NOT NULL CHECK (requested_ttl_seconds BETWEEN 1 AND 900),
     private_export boolean NOT NULL,
     private_capture boolean NOT NULL,
@@ -18,12 +20,20 @@ CREATE TABLE inspection_consents (
     expires_at timestamptz NOT NULL,
     revoked_at timestamptz,
     revoked_by_kind text CHECK (revoked_by_kind IN ('USER','OPERATOR')),
+    revoked_by_session_id uuid REFERENCES application_sessions(session_id),
+    revoked_by_sha256 text CHECK (revoked_by_sha256 ~ '^[0-9a-f]{64}$'),
     UNIQUE(application_session_id,request_id),
     UNIQUE(grant_id,user_id,instance_id,principal_id,role),
     FOREIGN KEY(application_session_id,user_id,instance_id,conversation_id,selection_generation)
       REFERENCES application_sessions(session_id,user_id,instance_id,conversation_id,selection_generation),
     CHECK(expires_at>issued_at AND expires_at<=issued_at+interval '15 minutes'),
-    CHECK((revoked_at IS NULL)=(revoked_by_kind IS NULL))
+    CHECK((revoked_at IS NULL)=(revoked_by_kind IS NULL)),
+    CHECK(CASE revoked_by_kind
+        WHEN 'USER' THEN revoked_by_session_id IS NOT NULL AND revoked_by_sha256 IS NULL
+        WHEN 'OPERATOR' THEN revoked_by_session_id IS NULL AND revoked_by_sha256 IS NOT NULL
+        ELSE revoked_by_kind IS NULL AND revoked_by_session_id IS NULL AND revoked_by_sha256 IS NULL
+    END),
+    CHECK(NOT private_capture OR content_scope='MODEL_IO')
 );
 CREATE INDEX inspection_consents_scope_idx ON inspection_consents(user_id,instance_id,expires_at);
 UPDATE inspection_sessions SET private_read=false,private_export=false,sensitive_grant_ref=NULL

@@ -31,7 +31,7 @@ CREATE TABLE collected_diagnostics (
     event_id uuid,
     operation_id uuid,
     profile_id uuid,
-    profile_revision bigint CHECK (profile_revision>=1 AND profile_id IS NOT NULL),
+    profile_revision bigint CHECK (profile_revision IS NULL OR (profile_revision>=1 AND profile_id IS NOT NULL)),
     FOREIGN KEY(user_id,instance_id) REFERENCES diagnostic_collection_scopes(user_id,instance_id),
     CHECK(expires_at>recorded_at AND expires_at<=recorded_at+interval '15 minutes')
 );
