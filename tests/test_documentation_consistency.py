@@ -230,14 +230,18 @@ def test_phase35_supplemental_stories_and_exit_gate_stay_separate():
     stories=DOCS/"phase3-5-user-stories.md"
     candidate=DOCS/"p35-f1-inspection-observability.md"
     continuation=DOCS/"p35-f1b-consent-collection.md"
+    closure=DOCS/"p35-f1-closure.md"
+    f2=DOCS/"p35-f2a-developer-cli.md"
     ids=re.findall(r"^### PPA-US-(\d{3}) —",_text(stories),re.M)
     assert ids==[str(i) for i in range(145,163)]
     assert not set(ids)&set(_stories())
     assert re.findall(r"^\| E([1-7]) —",_text(plan),re.M)==list("1234567")
-    for path in (plan,stories,candidate,continuation):
+    for path in (plan,stories,candidate,continuation,closure,f2):
         for link in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)",_text(path)):
             if ":" not in link:
                 assert (path.parent/unquote(link)).resolve().exists(),(path.name,link)
     for path in (ROADMAP,stories):
         assert "(p35-f1-inspection-observability.md)" in _text(path)
         assert "(p35-f1b-consent-collection.md)" in _text(path)
+        assert "(p35-f1-closure.md)" in _text(path)
+        assert "(p35-f2a-developer-cli.md)" in _text(path)

@@ -17,7 +17,7 @@
 
 ### PPA-US-145 — Authorize scoped diagnostic and administrative access
 
-**Checkpoint:** P3.5-F1 · **Priority:** P0 · **Owner:** Shared Infrastructure / Authorization · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F1 · **Priority:** P0 · **Owner:** Shared Infrastructure / Authorization · **Authority:** Planned / proposed detail · **Implementation:** Bounded foundation closed; integrated criteria open
 
 As a platform operator, I want separate user, observer, administrator and developer permissions so that inspection never becomes unrestricted access or execution authority.
 
@@ -30,7 +30,7 @@ As a platform operator, I want separate user, observer, administrator and develo
 
 ### PPA-US-146 — Record structured and privacy-safe diagnostic events
 
-**Checkpoint:** P3.5-F1 · **Priority:** P0 · **Owner:** Shared Infrastructure / domain owners · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F1 · **Priority:** P0 · **Owner:** Shared Infrastructure / domain owners · **Authority:** Planned / proposed detail · **Implementation:** Bounded foundation closed; integrated criteria open
 
 As a developer, I want filterable diagnostic logs with causal identifiers and observed decisions, so that I can diagnose runtime failures without storing private data by default.
 
@@ -43,7 +43,7 @@ As a developer, I want filterable diagnostic logs with causal identifiers and ob
 
 ### PPA-US-147 — Trace a conversation turn or operation end to end
 
-**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Conversation / Execution / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Conversation / Execution / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** F2a candidate; acceptance and continuation open
 
 As a developer, I want a causal trace showing actual stages, context, model and tool decisions, owner commits and delivery, so that I can locate wrong decisions or latency.
 
@@ -56,7 +56,7 @@ As a developer, I want a causal trace showing actual stages, context, model and 
 
 ### PPA-US-148 — Inspect private cognitive and conversational state
 
-**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Memory / Cognitive / Emotion / Relationship / Conversation · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Memory / Cognitive / Emotion / Relationship / Conversation · **Authority:** Planned / proposed detail · **Implementation:** F2a candidate; acceptance and continuation open
 
 As an authorized developer or observer, I want to inspect the agent's state and how it changes, so that I can validate continuity, emotion and learning.
 
@@ -69,7 +69,7 @@ As an authorized developer or observer, I want to inspect the agent's state and 
 
 ### PPA-US-149 — Inspect goal, procedure and runtime execution state
 
-**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Goal / Task / Procedure / Execution / Runtime · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Goal / Task / Procedure / Execution / Runtime · **Authority:** Planned / proposed detail · **Implementation:** F2a candidate; acceptance and continuation open
 
 As a developer, I want to inspect the goal and task graph and operation lifecycle, so that I can diagnose stalled or rejected work.
 
@@ -82,7 +82,7 @@ As a developer, I want to inspect the goal and task graph and operation lifecycl
 
 ### PPA-US-150 — Provide a terminal-first developer CLI
 
-**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Developer tooling / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Developer tooling / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** F2a candidate; acceptance and continuation open
 
 As a developer, I want live logs, traces and state commands with text and JSON output, so that I can debug before a graphical UI is available.
 
@@ -249,9 +249,13 @@ As an operator, I want reproducible evidence that diagnostics and administration
 
 **Source trace / reuse:** 011, 012, 008; ARCH §14; Phase 3.5 exit criteria.
 
-## P3.5-F1 candidate evidence (9 December 2026)
+## P3.5-F1 closure evidence (9 December 2026)
 
-[First bounded F1 slice](p35-f1-inspection-observability.md) merged #250, exact tested head Phase 0/1 CI PASS. [F1b candidate](p35-f1b-consent-collection.md) adds precise authenticated user consent, withdrawal and expiry fencing, category-specific read/export/capture permissions, bounded shared metadata collection and cleanup. Candidate tests/acceptance pending; no story/exit promotion. Actual private payload access/capture/export, administrative mutation, host integration and broader owner instrumentation remain gated by respective owner-path work.
+[First bounded F1 slice](p35-f1-inspection-observability.md) merged #250, exact tested head Phase 0/1 CI PASS. [F1b](p35-f1b-consent-collection.md) merged #251, exact tested head Phase 0/1 CI PASS. [Bounded F1 closure](p35-f1-closure.md) owner-approved; US-145/146 foundation implemented and tested, integrated criteria remain open where dependent on subsequent increments; no canonical or formal exit promotion. Actual private payload access/capture/export, administrative mutation, host integration and broader owner instrumentation remain gated by respective owner-path work.
+
+## P3.5-F2a candidate evidence (9 December 2026)
+
+[F2a implementation candidate](p35-f2a-developer-cli.md) implements a bounded metadata-first developer CLI, guarded read models, durable causal trace, measured conversation stages and opt-in live diagnostic collection. US-147–150 remain open for executable evidence and remaining owner-specific private projections, detailed workflow/currentness and broader producer instrumentation. Model/budget registry views remain explicitly unavailable until F3/F4. No canonical or formal exit promotion.
 
 ## Evidence and status maintenance
 

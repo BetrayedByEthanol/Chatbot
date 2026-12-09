@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from .application_auth import authenticate_application
 from .application_contracts import ApplicationEnvelope
 from .diagnostics import (
-    DiagnosticBuffer, DiagnosticCode, DiagnosticDomain, DiagnosticOutcome,
+    DiagnosticBuffer, DiagnosticCode, DiagnosticDomain, DiagnosticOutcome, DiagnosticSpan,
     DiagnosticReason, Severity, emit_diagnostic,
 )
 from .conversation import _selection,ingest_text,acknowledge_text_delivery
@@ -232,7 +232,8 @@ class AuthenticatedTextApplication:
                 observed_turn=turn_id
                 observe(DiagnosticCode.TURN_VALIDATED,severity=Severity.DEBUG)
                 # No credential/session lock or transaction over provider work.
-                reply=respond_to_user_text(conn,actor,turn_id,self._gateway)
+                span=DiagnosticSpan(self._diagnostics,identity.user_id,identity.instance_id,trace_id,turn_id)
+                reply=respond_to_user_text(conn,actor,turn_id,self._gateway,diagnostic_span=span)
                 response=_offer(conn,identity,reply)
                 observe(DiagnosticCode.RESPONSE_OFFERED,response_id=reply.response_id,
                         reason=DiagnosticReason.REPLAYED if reply.replayed else DiagnosticReason.COMPLETED)
@@ -287,7 +288,24 @@ def main():
     try:
         gateway=OllamaChatGateway(model=model,
             base_url=os.environ.get("PERSONA_APPLICATION_MODEL_URL","http://127.0.0.1:11434"))
-        serve_jsonl(AuthenticatedTextApplication(dsn,gateway),sys.stdin.buffer,sys.stdout.buffer)
+        # Explicit operator opt-in, one scope; never a client-provided actor.
+        collection_user=os.environ.get("PERSONA_DIAGNOSTIC_COLLECTION_USER_ID")
+        collection_instance=os.environ.get("PERSONA_DIAGNOSTIC_COLLECTION_INSTANCE_ID")
+        if bool(collection_user)!=bool(collection_instance):
+            sys.stderr.write("Diagnostic collection requires both scope identifiers.\n")
+            return 2
+        from .diagnostics import Severity
+        level=Severity[os.environ.get("PERSONA_DIAGNOSTIC_LEVEL","INFO").upper()]
+        buffer=DiagnosticBuffer(minimum_level=level)
+        app=AuthenticatedTextApplication(dsn,gateway,diagnostics=buffer)
+        if collection_user:
+            from uuid import UUID
+            from .diagnostic_maintenance import DiagnosticMaintenance
+            with DiagnosticMaintenance(dsn,buffer,UUID(collection_user),UUID(collection_instance),
+                    report=lambda message:sys.stderr.write(message+"\n")):
+                serve_jsonl(app,sys.stdin.buffer,sys.stdout.buffer)
+        else:
+            serve_jsonl(app,sys.stdin.buffer,sys.stdout.buffer)
     except Exception:
         sys.stderr.write("Application transport terminated.\n")
         return 1

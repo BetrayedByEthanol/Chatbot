@@ -11,6 +11,7 @@ from psycopg import Connection
 from psycopg.rows import dict_row
 
 from .contracts import TrustedActor
+from .diagnostics import DiagnosticSpan,DiagnosticDomain,DiagnosticCode,DiagnosticRoute
 from .conversation import respond_to_text, _require_actor
 from .conversation_contracts import TextModelGateway, TextResponseResult
 from .operation_contracts import require_idle
@@ -25,7 +26,7 @@ def respond_to_user_text(
     connection: Connection, actor: TrustedActor, turn_id: UUID,
     gateway: TextModelGateway,
     *, default_timezone: str = "UTC", max_words: int = 5,
-    await_seconds: float = 0.05,
+    await_seconds: float = 0.05, diagnostic_span: DiagnosticSpan | None = None,
 ) -> TextResponseResult:
     """Make one high-precision response decision for an authenticated turn.
 
@@ -55,18 +56,29 @@ def respond_to_user_text(
     zone=(snapshot["timezone_name"] or "UTC"
           if snapshot is not None else default_timezone)
     decision=decide_response(item["input_text"],default_timezone=zone)
+    span=(diagnostic_span if type(diagnostic_span) is DiagnosticSpan
+          and diagnostic_span.matches(actor.user_id,item["instance_id"],turn_id) else None)
+    def dispatched(route):
+        if span is not None:
+            span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.DECISION,
+                         route=DiagnosticRoute(route))
     if decision.route=="PREFERENCE_RECALL":
+        dispatched(decision.route)
         return respond_with_preference_recall(connection,actor,turn_id)
     if decision.route=="KNOWLEDGE_RECALL":
+        dispatched(decision.route)
         from .knowledge_memory import respond_with_knowledge_recall
         return respond_with_knowledge_recall(connection,actor,turn_id)
     if decision.route=="MEANING_RECALL":
+        dispatched(decision.route)
         from .personal_meaning import respond_with_meaning_recall
         return respond_with_meaning_recall(connection,actor,turn_id)
     if decision.route=="PERSONAL_FACT_RECALL":
+        dispatched(decision.route)
         from .personal_fact_recall import respond_with_personal_fact_recall
         return respond_with_personal_fact_recall(connection,actor,turn_id)
     if decision.route in ("ENTITY_RECALL","ENTITY_REPORT"):
+        dispatched(decision.route)
         from .entity_recall import respond_with_entity_recall
         return respond_with_entity_recall(
             connection,actor,turn_id,report=decision.route=="ENTITY_REPORT",
@@ -82,19 +94,24 @@ def respond_to_user_text(
                 conversation_id=item["conversation_id"],sequence=item["sequence"],
             )
         if pending is not None:
+            dispatched("ENTITY_CLARIFICATION")
             return respond_with_entity_recall(connection,actor,turn_id)
     if decision.route=="CLOCK":
+        dispatched(decision.route)
         return respond_with_time(
             connection,actor,turn_id,timezone_name=decision.timezone_name,
         )
     if decision.route=="TEXT_ANALYSIS":
         if actor.application_session_id is not None:
             raise PermissionDenied("asynchronous dispatch is not enabled for application sessions")
+        dispatched(decision.route)
         return respond_to_text_analysis(
             connection,actor,SlowTextToolCommand(
                 turn_id=turn_id,max_words=max_words,
             ),await_seconds=await_seconds,
         )
+    dispatched("MODEL")  # dispatch path, not proof of an inference call
     return respond_to_text(connection,actor,turn_id,gateway,
                            adaptive_meaning_change=True,adaptive_goal_dialogue=True,
-                           adaptive_procedure_guidance=True)
+                           adaptive_procedure_guidance=True,
+                           **({"diagnostic_span":span} if span is not None else {}))
