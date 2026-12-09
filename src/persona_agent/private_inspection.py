@@ -20,7 +20,7 @@ from .memory_read_policy import (
 )
 from .cognitive_lineage import reflection_lineage_current_sql
 from .affect_lineage import fence_with_expiry
-from .runtime import PermissionDenied
+from .runtime import PermissionDenied,VersionConflict
 
 
 MAX_PRIVATE_PAGE=50
@@ -153,6 +153,7 @@ def _turn_page(cur,identity,limit,before):
                   r.response_id,r.delivery_status,r.generated_at,r.delivered_at,
                   CASE WHEN t.eligible THEN jsonb_build_object('input_text',t.input_text) END AS content,
                   CASE WHEN t.eligible AND r.delivery_status='DELIVERED'
+                         AND NOT r.knowledge_excerpt
                          AND response_lineage_current(r.response_id,t.user_id,t.instance_id)
                          AND NOT EXISTS (SELECT 1 FROM conversation_response_raw_lineage raw
                             WHERE raw.response_id=r.response_id AND raw.user_id=t.user_id
@@ -359,7 +360,7 @@ def inspect_private_state(connection,token,instance_id,view,*,limit=20,before=No
             # Same transaction and late Memory fence as the owner. No owner
             # locks acquired after this fence, and no model/tool/network I/O.
             require_historical_read_fence(cur,*_scope(identity),fence)
-        except StaleConversation:
+        except (StaleConversation,VersionConflict):
             raise PermissionDenied("private evidence changed; retry inspection") from None
         return {**result,"content_scope":content_class.value,
                 "access":"EXPORT_PRIVATE" if export else "READ_PRIVATE",
