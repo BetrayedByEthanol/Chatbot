@@ -1,0 +1,139 @@
+"""Short PostgreSQL admission transactions for registered model requests.
+
+The existing Execution owner still owns operation claims, priorities and
+hardware/resource pools. This is a supplemental profile cap on actual local
+requests, including synthetic probes. No locks span network IO. A lost
+worker leaves an ACTIVE reservation: never infer that timeout or lease
+expiry proves the provider stopped. Explicit trusted reconciliation only.
+"""
+import json
+from uuid import UUID,uuid4
+
+from psycopg.rows import dict_row
+
+from .conversation_contracts import ModelUnavailable
+from .model_registry import _current,_scope,_event,REGISTRY_OPERATOR
+from .model_registry_contracts import RegistrySnapshot
+from .lifecycle import TrustedPlatformActor
+from .operation_contracts import require_idle
+from .runtime import PermissionDenied
+
+
+def lock_registry(cur,user_id):
+    # NO KEY UPDATE serializes admission/replacement without conflicting
+    # with unrelated foreign-key KEY SHARE locks on this user's identity.
+    cur.execute("SELECT id FROM users WHERE id=%s FOR NO KEY UPDATE",(user_id,))
+    if cur.fetchone() is None:
+        raise PermissionDenied("model registry scope unavailable")
+    return _current(cur,user_id)
+
+
+def source_busy(cur,user_id,instance_id,kind,source_id):
+    cur.execute("""SELECT 1 FROM model_dispatches WHERE user_id=%s AND instance_id=%s
+                   AND source_kind=%s AND source_id=%s AND status='ACTIVE'""",
+                (user_id,instance_id,kind,source_id))
+    return cur.fetchone() is not None
+
+
+def profile_available(cur,user_id,profile):
+    cur.execute("""SELECT count(*) AS n FROM model_dispatches
+                   WHERE user_id=%s AND profile_id=%s AND status='ACTIVE'""",
+                (user_id,profile.profile_id))
+    return cur.fetchone()["n"]<profile.max_concurrent
+
+
+def insert_dispatch(cur,*,dispatch_id,user_id,instance_id,revision,source_kind,source_id,
+                    claim_generation,workload,capability,data_class,context_chars,
+                    output_tokens,mode,decisions,profile=None,status,reason):
+    cur.execute("""INSERT INTO model_dispatches(dispatch_id,user_id,instance_id,registry_revision,
+                    profile_id,provider_id,workload,capability,data_class,source_kind,source_id,
+                    claim_generation,context_chars,output_tokens,routing_mode,decisions,status,reason,finished_at)
+                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,
+                          CASE WHEN %s='ACTIVE' THEN NULL ELSE clock_timestamp() END)""",
+                (dispatch_id,user_id,instance_id,revision or None,
+                 profile.profile_id if profile else None,profile.provider_id if profile else None,
+                 workload.value if workload else None,capability.value,data_class.value,
+                 source_kind,source_id,claim_generation,context_chars,output_tokens,
+                 mode.value if mode else None,json.dumps(decisions),status,reason,status))
+
+
+def finish_dispatch(connection,user_id,instance_id,dispatch_id,*,success,reason):
+    require_idle(connection)
+    with connection.transaction():
+        updated=connection.execute("""UPDATE model_dispatches SET status=%s,reason=%s,finished_at=clock_timestamp()
+                                      WHERE user_id=%s AND instance_id=%s AND dispatch_id=%s AND status='ACTIVE'""",
+            ("SUCCEEDED" if success else "FAILED",reason,user_id,instance_id,dispatch_id))
+        if updated.rowcount!=1:
+            raise ModelUnavailable("registered inference admission no longer current")
+
+
+def record_owner_commit(cur,dispatch_id,user_id,instance_id,source_kind,source_id,
+                        model_id,result_id,*,claim_generation=None):
+    """Called only inside the actual owner commit, not by the model.
+
+    Historical profile identity is validated against the immutable snapshot.
+    A configuration edit after admitted dispatch does not relabel old output.
+    No owner state is changed by this helper except the attribution record.
+    """
+    if dispatch_id is None:
+        return
+    cur.execute("""SELECT d.*,r.spec FROM model_dispatches d
+                   JOIN model_registry_revisions r ON r.user_id=d.user_id AND r.revision=d.registry_revision
+                   WHERE d.dispatch_id=%s AND d.user_id=%s AND d.instance_id=%s
+                   FOR UPDATE OF d""",(dispatch_id,user_id,instance_id))
+    row=cur.fetchone()
+    if (row is None or row["source_kind"]!=source_kind or row["source_id"]!=source_id
+        or row["claim_generation"]!=claim_generation or row["status"]!="SUCCEEDED"
+        or row["owner_committed_at"] is not None):
+        raise ModelUnavailable("invalid registered inference attribution")
+    from .model_registry_contracts import RegistrySpec
+    spec=RegistrySpec.model_validate(row["spec"])
+    profile=next((p for p in spec.profiles if p.profile_id==row["profile_id"]),None)
+    if profile is None or profile.model!=model_id:
+        raise ModelUnavailable("registered model identity mismatch")
+    cur.execute("""UPDATE model_dispatches SET owner_committed_at=clock_timestamp(),owner_result_id=%s
+                   WHERE dispatch_id=%s""",(result_id,dispatch_id))
+
+
+def release_stopped_dispatch(connection,actor,instance_id,dispatch_id):
+    """Explicit trusted operator confirmation that the original request stopped.
+
+    Not an automatic timeout reaper. The operator must first stop/verify the
+    originating process and provider request; this cannot recall sent data.
+    """
+    require_idle(connection)
+    if (type(actor) is not TrustedPlatformActor or actor.source_id!=REGISTRY_OPERATOR
+        or type(instance_id) is not UUID or type(dispatch_id) is not UUID):
+        raise PermissionDenied("model dispatch reconciliation requires trusted operator")
+    with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
+        _scope(cur,actor.user_id,instance_id)
+        lock_registry(cur,actor.user_id)
+        cur.execute("""UPDATE model_dispatches SET status='STOPPED',reason='CONFIRMED_STOPPED',
+                          finished_at=clock_timestamp()
+                       WHERE user_id=%s AND instance_id=%s AND dispatch_id=%s AND status='ACTIVE'
+                       RETURNING registry_revision,profile_id""",
+                    (actor.user_id,instance_id,dispatch_id))
+        row=cur.fetchone()
+        if row is None:
+            return False
+        _event(cur,actor.user_id,instance_id,uuid4(),row["registry_revision"],
+               kind="model.dispatch.stopped.v1",detail={"dispatch_id":str(dispatch_id),
+                    "profile_id":str(row["profile_id"]),"reason":"CONFIRMED_STOPPED"})
+        return True
+
+
+def dispatch_metadata(cur,user_id,instance_id,*,source_kind=None,source_id=None,limit=32):
+    if not 1<=limit<=100:
+        raise ValueError("invalid dispatch page bound")
+    cur.execute("""SELECT dispatch_id,registry_revision,profile_id,provider_id,workload,capability,
+                          data_class,source_kind,source_id,claim_generation,context_chars,output_tokens,
+                          routing_mode,decisions,status,reason,created_at,finished_at,
+                          owner_committed_at,owner_result_id
+                   FROM model_dispatches WHERE user_id=%s AND instance_id=%s
+                   AND (%s::text IS NULL OR source_kind=%s)
+                   AND (%s::uuid IS NULL OR source_id=%s)
+                   ORDER BY created_at DESC,dispatch_id DESC LIMIT %s""",
+                (user_id,instance_id,source_kind,source_kind,source_id,source_id,limit+1))
+    rows=cur.fetchall()
+    return {"records":[dict(r) for r in rows[:limit]],"truncated":len(rows)>limit,
+            "semantics":"local admitted request and recorded result; not token usage or proof of provider receipt"}
