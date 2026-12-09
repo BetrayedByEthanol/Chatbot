@@ -287,7 +287,24 @@ def main():
     try:
         gateway=OllamaChatGateway(model=model,
             base_url=os.environ.get("PERSONA_APPLICATION_MODEL_URL","http://127.0.0.1:11434"))
-        serve_jsonl(AuthenticatedTextApplication(dsn,gateway),sys.stdin.buffer,sys.stdout.buffer)
+        # Explicit operator opt-in, one scope; never a client-provided actor.
+        collection_user=os.environ.get("PERSONA_DIAGNOSTIC_COLLECTION_USER_ID")
+        collection_instance=os.environ.get("PERSONA_DIAGNOSTIC_COLLECTION_INSTANCE_ID")
+        if bool(collection_user)!=bool(collection_instance):
+            sys.stderr.write("Diagnostic collection requires both scope identifiers.\n")
+            return 2
+        from .diagnostics import Severity
+        level=Severity[os.environ.get("PERSONA_DIAGNOSTIC_LEVEL","INFO").upper()]
+        buffer=DiagnosticBuffer(minimum_level=level)
+        app=AuthenticatedTextApplication(dsn,gateway,diagnostics=buffer)
+        if collection_user:
+            from uuid import UUID
+            from .diagnostic_maintenance import DiagnosticMaintenance
+            with DiagnosticMaintenance(dsn,buffer,UUID(collection_user),UUID(collection_instance),
+                    report=lambda message:sys.stderr.write(message+"\n")):
+                serve_jsonl(app,sys.stdin.buffer,sys.stdout.buffer)
+        else:
+            serve_jsonl(app,sys.stdin.buffer,sys.stdout.buffer)
     except Exception:
         sys.stderr.write("Application transport terminated.\n")
         return 1
