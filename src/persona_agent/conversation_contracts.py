@@ -12,6 +12,7 @@ from .approach_contracts import ApproachProjection
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .temporal_context import TemporalContext
+from .processing_diagnostics import ProcessingObservation
 from .meta_episodic_contracts import PatternRead
 from .goal_suggestion_contracts import ModelGoalSuggestion
 from .cognitive_goal_contracts import CognitiveGoalSource,CognitiveGoalDraft
@@ -144,6 +145,7 @@ class ResponseContext:
     cognitive_goal_source: CognitiveGoalSource | None = None
     cognitive_goal_fence: HistoricalReadFence | None = None
     reaction_hint: Literal["WARMTH","CONCERN","ENTHUSIASM","APPRECIATION","REPAIR","ACKNOWLEDGE_CORRECTION"] | None = None
+    processing_observations: tuple[ProcessingObservation,...] = ()
 
 
 class TextModelGateway(Protocol):
