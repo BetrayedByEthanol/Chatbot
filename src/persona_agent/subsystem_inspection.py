@@ -248,7 +248,11 @@ def inspect_retrieval(connection,token,instance_id,turn_id):
                    FROM memory_retrieval_feedback WHERE user_id=%s AND instance_id=%s AND response_id=%s
                    ORDER BY recorded_at DESC,feedback_id DESC LIMIT 21""",(*_scope(identity),row["response_id"]))
             feedback=cur.fetchall()
+        from .inspection_views import _diagnostic_refs
+        ranking=_diagnostic_refs(cur,identity,turn_id=turn_id,limit=100,
+                                 codes=["RETRIEVAL_STAGE","RETRIEVAL_CANDIDATE"])
         return {"observation":dict(row) if row else None,"feedback":[dict(r) for r in feedback[:20]],
-                "feedback_truncated":len(feedback)>20,"candidate_ranking":None,
-                "coverage":"recorded canonical recall outcomes; absence is not evidence retrieval was skipped"}
+                "feedback_truncated":len(feedback)>20,
+                "candidate_ranking":ranking if ranking["records"] else None,
+                "coverage":"canonical recall outcomes and retained actual topical ranking; absent telemetry is unknown"}
     return _read(connection,token,instance_id,query)

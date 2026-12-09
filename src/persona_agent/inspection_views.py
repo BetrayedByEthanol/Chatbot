@@ -143,17 +143,19 @@ def _event_metadata(cur,identity,*,ids=(),operation_id=None,limit=32):
     return {"records":[dict(r) for r in rows[:limit]],"truncated":len(rows)>limit}
 
 
-def _diagnostic_refs(cur,identity,*,turn_id=None,operation_id=None,limit=100):
+def _diagnostic_refs(cur,identity,*,turn_id=None,operation_id=None,limit=100,codes=None):
     cur.execute(
         """SELECT record_id,trace_id,recorded_at,severity,domain,code,outcome,reason,
                   turn_id,response_id,event_id,operation_id,profile_id,profile_revision,
-                  route,duration_ms,message_count,context_chars
+                  route,duration_ms,message_count,context_chars,
+                  context_category,processing_decision,source_type,source_id,candidate_rank,candidate_score_millionths,budget_chars,attempt
            FROM collected_diagnostics WHERE user_id=%s AND instance_id=%s
              AND expires_at>clock_timestamp() AND
                ((%s::uuid IS NOT NULL AND turn_id=%s)
                 OR (%s::uuid IS NOT NULL AND operation_id=%s))
+             AND (%s::text[] IS NULL OR code=ANY(%s::text[]))
            ORDER BY recorded_at,record_id LIMIT %s""",
-        (*_scope(identity),turn_id,turn_id,operation_id,operation_id,limit+1))
+        (*_scope(identity),turn_id,turn_id,operation_id,operation_id,codes,codes,limit+1))
     rows=cur.fetchall()
     return {"records":[dict(r) for r in rows[:limit]],"truncated":len(rows)>limit,
             "coverage":"retained collected metadata only; missing is not skipped"}
@@ -180,7 +182,9 @@ def _context(cur,identity,turn_id):
     if row is None:
         raise PermissionDenied("inspection target unavailable")
     return {"recorded":dict(row),"assembled_prompt":None,"token_allocation":None,
-            "coverage":"recorded lineage only; not a reconstruction of actual prompt or retrieval decisions"}
+            "processing":_diagnostic_refs(cur,identity,turn_id=turn_id,limit=200,
+                codes=["CONTEXT_COMPONENT","CONTEXT_PREPARED","RETRIEVAL_STAGE","RETRIEVAL_CANDIDATE"]),
+            "coverage":"recorded lineage and retained actual assembly observations; not a historical reconstruction"}
 
 
 def inspect_context(connection,token,instance_id,turn_id):
@@ -373,6 +377,11 @@ def inspect_doctor(connection,token,instance_id):
                  WHERE table_schema=current_schema() AND table_name='conversation_responses'
                    AND column_name='reaction_hint'
                ) AS reaction_hint_schema,
+               EXISTS (
+                 SELECT 1 FROM information_schema.columns
+                 WHERE table_schema=current_schema() AND table_name='collected_diagnostics'
+                   AND column_name='context_category'
+               ) AS processing_diagnostics_schema,
                to_regclass('inspection_consents') IS NOT NULL AS consent_schema""")
         schema=cur.fetchone()
         head=None
