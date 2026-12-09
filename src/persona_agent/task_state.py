@@ -320,9 +320,14 @@ def _confirmation_state_for_scope(cur,user_id: UUID,instance_id: UUID,task_ids: 
 
 
 def _graph_read_lock(cur, actor: TrustedActor, instance_id: UUID) -> None:
+    return _graph_read_lock_for_scope(cur,actor.user_id,instance_id)
+
+
+def _graph_read_lock_for_scope(cur,user_id,instance_id):
     """Keep multi-query DAG projections consistent with graph/status writes."""
     cur.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))",
-                (f"p3-task-dag:{actor.user_id}:{instance_id}",))
+                (f"p3-task-dag:{user_id}:{instance_id}",))
+
 
 
 def _command(connection: Connection, actor: TrustedActor,

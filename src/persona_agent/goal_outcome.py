@@ -17,11 +17,11 @@ from .goal_contracts import (
     GoalAgentCompletionPin,GoalCommandResult,GoalOutcomeView,
     ReadGoalOutcome,ReviewGoalOutcomeCommand,ReviewRecurringGoalOutcomeCommand,
 )
-from .goal_state import _MAX_SUBGOAL_DEPTH,_command,_goal,_publish,_read_selected,_version
+from .goal_state import _MAX_SUBGOAL_DEPTH,_command,_goal,_goal_for_scope,_publish,_read_selected,_version
 from .operation_contracts import require_idle
 from .runtime import PermissionDenied,VersionConflict
 from .task_outcome_contracts import TextStatisticsCriterion
-from .task_state import _confirmation_state,_graph_read_lock
+from .task_state import _confirmation_state_for_scope,_graph_read_lock
 from .workflow_evidence import lock_scope,require_command_source,source_current
 
 ONE_TIME_TEXT_STATISTICS_OUTCOME="Obtain one exact text.statistics.v1 result for the specified input."
@@ -41,6 +41,10 @@ def _digest(value:str)->str:
 
 
 def _read_lineage(cur,actor,instance_id,goal_id):
+    return _read_lineage_for_scope(cur,actor.user_id,instance_id,goal_id)
+
+
+def _read_lineage_for_scope(cur,user_id,instance_id,goal_id):
     """Read bounded ancestry identities before acquiring any Goal row lock."""
     cur.execute(
         """WITH RECURSIVE chain AS (
@@ -51,7 +55,7 @@ def _read_lineage(cur,actor,instance_id,goal_id):
                FROM chain c JOIN goal_records g ON g.goal_id=c.parent_goal_id
                WHERE g.user_id=%s AND g.instance_id=%s AND c.distance<%s
            ) SELECT * FROM chain ORDER BY distance""",
-        (goal_id,actor.user_id,instance_id,actor.user_id,instance_id,_MAX_SUBGOAL_DEPTH),
+        (goal_id,user_id,instance_id,user_id,instance_id,_MAX_SUBGOAL_DEPTH),
     )
     chain=cur.fetchall()
     if not chain:
@@ -63,11 +67,16 @@ def _read_lineage(cur,actor,instance_id,goal_id):
     return chain
 
 
+
 def _lock_lineage_with_goals(cur,actor,instance_id,chain,*,write,additional_ids=()):
+    return _lock_lineage_for_scope(cur,actor.user_id,instance_id,chain,write=write,additional_ids=additional_ids)
+
+
+def _lock_lineage_for_scope(cur,user_id,instance_id,chain,*,write,additional_ids=()):
     """Lock the ancestry and any prerequisite roots in one UUID order."""
     goal_id=chain[0]["goal_id"]
     ids={row["goal_id"] for row in chain}|set(additional_ids)
-    locked={gid:_goal(cur,actor,instance_id,gid,
+    locked={gid:_goal_for_scope(cur,user_id,instance_id,gid,
                       lock="UPDATE" if write and gid==goal_id else "SHARE")
             for gid in sorted(ids)}
     lineage=tuple(locked[row["goal_id"]] for row in chain)
@@ -76,6 +85,7 @@ def _lock_lineage_with_goals(cur,actor,instance_id,chain,*,write,additional_ids=
             or before["depth"]!=after["depth"] or after["depth"]!=len(lineage)-i-1):
             raise VersionConflict("Goal assessment ancestry changed")
     return lineage,locked
+
 
 
 def _locked_lineage(cur,actor,instance_id,goal_id,*,write):
@@ -154,6 +164,10 @@ def _report_ids(cur,goal,window):
 
 
 def _agent_evidence_current(cur,actor,goal,window,pin)->bool:
+    return _agent_evidence_current_for_scope(cur,actor.user_id,goal,window,pin)
+
+
+def _agent_evidence_current_for_scope(cur,user_id,goal,window,pin):
     if goal["desired_outcome"]!=ONE_TIME_TEXT_STATISTICS_OUTCOME:
         return False
     cur.execute(
@@ -173,8 +187,9 @@ def _agent_evidence_current(cur,actor,goal,window,pin)->bool:
         or row["criterion_sha256"]!=_digest(goal["success_criterion"])
         or not window.start_at<=row["result_at"]<window.end_at):
         return False
-    _,effective,_,ids=_confirmation_state(cur,actor,goal["instance_id"],[pin.task_id])
+    _,effective,_,ids=_confirmation_state_for_scope(cur,user_id,goal["instance_id"],[pin.task_id])
     return bool(effective.get(pin.task_id) and ids.get(pin.task_id)==pin.completion_id)
+
 
 
 def _latest(cur,goal,window):
@@ -204,6 +219,10 @@ def _pin(row):
 
 
 def _evidence_current(cur,actor,lineage,window,report_ids,agent_pin):
+    return _evidence_current_for_scope(cur,actor.user_id,lineage,window,report_ids,agent_pin)
+
+
+def _evidence_current_for_scope(cur,user_id,lineage,window,report_ids,agent_pin):
     # Direct user-approved goal and all ancestors must remain source-current,
     # and the interval must be contained in every approved window.
     if any(not _window_current(cur,goal,window) or not _goal_source_current(cur,goal)
@@ -214,11 +233,16 @@ def _evidence_current(cur,actor,lineage,window,report_ids,agent_pin):
     if actual is None or set(actual)!=set(report_ids):
         return False
     if agent_pin is not None:
-        return not actual and _agent_evidence_current(cur,actor,goal,window,agent_pin)
+        return not actual and _agent_evidence_current_for_scope(cur,user_id,goal,window,agent_pin)
     return True
 
 
+
 def _assessment_current(cur,actor,lineage,row):
+    return _assessment_current_for_scope(cur,actor.user_id,lineage,row)
+
+
+def _assessment_current_for_scope(cur,user_id,lineage,row):
     """Shared exact-assessment predicate; caller owns Goal/graph/Memory fences."""
     from .goal_contracts import GoalOutcomeWindow
     goal=lineage[0]
@@ -226,13 +250,14 @@ def _assessment_current(cur,actor,lineage,row):
     reports=_pinned_reports(cur,row)
     pin=_pin(row)
     if row["basis"]=="RECURRING_USER_COUNT":
-        from .goal_recurring_assessment import snapshot_current
-        return snapshot_current(cur,actor,lineage,row,window,reports)
+        from .goal_recurring_assessment import snapshot_current_for_scope
+        return snapshot_current_for_scope(cur,user_id,lineage,row,window,reports)
     return (row["objective_sha256"]==_digest(goal["desired_outcome"])
         and row["criterion_sha256"]==_digest(goal["success_criterion"])
-        and source_current(cur,actor.user_id,goal["instance_id"],
+        and source_current(cur,user_id,goal["instance_id"],
               row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"])
-        and _evidence_current(cur,actor,lineage,window,reports,pin))
+        and _evidence_current_for_scope(cur,user_id,lineage,window,reports,pin))
+
 
 
 def review_goal_outcome(connection:Connection,actor:TrustedActor,

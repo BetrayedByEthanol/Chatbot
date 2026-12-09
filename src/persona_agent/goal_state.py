@@ -164,18 +164,23 @@ def _read_selected(cur,actor:TrustedActor,instance_id:UUID)->None:
 
 def _goal(cur,actor:TrustedActor,instance_id:UUID,goal_id:UUID,
           *,lock:str="UPDATE")->dict:
+    return _goal_for_scope(cur,actor.user_id,instance_id,goal_id,lock=lock)
+
+
+def _goal_for_scope(cur,user_id,instance_id,goal_id,*,lock="UPDATE"):
     if lock not in ("UPDATE","SHARE"):
         raise ValueError("unsupported goal row-lock type")
     cur.execute(
         f"""SELECT * FROM goal_records
             WHERE goal_id=%s AND user_id=%s AND instance_id=%s
             FOR {lock}""",
-        (goal_id,actor.user_id,instance_id),
+        (goal_id,user_id,instance_id),
     )
     row=cur.fetchone()
     if row is None:
         raise PermissionDenied("goal outside authenticated user/persona scope")
     return row
+
 
 
 def _version(goal:dict,expected:int)->None:

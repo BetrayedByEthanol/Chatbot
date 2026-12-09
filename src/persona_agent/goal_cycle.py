@@ -50,6 +50,10 @@ def _origin_current(cur,chain):
 
 
 def _occurrences(cur,actor,goal,start,end,left,right,calendar_timezone,*,ignore_task_id=None):
+    return _occurrences_for_scope(cur,actor.user_id,goal,start,end,left,right,calendar_timezone,ignore_task_id=ignore_task_id)
+
+
+def _occurrences_for_scope(cur,user_id,goal,start,end,left,right,calendar_timezone,*,ignore_task_id=None):
     """Read current reports and effective confirmations under Task graph lock."""
     cur.execute(
         """SELECT s.ordinal,s.window_end,s.calendar_timezone,s.window_start_at,s.window_end_at,
@@ -81,7 +85,7 @@ def _occurrences(cur,actor,goal,start,end,left,right,calendar_timezone,*,ignore_
              AND s.window_start=%s
              AND (%s::uuid IS NULL OR s.task_id<>%s::uuid)
            ORDER BY s.ordinal LIMIT %s""",
-        (goal["goal_id"],actor.user_id,goal["instance_id"],start,ignore_task_id,
+        (goal["goal_id"],user_id,goal["instance_id"],start,ignore_task_id,
          ignore_task_id,MAX_CYCLE_TARGET+1),
     )
     rows=cur.fetchall()
@@ -95,7 +99,7 @@ def _occurrences(cur,actor,goal,start,end,left,right,calendar_timezone,*,ignore_
         # immutable previously approved occurrence or allocate a duplicate.
         return None
     ids=[row["task_id"] for row in rows]
-    unmet,effective,_,current=_confirmation_state(cur,actor,goal["instance_id"],ids)
+    unmet,effective,_,current=task_state._confirmation_state_for_scope(cur,user_id,goal["instance_id"],ids)
     eligible={}
     for row in rows:
         status=row["task_status"]
@@ -135,7 +139,12 @@ def _occurrences(cur,actor,goal,start,end,left,right,calendar_timezone,*,ignore_
     return tuple(result)
 
 
+
 def _plan_locked(cur,actor,goal,window_start=None,*,ignore_task_id=None):
+    return _plan_for_scope(cur,actor.user_id,goal,window_start,ignore_task_id=ignore_task_id)
+
+
+def _plan_for_scope(cur,user_id,goal,window_start=None,*,ignore_task_id=None):
     base=dict(goal_id=goal["goal_id"],goal_version=goal["version"],
         goal_status=goal["status"],desired_outcome=goal["desired_outcome"],
         success_criterion=goal["success_criterion"])
@@ -171,7 +180,7 @@ def _plan_locked(cur,actor,goal,window_start=None,*,ignore_task_id=None):
                JOIN chain c ON g.goal_id=c.parent_goal_id
                WHERE g.user_id=%s AND g.instance_id=%s AND c.distance<5
            ) SELECT * FROM chain ORDER BY distance""",
-        (goal["goal_id"],actor.user_id,goal["instance_id"],actor.user_id,goal["instance_id"]),
+        (goal["goal_id"],user_id,goal["instance_id"],user_id,goal["instance_id"]),
     )
     chain=cur.fetchall()
     if (not chain or chain[-1]["parent_goal_id"] is not None
@@ -180,7 +189,7 @@ def _plan_locked(cur,actor,goal,window_start=None,*,ignore_task_id=None):
         raise VersionConflict("invalid recurring Goal ancestry")
     if any(not _within_goal_window(row,left,right) for row in chain):
         return RecurringGoalView(**base,decision="OUTSIDE_APPROVED_WINDOW")
-    rows=_occurrences(cur,actor,goal,start,end,left,right,calendar_timezone,
+    rows=_occurrences_for_scope(cur,user_id,goal,start,end,left,right,calendar_timezone,
                       ignore_task_id=ignore_task_id)
     if rows is None or len(rows)>measure[3]:
         return RecurringGoalView(**base,decision="CALENDAR_REASSESSMENT_REQUIRED")
@@ -208,8 +217,8 @@ def _plan_locked(cur,actor,goal,window_start=None,*,ignore_task_id=None):
            OR EXISTS(SELECT 1 FROM goal_subgoal_proposals
              WHERE parent_goal_id=%s AND user_id=%s AND instance_id=%s
                AND status='PENDING_REVIEW') AS competing""",
-        (goal["goal_id"],actor.user_id,goal["instance_id"],
-         goal["goal_id"],actor.user_id,goal["instance_id"]),
+        (goal["goal_id"],user_id,goal["instance_id"],
+         goal["goal_id"],user_id,goal["instance_id"]),
     )
     if cur.fetchone()["competing"]:
         return RecurringGoalView(**base,decision="CHILDREN_OR_REVIEW")
@@ -224,7 +233,7 @@ def _plan_locked(cur,actor,goal,window_start=None,*,ignore_task_id=None):
                        AND s.user_id=t.user_id AND s.instance_id=t.instance_id
                  )
            ) AS unmapped""",
-        (goal["goal_id"],actor.user_id,goal["instance_id"]),
+        (goal["goal_id"],user_id,goal["instance_id"]),
     )
     if cur.fetchone()["unmapped"]:
         return RecurringGoalView(**base,decision="UNMAPPED_TASKS")
@@ -234,7 +243,7 @@ def _plan_locked(cur,actor,goal,window_start=None,*,ignore_task_id=None):
         return RecurringGoalView(**base,decision="WAIT_FOR_EVIDENCE")
     cur.execute(
         """SELECT 1 FROM goal_tasks WHERE user_id=%s AND instance_id=%s
-             AND exclusive_only LIMIT 1""",(actor.user_id,goal["instance_id"]),
+             AND exclusive_only LIMIT 1""",(user_id,goal["instance_id"]),
     )
     if cur.fetchone() is not None:
         return RecurringGoalView(**base,decision="EXCLUSIVE_OTHER")
@@ -247,6 +256,7 @@ def _plan_locked(cur,actor,goal,window_start=None,*,ignore_task_id=None):
     return RecurringGoalView(**base,decision="PROPOSE_ONE_TASK",
         next_task=task_draft(goal["goal_id"],goal["version"],measure,start,end,ordinal,
                              calendar_timezone=calendar_timezone))
+
 
 
 def read_recurring_goal(connection,actor,instance_id,goal_id,*,window_start:date|None=None):
