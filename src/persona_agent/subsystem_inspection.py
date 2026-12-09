@@ -120,6 +120,8 @@ def inspect_goal_status(connection,token,instance_id,goal_id):
         chain=_read_lineage_for_scope(cur,*_scope(identity),goal_id)
         lineage,_=_lock_lineage_for_scope(cur,*_scope(identity),chain,write=False)
         goal=lineage[0]
+        from .workflow_evidence import lock_scope
+        lock_scope(cur,*_scope(identity))
         decision,reason,versions=goal_alignment(cur,*_scope(identity),goal_id)
         origin_current=(_goal_source_current(cur,goal) if goal["creation_authority"]=="USER_APPROVED" else None)
         cur.execute(
@@ -143,7 +145,7 @@ def inspect_goal_status(connection,token,instance_id,goal_id):
                 current=_assessment_current_for_scope(cur,identity.user_id,lineage,exact)
                 latest={"assessment_id":exact["assessment_id"],
                         "recorded_disposition":exact["disposition"],
-                        "disposition":exact["disposition"] if current else None,
+                        "disposition":exact["disposition"] if current else "UNKNOWN",
                         "state":"CURRENT" if current else "REQUIRES_REASSESSMENT",
                         "basis":exact["basis"],"window_start_at":exact["window_start_at"],
                         "window_end_at":exact["window_end_at"]}

@@ -317,7 +317,7 @@ def _search(
                      min(16,max(4,max_results*2)))
     if not rows:
         retrieval_stage(observations,Decision.NO_CANDIDATES,budget=max_chars)
-    return _rank_rows(rows,max_results,max_chars,observations=observations)
+    return _rank_rows(rows,max_results,max_chars,**({"observations":observations} if observations is not None else {}))
 
 
 def search_relevant_history(
@@ -414,7 +414,7 @@ def topic_recall_block(
         output+=DISPUTE_NOTICE
     hits=_search(cur,user_id,instance_id,focused,
                  since=None,until=None,max_results=4,
-                 max_chars=max_chars-len(output),observations=observations)
+                 max_chars=max_chars-len(output),**({"observations":observations} if observations is not None else {}))
     def formatting(hit,decision,free,chars=0):
         if observations is not None:
             observations.append(ProcessingObservation(Category.TOPIC_RECALL,decision,chars,max(0,free),

@@ -151,7 +151,23 @@ def test_unprovable_model_candidate_is_only_pending_review(dsn,monkeypatch):
         desired="Read 15 pages per day",
         criterion="Read at least 15 pages per day",
     ))
-    assert call(dsn,run_one_goal_evaluation,model,worker_id="mvp03a4-pending")=="PROPOSED"
+    from persona_agent.diagnostics import DiagnosticBuffer,Severity
+    from persona_agent.diagnostic_collection import collect_diagnostics
+    from persona_agent.inspection_views import trace_operation
+    from test_p35_f2a_developer_cli import credential
+    from test_p35_f1_inspection import operator
+    buffer=DiagnosticBuffer(minimum_level=Severity.DEBUG)
+    assert call(dsn,run_one_goal_evaluation,model,worker_id="mvp03a4-pending",diagnostics=buffer)=="PROPOSED"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        operation=conn.execute("SELECT operation_id FROM goal_autonomy_jobs WHERE goal_id=%s",(root,)).fetchone()[0]
+    call(dsn,collect_diagnostics,operator(user),instance,buffer,limit=200)
+    token=credential(dsn,user,instance)
+    diagnostic=call(dsn,trace_operation,token.token,instance,operation)
+    records=diagnostic["diagnostics"]["records"]
+    assert any(r["code"]=="GOAL_EVALUATION_RESULT" and r["processing_decision"]=="PROPOSAL_PENDING_REVIEW" for r in records)
+    assert any(r["code"]=="OPERATION_FINISHED" for r in records)
+    assert diagnostic["goal_evaluation_job"]["proposal_status"]=="PENDING_REVIEW"
+    assert "Read 15 pages" not in repr(diagnostic)
     assert len(call(dsn,goals.list_goals,goals.actor(user),instance))==1
     pending=call(dsn,goals.list_goals,goals.actor(user),instance)
     assert pending[0].goal_id==root

@@ -1938,6 +1938,16 @@ def test_goal_closure_is_explicit_and_correction_never_automatically_reopens(dsn
     view=call(dsn,read_goal_lifecycle,actor(user),instance,goal)
     assert view.status=="ACHIEVED" and view.effective_achievement
     assert view.epistemic_status=="USER_CONFIRMED" and not view.dispatch_authorized
+    from test_p35_f2a_developer_cli import credential
+    from test_p35_f1_inspection import snapshot
+    from persona_agent.subsystem_inspection import inspect_goal_status
+    token=credential(dsn,user,instance)
+    before=snapshot(dsn,user)
+    diagnostic=call(dsn,inspect_goal_status,token.token,instance,goal)
+    assert diagnostic["lifecycle"]==view.model_dump()
+    assert diagnostic["effective_achievement"] and diagnostic["achievement_status"]=="CURRENT"
+    assert diagnostic["latest_effective_assessment"]["disposition"]=="MET"
+    assert not diagnostic["execution_authorized"] and snapshot(dsn,user)==before
     assert call(dsn,list_goals,actor(user),instance)[0].completion_policy=="ONE_TIME"
     with pytest.raises(VersionConflict):
         make_task(dsn,user,instance,conv,goal,closed.goal_version)
@@ -1951,6 +1961,12 @@ def test_goal_closure_is_explicit_and_correction_never_automatically_reopens(dsn
     stale=call(dsn,read_goal_lifecycle,actor(user),instance,goal)
     assert stale.status=="ACHIEVED" and stale.needs_reassessment
     assert not stale.effective_achievement and stale.epistemic_status=="UNKNOWN"
+    diagnostic=call(dsn,inspect_goal_status,token.token,instance,goal)
+    assert diagnostic["lifecycle"]==stale.model_dump()
+    assert diagnostic["achievement_status"]=="REQUIRES_REASSESSMENT"
+    assert diagnostic["latest_effective_assessment"]["state"]=="REQUIRES_REASSESSMENT"
+    assert diagnostic["latest_effective_assessment"]["recorded_disposition"]=="MET"
+    assert diagnostic["latest_effective_assessment"]["disposition"]=="UNKNOWN"
     reopen=lifecycle_command(dsn,user,instance,conv,goal,closed.goal_version,"reopen",
                             closure_id=closed.entity_id,reason="The reported repair was mistaken.")
     reopened=call(dsn,reopen_achieved_goal,actor(user),authorize(dsn,user,instance,reopen))

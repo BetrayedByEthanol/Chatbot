@@ -104,7 +104,15 @@ def test_turn_trace_actual_model_context_and_replay_no_private_payload(dsn):
     assert model[0]["duration_ms"]>=0
     assert model[0]["message_count"]==len(gateway.calls[0])
     assert model[0]["context_chars"]==sum(len(m.content) for m in gateway.calls[0])
-    assert any(r["code"]=="CONTEXT_PREPARED" for r in events)
+    stage=next(r for r in events if r["code"]=="CONTEXT_PREPARED")
+    allocation=trace["context"]["processing"]["records"]
+    parts=[r for r in allocation if r["code"]=="CONTEXT_COMPONENT"
+           and r["processing_decision"] in ("INCLUDED","TRUNCATED")
+           and r["context_category"]!="PROACTIVE"]
+    assert parts and sum(r["context_chars"] for r in parts)==stage["context_chars"]
+    assert all(r["attempt"]==1 for r in parts)
+    assert stage["budget_chars"]==12000
+    assert any(r["context_category"]=="CURRENT_INPUT" for r in parts)
     assert any(r["code"]=="DECISION" and r["route"]=="MODEL" for r in events)
     assert any(r["code"]=="RESPONSE_COMMITTED" and r["trace_id"]==model[0]["trace_id"] for r in events)
     assert trace["events"]["records"]
