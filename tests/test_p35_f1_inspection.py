@@ -10,6 +10,8 @@ import pytest
 psycopg=pytest.importorskip("psycopg")
 
 from persona_agent.application_auth import issue_application_session
+from persona_agent.application_contracts import ApproveInspection,InspectionContent
+from persona_agent.inspection_consent import approve_inspection_grant
 from persona_agent.application_host import AuthenticatedTextApplication
 from persona_agent.diagnostics import (
     DiagnosticBuffer,DiagnosticCode,DiagnosticDomain,DiagnosticEvent,
@@ -29,9 +31,9 @@ def operator(user):
     return TrustedPlatformActor(user_id=user,source_id="test.inspection.operator")
 
 
-def issue(dsn,user,instance,role=InspectionRole.OBSERVER,**kwargs):
+def issue(dsn,user,instance,role=InspectionRole.OBSERVER,*,principal_id=None,**kwargs):
     return call(dsn,issue_inspection_session,operator(user),instance,
-                principal_id=uuid4(),role=role,**kwargs)
+                principal_id=principal_id or uuid4(),role=role,**kwargs)
 
 
 def snapshot(dsn,user):
@@ -81,22 +83,40 @@ def test_scope_and_roles_never_activate_or_grant_mutation(dsn,role):
 
 def test_private_grants_expiry_and_revocation(dsn):
     user,instance=seed(dsn)
+    scope=InspectionContent.CONVERSATION
+    app_token=call(dsn,issue_application_session,operator(user),instance,1)
     with pytest.raises(ValueError):
         issue(dsn,user,instance,private_read=True)
     with pytest.raises(ValueError):
-        issue(dsn,user,instance,private_read=True,sensitive_grant_ref=uuid4(),ttl_seconds=901)
+        issue(dsn,user,instance,private_read=True,sensitive_grant_ref=uuid4(),
+              content_scope=scope,ttl_seconds=901)
     with pytest.raises(ValueError):
         issue(dsn,user,instance,private_export=True)
-    token=issue(dsn,user,instance,InspectionRole.DEVELOPER,ttl_seconds=900,
-                private_read=True,sensitive_grant_ref=uuid4())
-    identity=call(dsn,check_inspection_access,token.token,instance,InspectionAction.READ_PRIVATE)
+    with pytest.raises(PermissionDenied):
+        issue(dsn,user,instance,private_read=True,sensitive_grant_ref=uuid4(),
+              content_scope=scope,ttl_seconds=900)
+
+    def approved(role,export=False):
+        principal=uuid4()
+        grant=call(dsn,approve_inspection_grant,app_token.token,ApproveInspection(
+            action="approve_inspection",request_id=uuid4(),principal_id=principal,
+            role=role.value,content_scope=scope,ttl_seconds=900,private_export=export))
+        credential=issue(dsn,user,instance,role,principal_id=principal,ttl_seconds=900,
+                         private_read=True,private_export=export,content_scope=scope,
+                         sensitive_grant_ref=grant.grant_id)
+        assert credential.expires_at<=grant.expires_at
+        return credential
+
+    token=approved(InspectionRole.DEVELOPER)
+    identity=call(dsn,check_inspection_access,token.token,instance,InspectionAction.READ_PRIVATE,
+                  content_scope=scope)
     assert identity.user_id==user and identity.session_id==token.session_id
     with pytest.raises(PermissionDenied):
-        call(dsn,check_inspection_access,token.token,instance,InspectionAction.EXPORT_PRIVATE)
-    exported=issue(dsn,user,instance,ttl_seconds=900,private_read=True,
-                   private_export=True,sensitive_grant_ref=uuid4())
+        call(dsn,check_inspection_access,token.token,instance,InspectionAction.EXPORT_PRIVATE,
+             content_scope=scope)
+    exported=approved(InspectionRole.OBSERVER,True)
     assert call(dsn,check_inspection_access,exported.token,instance,
-                InspectionAction.EXPORT_PRIVATE).session_id==exported.session_id
+                InspectionAction.EXPORT_PRIVATE,content_scope=scope).session_id==exported.session_id
     foreign,_=seed(dsn)
     with pytest.raises(PermissionDenied):
         call(dsn,revoke_inspection_session,operator(foreign),token.session_id)
@@ -110,7 +130,8 @@ def test_private_grants_expiry_and_revocation(dsn):
             expires_at=clock_timestamp()-interval '1 hour 50 minutes'
             WHERE session_id=%s""",(exported.session_id,))
     with pytest.raises(PermissionDenied):
-        call(dsn,check_inspection_access,exported.token,instance,InspectionAction.EXPORT_PRIVATE)
+        call(dsn,check_inspection_access,exported.token,instance,InspectionAction.EXPORT_PRIVATE,
+             content_scope=scope)
     with psycopg.connect(dsn,autocommit=True) as conn:
         assert conn.execute("SELECT count(*) FROM inspection_audit WHERE session_id=%s AND reason='REVOKED'",
                             (token.session_id,)).fetchone()==(1,)

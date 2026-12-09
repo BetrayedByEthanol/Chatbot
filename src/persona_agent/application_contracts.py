@@ -1,4 +1,5 @@
 """Untrusted application input: explicit allowlist, no serialized actors."""
+from enum import StrEnum
 from typing import Annotated,Literal
 from uuid import UUID
 
@@ -49,10 +50,37 @@ class RecordPresence(ApplicationRequest):
         return value
 
 
+class InspectionContent(StrEnum):
+    CONVERSATION="CONVERSATION"
+    MEMORY="MEMORY"
+    COGNITION="COGNITION"
+    AFFECT="AFFECT"
+    RELATIONSHIP="RELATIONSHIP"
+    WORKFLOW="WORKFLOW"
+    MODEL_IO="MODEL_IO"
+
+
+class ApproveInspection(ApplicationRequest):
+    # Explicit UI-confirmed action, not an instruction inferred from chat.
+    action:Literal["approve_inspection"]
+    request_id:UUID
+    principal_id:UUID
+    role:Literal["USER","OBSERVER","ADMINISTRATOR","DEVELOPER"]
+    content_scope:InspectionContent
+    ttl_seconds:int=Field(strict=True,ge=1,le=900)
+    private_export:bool=Field(default=False,strict=True)
+    private_capture:bool=Field(default=False,strict=True)
+
+
+class RevokeInspection(ApplicationRequest):
+    action:Literal["revoke_inspection"]
+    grant_id:UUID
+
+
 class ApplicationEnvelope(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
     token:SecretStr
     request:Annotated[
-        SubmitText|ResumeText|AcknowledgeText|ReadStatus|RecordPresence,
+        SubmitText|ResumeText|AcknowledgeText|ReadStatus|RecordPresence|ApproveInspection|RevokeInspection,
         Field(discriminator="action"),
     ]

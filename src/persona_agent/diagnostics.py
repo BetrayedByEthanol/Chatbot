@@ -7,7 +7,7 @@ inspection.py. The buffer is deliberately injectable, not a global singleton.
 """
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import IntEnum, StrEnum
 from threading import Lock
 from time import monotonic
@@ -40,6 +40,7 @@ class DiagnosticDomain(StrEnum):
 
 class DiagnosticCode(StrEnum):
     SESSION_AUTHENTICATED = "SESSION_AUTHENTICATED"
+    CONSENT_APPROVAL_RECORDED = "CONSENT_APPROVAL_RECORDED"
     STATUS_READ = "STATUS_READ"
     TURN_ADMITTED = "TURN_ADMITTED"
     TURN_VALIDATED = "TURN_VALIDATED"
@@ -218,6 +219,28 @@ class DiagnosticBuffer:
                     if len(found)>limit:
                         break
         return DiagnosticPage(tuple(found[:limit]),len(found)>limit)
+
+    def _collection_batch(self,user_id,instance_id,limit):
+        """Trusted collector snapshots oldest pending records; no IO under lock."""
+        if (type(user_id) is not UUID or type(instance_id) is not UUID
+            or type(limit) is not int or not 1<=limit<=200):
+            raise ValueError("invalid diagnostic collection scope")
+        found=[]
+        with self._lock:
+            self._expire(monotonic())
+            for _,record in self._records:
+                if record.event.user_id==user_id and record.event.instance_id==instance_id:
+                    expires=record.recorded_at+timedelta(seconds=min(self._retention,900))
+                    found.append((record,expires))
+                    if len(found)==limit:
+                        break
+        return tuple(found)
+
+    def _acknowledge_collection(self,record_ids):
+        """Remove only exact committed batch records, not concurrent arrivals."""
+        ids=frozenset(record_ids)
+        with self._lock:
+            self._records=deque((t,r) for t,r in self._records if r.record_id not in ids)
 
     def stats(self):
         with self._lock:

@@ -173,10 +173,25 @@ class AuthenticatedTextApplication:
 
         try:
             with psycopg.connect(self._dsn,autocommit=True) as conn:
+                request=envelope.request
+                # A separately authenticated monotonic withdrawal is safe
+                # after selection changes; never mint a conversation actor.
+                if request.action=="revoke_inspection":
+                    from .inspection_consent import revoke_user_inspection_grant
+                    revoked=revoke_user_inspection_grant(conn,envelope.token.get_secret_value(),request)
+                    return {"type":"inspection_consent_revoked","grant_id":str(request.grant_id),
+                            "replayed":not revoked}
                 identity=authenticate_application(conn,envelope.token.get_secret_value())
                 observe(DiagnosticCode.SESSION_AUTHENTICATED,severity=Severity.DEBUG)
-                request=envelope.request
                 actor=identity.actor
+                if request.action=="approve_inspection":
+                    from .inspection_consent import approve_inspection_grant
+                    grant=approve_inspection_grant(conn,envelope.token.get_secret_value(),request)
+                    observe(DiagnosticCode.CONSENT_APPROVAL_RECORDED,
+                            reason=DiagnosticReason.REPLAYED if grant.replayed else DiagnosticReason.COMPLETED)
+                    return {"type":"inspection_consent","grant_id":str(grant.grant_id),
+                            "expires_at":grant.expires_at.isoformat(),
+                            "revoked":grant.revoked,"replayed":grant.replayed}
                 if request.action=="status":
                     response=_status(conn,identity)
                     observe(DiagnosticCode.STATUS_READ,severity=Severity.DEBUG)

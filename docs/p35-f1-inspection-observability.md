@@ -1,6 +1,6 @@
 # P3.5-F1 — Inspection authority and shared instrumentation (first bounded slice)
 
-9 December 2026. **Status:** implementation candidate; tests added, runtime/CI evidence pending. Base main `e49f2daa6793c8cd118b23947975694d0ffff14f` (merged #249). [Phase 3.5 plan](phase3-5-plan.md) · [Stories](phase3-5-user-stories.md): PPA-US-145/146. No formal phase or checkpoint exit.
+9 December 2026. **Status:** merged [#250](https://github.com/BetrayedByEthanol/Chatbot/pull/250); [Phase 0](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/48321078954) and [Phase 1](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/48321078940) succeeded on tested head `ddedfb38a58af142a84fd5029a4c3ce4b827bf7e`. Historical initial-slice contract below; [F1b consent/collection continuation](p35-f1b-consent-collection.md) supersedes opaque grant references and adds shared collection/maintenance, pending its own acceptance. Base main `e49f2daa6793c8cd118b23947975694d0ffff14f` (merged #249). [Phase 3.5 plan](phase3-5-plan.md) · [Stories](phase3-5-user-stories.md): PPA-US-145/146. No formal phase or checkpoint exit.
 
 ## Contracts and implementation
 

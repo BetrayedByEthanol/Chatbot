@@ -25,6 +25,10 @@ Existing `compose.e2e.yaml` binds PostgreSQL to loopback; `compose.terminal-revi
 
 This grouping is a starting point for the per-table/per-field owner inventory, including FK/event lineage and retained payload classification. Do not infer that every migration or table is fully covered by a single owner or that append-only tables are exempt from approved privacy obligations.
 
+### P3.5-F1/F1b diagnostic and consent metadata (9 December 2026)
+
+[F1](p35-f1-inspection-observability.md) merged #250; [F1b](p35-f1b-consent-collection.md) candidate adds inspection_consents, extends inspection_sessions and inspection_audit, and introduces diagnostic_collection_scopes/collected_diagnostics. Inventory separate credential digest, recipient/scope/class, source application-session references, grant/withdrawal provenance, access-decision metadata, anonymous denial aggregate, and bounded typed diagnostic correlation refs. No raw private text or prompt capture in these stores. Recheck consent/source credential on sensitive access; revoked/expired consent cannot grant new access. Collected metadata expires from reads within 15 minutes; bounded physical cleanup and seven-day credential/consent/audit maintenance require explicit host invocation. Quiet-scope, local buffer, WAL/backup, derived-deletion and external-copy policies remain DEC-03/07B3; no production privacy/erasure claim.
+
 ## Non-database copies
 
 | Surface | Evidence / risk | Required operator decision |
