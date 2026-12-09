@@ -116,7 +116,14 @@ def inspect_models(connection,token,instance_id):
         if not current.revision:
             return {"view":"models","available":False,"reason":"no registered configuration"}
         spec=current.spec
+        from .model_admission import dispatch_metadata
+        cur.execute("""SELECT profile_id,count(*) AS active_requests FROM model_dispatches
+                       WHERE user_id=%s AND status='ACTIVE' GROUP BY profile_id ORDER BY profile_id LIMIT 65""",
+                    (identity.user_id,))
+        active=cur.fetchall()
         return {"view":"models","available":True,"registry_revision":current.revision,
+                "dispatches":dispatch_metadata(cur,identity.user_id,identity.instance_id),
+                "user_profile_capacity":{"records":[dict(r) for r in active[:64]],"truncated":len(active)>64},
                 "providers":[{"provider_id":p.provider_id,"kind":p.kind.value,"enabled":p.enabled,
                               "credential_configured":p.credential is not None,
                               "credential_revoked":bool(p.credential and p.credential.credential_id in spec.revoked_credentials),
@@ -125,7 +132,7 @@ def inspect_models(connection,token,instance_id):
                 "policies":[p.model_dump(mode="json") for p in spec.policies],
                 "restrictions":[r.model_dump(mode="json") for r in spec.restrictions
                                 if r.instance_id==identity.instance_id],
-                "semantics":"configured capability and limits; not provider health, usage, or execution authority"}
+                "semantics":"configured capability and local request slots; not provider health, usage, physical GPU capacity, or execution authority"}
     return _authorized_read(connection,token,instance_id,InspectionAction.READ_METADATA,query)
 
 
