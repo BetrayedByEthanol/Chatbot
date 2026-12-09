@@ -37,8 +37,8 @@ Apply migration 0120 and provision eligible local profiles for the required work
 ```sh
 persona-model-admin plan --workload CONVERSATION --context-chars 12000 --output-tokens 512
 persona inspect models --format json
-persona trace turn TURN_UUID --format json
-persona trace operation OPERATION_UUID --format json
+persona trace --turn TURN_UUID --format json
+persona trace --operation OPERATION_UUID --format json
 persona-model-admin release-stopped --dispatch DISPATCH_UUID --confirmed-stopped
 ```
 
