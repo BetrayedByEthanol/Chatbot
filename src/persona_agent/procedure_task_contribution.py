@@ -22,7 +22,7 @@ from .procedure_obstacle_context import obstacle_context,obstacle_digest,latest_
 from .procedure_run_state import _run
 from .procedure_state import _command,_publish
 from .runtime import VersionConflict
-from .task_state import _graph_read_lock,_task
+from .task_state import _confirmation_state,_graph_read_lock,_task
 from .workflow_evidence import current,lock_scope,require_command_source,source_current
 
 _EVENT="procedure.task_method.contribution.reviewed.v1"
@@ -86,7 +86,8 @@ def _matches_command(binding,command,*,at_review):
              else command.expected_goal_version<=goal["version"]))
 
 
-def _current(cur,binding,head):
+def _review_current(cur,binding,head):
+    """Common contribution evidence; caller separately establishes lifecycle."""
     if not head or head["trust_level"]!="AUTHENTICATED_USER":
         return False
     run,task,variant,goal=binding
@@ -102,8 +103,7 @@ def _current(cur,binding,head):
             or payload.get("run_id")!=str(run["run_id"]) or payload.get("pins")!=_pins(binding)
             or payload.get("dispatch_authorized") is not False
             or not _matches_command(binding,command,at_review=False)
-            or goal["status"]!="ACTIVE" or run["status"]!="ACTIVE"
-            or task["status"]!="PLANNED" or task["suspended"]):
+            or goal["status"]!="ACTIVE"):
         return False
     cur.execute(
         """SELECT 1 FROM goal_strategy_selections WHERE goal_id=%s AND user_id=%s
@@ -130,8 +130,72 @@ def _current(cur,binding,head):
         and current(cur,uid,iid,"task_plan",task["task_id"]))
 
 
+def _current(cur,binding,head):
+    """Live execution contribution gate. Completion never satisfies it."""
+    run,task,_,_=binding
+    return (run["status"]=="ACTIVE" and task["status"]=="PLANNED"
+            and not task["suspended"] and _review_current(cur,binding,head))
+
+
+def _historical_completion(cur,actor,binding,head):
+    """Exact completion transition, not a new execution or review grant.
+
+    Reuse the Task owner's effective-completion DAG and latest identity.
+    Only the version increment caused by acceptance is permitted. No
+    fallback to another run, prior completion, or superseded review.
+    """
+    run,task,variant,goal=binding
+    if (task["status"]!="AGENT_VERIFIED" or run["status"] not in ("ACTIVE","USER_CONFIRMED")
+            or not head or head["trust_level"]!="AUTHENTICATED_USER"):
+        return None
+    uid,iid=goal["user_id"],goal["instance_id"]
+    _,effective,_,latest=_confirmation_state(cur,actor,iid,[task["task_id"]])
+    completion_id=latest.get(task["task_id"])
+    if not effective.get(task["task_id"]) or completion_id is None:
+        return None
+    cur.execute(
+        """SELECT c.task_version,c.run_version
+           FROM task_agent_completions c
+           JOIN procedure_run_steps s ON s.user_id=c.user_id AND s.instance_id=c.instance_id
+             AND s.run_id=c.run_id AND s.step_id=c.step_id
+             AND s.last_step_event_id=c.step_event_id AND s.version=c.step_version
+           WHERE c.user_id=%s AND c.instance_id=%s AND c.completion_id=%s
+             AND c.task_id=%s AND c.goal_id=%s AND c.run_id=%s AND c.task_version=%s
+             AND c.run_version<=%s AND s.status='VERIFIED' AND s.executor='AGENT'""",
+        (uid,iid,completion_id,task["task_id"],goal["goal_id"],run["run_id"],
+         task["version"],run["version"]))
+    proof=cur.fetchone()
+    if proof is None or proof["task_version"]<2:
+        return None
+    # Compare immutable review pins to the exact pre-acceptance version
+    # rather than changing status or weakening the live gate. The review
+    # may predate run progress, but cannot postdate the accepted proof.
+    prior_task=dict(task,version=proof["task_version"]-1)
+    reviewed_run=dict(run,version=proof["run_version"])
+    if not _review_current(cur,(reviewed_run,prior_task,variant,goal),head):
+        return None
+    return completion_id
+
+
+def task_method_planning_state(cur,actor,iid,run_id,goal_id):
+    """Planning-only contribution evidence, with separate completion pin."""
+    uid=actor.user_id
+    binding=_binding(cur,uid,iid,run_id,goal_id)
+    head=_head(cur,uid,iid,run_id)
+    if not binding:
+        return "REASSESSMENT_REQUIRED",head,None
+    if not head:
+        return "UNREVIEWED",None,None
+    if _current(cur,binding,head):
+        return "CURRENT",head,None
+    completion_id=_historical_completion(cur,actor,binding,head)
+    if completion_id is not None:
+        return "HISTORICAL_CURRENT",head,completion_id
+    return "REASSESSMENT_REQUIRED",head,None
+
+
 def task_method_state(cur,uid,iid,run_id,goal_id):
-    """Owner projection for existing ALIGN, P2 and semantic readers."""
+    """Live execution projection for ALIGN, P2 and review admission."""
     binding=_binding(cur,uid,iid,run_id,goal_id)
     head=_head(cur,uid,iid,run_id)
     if not binding:
