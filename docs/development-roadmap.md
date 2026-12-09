@@ -3,7 +3,7 @@
 **Planning baseline:** 2 December 2026; `8452b83d455308d3934612d5cc3e43dc4e04a953` (merged PR #177). Prior scoped reconciliation: 28 November, #150. Historical initial roadmap: 24 November, PR #103.  
 **Architecture authority:** Persistent Persona Agent Architecture v2.5.1 (12 November 2026), especially §14 and §14.1; reconciled master user-story backlog dated 22 November 2026.  
 **Traceability:** [User-story implementation matrix](user-story-implementation-matrix.md), initial baseline `9c2ce5c47d7e6ba95192a45e146b1571fc591215`; scoped MVP-05 reassessment at merged PR #124.  
-**Status:** [P3-F12.4 Task-bound and recursive contribution](p3-f124-task-recursive-contribution.md), implementation candidate on verified merged #244 `99e6746258c8d44389bd2bfdec74702b2fca90c1`. F12.3 Phase 0 PASS (3,952 PostgreSQL / 1,633 no-driver passed), Phase 1 live PASS. F12.4 Task-bound revised method review, explicit retirement and recursive scope isolation, candidate CI/review pending. Confirmed Phase 3 15 I / 1 P, US-058 only confirmed partial; F12.5 remains proposed. F8 G3c/G4/G5, C07/device and prior independent gates remain open. [2 December audit](roadmap-mvp-story-audit-2026-12-02.md) remains last all-backlog reconciliation. R1.4d.5a deferred; 5b/R1.5 unsatisfied. H runtime default, K/qwen3.5:9b provisional confirmation candidate, I challenger. Formal phase exits OPEN/BLOCKED as applicable; no deployment approval. See [current Phase 3 checkpoint](mvp-acceptance-checklist.md#p3-f124-task-bound-and-recursive-contribution). Not an architecture amendment or schedule commitment.
+**Status:** [P3-F12.5 consolidated US-058 acceptance](p3-f125-us058-acceptance.md), candidate on verified merged #245 `02164769f93b073524ea933ff433a4e434912a4f`. F12.4 corrected head Phase 0 PASS (3,966 PostgreSQL / 1,638 no-driver passed), Phase 1 live PASS. US-058 P→I proposed; one consolidated owner/worker regression pending candidate CI/review. Confirmed Phase 3 proposed 16 I / 0 P / 0 M; independent B15/G3c/G4/G5, C07/device and prior independent gates remain open. [2 December audit](roadmap-mvp-story-audit-2026-12-02.md) remains last all-backlog reconciliation. R1.4d.5a deferred; 5b/R1.5 unsatisfied. H runtime default, K/qwen3.5:9b provisional confirmation candidate, I challenger. Formal phase exits OPEN/BLOCKED as applicable; no deployment approval. See [current Phase 3 checkpoint](mvp-acceptance-checklist.md#p3-f125-consolidated-us-058-acceptance). Not an architecture amendment or schedule commitment.
 
 ## 1. Objective and constraints
 
@@ -15,14 +15,14 @@ The labels MVP-04–07 below are **continuation work-package identifiers**, not 
 
 ## 2. Baseline and release interpretation
 
-After the 2 December traceability reconciliation, with the 28 November implementation classifications retained, the matrix records 48 implemented-core, 61 partial and 15 missing/not-located stories. Of 92 confirmed or mixed-authority stories, 45 have implemented core, 41 are partial and 6 missing/not located. The other 32 are proposed-only/deferred. Historical 05E counts were 48 / 57 / 19; only US-044/050/083/085 move M to P. Other classifications remain provisional, not test results or release percentages. F10.1 reconciliation after US-098, US-050 and US-100 promotions: 51 implemented-core, 58 partial, 15 missing; confirmed/mixed 48 / 38 / 6. Merged F11.5 promoted US-047: 52 implemented-core, 57 partial, 15 missing; confirmed/mixed 49 / 37 / 6. Merged F12.1 promoted US-057: 53 implemented-core, 56 partial, 15 missing; confirmed/mixed 50 / 36 / 6. F12.2 retains these counts. Historical counts above are not current.
+After the 2 December traceability reconciliation, with the 28 November implementation classifications retained, the matrix records 48 implemented-core, 61 partial and 15 missing/not-located stories. Of 92 confirmed or mixed-authority stories, 45 have implemented core, 41 are partial and 6 missing/not located. The other 32 are proposed-only/deferred. Historical 05E counts were 48 / 57 / 19; only US-044/050/083/085 move M to P. Other classifications remain provisional, not test results or release percentages. F10.1 reconciliation after US-098, US-050 and US-100 promotions: 51 implemented-core, 58 partial, 15 missing; confirmed/mixed 48 / 38 / 6. Merged F11.5 promoted US-047: 52 implemented-core, 57 partial, 15 missing; confirmed/mixed 49 / 37 / 6. Merged F12.1 promoted US-057: 53 implemented-core, 56 partial, 15 missing; confirmed/mixed 50 / 36 / 6. F12.2–4 retain these counts. F12.5 proposes US-058 P→I: 54 implemented-core, 55 partial, 15 missing; confirmed/mixed 51 / 35 / 6. Historical counts above are not current.
 
 | Architecture phase | Stories | I / P / M | Evidence and remaining gate |
 |---|---:|---|---|
 | 0 — Contracts & safety | 25 | 9 / 12 / 4 | Durable contracts and PostgreSQL tests exist; complete deployed identity/authorization and operational evidence. |
 | 1 — Responsive core | 18 | 5 / 13 / 0 | Local integrated transport and model/tool paths exist; real-model quality, intent and time grounding require verification. |
 | 2 — Persistent cognitive state | 25 | 12 / 13 / 0 | Scoped entities and distinct memory categories implemented; natural use, correction lineage and cognitive integration remain open. |
-| 3 — Goals & procedures | 20 | 15 / 2 / 3 | F12.1 merged, US-047/057 I; [F12.4](p3-f124-task-recursive-contribution.md) candidate for US-058, one confirmed partial story; one proposed-only partial and three proposed-only missing. Independent acceptance remains open. |
+| 3 — Goals & procedures | 20 | 16 / 1 / 3 | [F12.5](p3-f125-us058-acceptance.md) candidate proposes US-058 I, all 16 confirmed stories implemented core; one proposed-only partial and three proposed-only missing. Independent acceptance remains open. |
 | 4 — Background autonomy | 15 | 9 / 5 / 1 | Preparation, ALIGN-01, preemption, checkpoint and in-app notification contracts exist; real workload and reactivation coverage need completion. |
 | 5 — Multimodal & social | 11 | 2 / 5 / 4 | Local audio contracts and adapters exist; host/hardware, channels, participant isolation and avatar remain open. |
 | 6 — Evaluation & hardening | 10 | 1 / 6 / 3 | Evaluation and recovery tooling exists; regeneration, privacy propagation, drift and measured acceptance incomplete. |
@@ -36,7 +36,7 @@ After the 2 December traceability reconciliation, with the 28 November implement
 | BASE — Foundation regression | 0; cross-cutting | Existing implementation | Maintain continuously |
 | MVP-04 — Conversational quality | 0–1; early evaluation | BASE | Implementation increments merged; independent quality review open |
 | MVP-05 — Time, recall and entities | 1–2 | MVP-04 evidence; existing memory | 05A–E.1 merged; technical CI and v2 automated benchmark passed; independent quality review open |
-| MVP-06 — Goal and procedure dialogue | 3 | MVP-04; relevant MVP-05 grounding and owner gates | 15 I / 1 P confirmed; [F12.4](p3-f124-task-recursive-contribution.md) candidate, F12.5 consolidated US-058 acceptance proposed; Phase 3 exit requires prior phase and own criteria |
+| MVP-06 — Goal and procedure dialogue | 3 | MVP-04; relevant MVP-05 grounding and owner gates | 16 I / 0 P confirmed proposed; [F12.5](p3-f125-us058-acceptance.md) candidate pending CI/review; Phase 3 exit requires prior phase and own criteria |
 | MVP-07A — Authenticated application | 0–1 | BASE | 07A local authenticated text boundary merged; mandatory remote/untrusted gate remains open |
 | MVP-07B — Data lifecycle and provenance | 0, 2, 6 | BASE; deployment scope decision; owner inventory | 07B1 and all ten 07B2 increments merged; bounded technical CI PASS, 07B2 closure OPEN; owner reassessment, target-host performance and 07B3 lifecycle remain open |
 | P2-F — Remaining cognitive state | 2 | MVP-05; 07B2 cognitive/derived eligibility and applicable response/raw/workflow lineage; P2-F1.1 admission checks before predictive activation | P2-F1.1–6 and F2.1–6 merged, bounded technical CI PASS; F3.1 calibration PASS; F3.2 observation PASS/provisional labels; F3.3 bounded recovery PASS; F3.4 benchmark CI PASS; F3.4a/b measured improvement; F3.5 merged; P2-R1.1–R1.3 merged; R1.4a.3 and R1.4c candidates merged; R1.4d.4e provisional diagnostic comparison recorded; R1.4d.5a deferred by operator; 5b confirmation and R1.5 integrated acceptance pending; H remains default; formal Phase 2 acceptance BLOCKED by residual criteria |
@@ -47,7 +47,7 @@ After the 2 December traceability reconciliation, with the 28 November implement
 
 Original recommended order (historical planning baseline): MVP-04A benchmark integrity and failure evidence → MVP-04B reproduced response defects → MVP-04C contextual intent and corrections → MVP-05A trusted time. Start MVP-07A authentication contract and MVP-07B deployment/data inventory in parallel if there is capacity, but never make an untrusted deployment available before their applicable safety gates. Continue with MVP-05B/C memory and entities, P2-F cognitive state and MVP-06 goal/procedure slices according to their dependencies. No release dates or hardware assumptions are fixed. At each milestone review the linked [capability gaps (§9)](#9-capability-gap-review-register); a review checkpoint is not an implementation dependency or expanded MVP gate.
 
-**Current execution order (9 December):** Maintain BASE. F10.2–4, F11.1–5, F12.1–3 merged/verified. [F12.4](p3-f124-task-recursive-contribution.md) Task-bound and recursive material contribution candidate, CI/review pending. F12.5 consolidated US-058 acceptance remains proposed pending operator approval. Preserve exact owner evidence, independent grants, no global semantic audit, unapproved permission policy or scheduler redesign. Independent F8 G3c/G4/G5, C07/device remain open. Resume R1.4d.5a when authorized; 5b/R1.5 unsatisfied. Preserve A/B/Q01–Q08, applicable D/07B3/DEC-03 and P4–P6 exit dependencies. Local synthetic development is not phase acceptance.
+**Current execution order (9 December):** Maintain BASE. F10.2–4, F11.1–5, F12.1–4 merged/verified. [F12.5](p3-f125-us058-acceptance.md) consolidated US-058 acceptance candidate, CI/review pending. After verified merge, review Phase 3 technical closure and remaining independent evidence before selecting the next increment; no new work package initiated here. Preserve exact owner evidence, independent grants, no global semantic audit, unapproved permission policy or scheduler redesign. Independent B15/G3c/G4/G5, C07/device remain open. Resume R1.4d.5a when authorized; 5b/R1.5 unsatisfied. Preserve A/B/Q01–Q08, applicable D/07B3/DEC-03 and P4–P6 exit dependencies. Local synthetic development is not phase acceptance.
 
 ## 4. Implementation increments and exit checks
 
@@ -304,14 +304,14 @@ Architecture §14 exit gates remain the source of truth:
 
 ## 7. Complete primary story-to-work-package crosswalk
 
-I/P/M counts below follow the merged F12.1 matrix, unchanged by F12.2 (primary allocation unchanged from the 2 December audit); neither a story's primary track nor a planned increment changes its authority or current status. Every story appears exactly once in this primary allocation. This is a proposed planning choice, not a reclassification of the architecture phase.
+I/P/M counts below follow the F12.5 candidate matrix, US-058 P→I proposed (primary allocation unchanged from the 2 December audit); neither a story's primary track nor a planned increment changes its authority or current status. Every story appears exactly once in this primary allocation. This is a proposed planning choice, not a reclassification of the architecture phase.
 
 | Track | Stories | I / P / M | Canonical IDs (PPA-US-) |
 |---|---:|---|---|
 | BASE — Foundation regression | 9 | 9 / 0 / 0 | 001, 002, 003, 005, 006, 007, 008, 011, 111 |
 | MVP-04 — Conversational quality | 14 | 4 / 10 / 0 | 012, 104, 016, 017, 018, 019, 020, 021, 022, 023, 024, 090, 105, 088 |
 | MVP-05 — Time, recall and entities | 12 | 7 / 5 / 0 | 091, 113, 029, 030, 031, 034, 093, 027, 028, 032, 033, 092 |
-| MVP-06 — Goal and procedure dialogue | 16 | 15 / 1 / 0 | 046, 047, 048, 051, 100, 049, 050, 052, 053, 054, 055, 056, 057, 058, 098, 099 |
+| MVP-06 — Goal and procedure dialogue | 16 | 16 / 0 / 0 | 046, 047, 048, 051, 100, 049, 050, 052, 053, 054, 055, 056, 057, 058, 098, 099 |
 | MVP-07A — Authenticated application | 3 | 0 / 3 / 0 | 004, 009, 010 |
 | MVP-07B — Data lifecycle and provenance | 3 | 0 / 3 / 0 | 117, 118, 085 |
 | P2-F — Remaining cognitive state | 9 | 4 / 5 / 0 | 036, 106, 035, 037, 038, 039, 040, 041, 094 |
@@ -631,3 +631,8 @@ Merged #235 verified Phase 0 3,829 passed / 12 skipped / 1 warning; Phase 1 not 
 ### P3-F12.4 — Task-bound and recursive contribution (candidate)
 
 [F12.4](p3-f124-task-recursive-contribution.md) addresses F12.2 A3/A5/A6 in bounded revised standalone AGENT Task scope, explicit linked/Task review retirement and current method-local obstacle exclusion for contextual Goal edges. Migration 0110, four pure and three PostgreSQL candidate cases, CI/review pending. F12.3 merged with both CI PASS. US-058 remains P; F12.5 proposed. No formal phase exit or runtime performance claim.
+
+
+### P3-F12.5 — Consolidated US-058 acceptance (candidate)
+
+[F12.5](p3-f125-us058-acceptance.md) reconciles unchanged C1/C2 against verified F12.3/4, including historical completed-method proof. #245 Phase 0 3,966 PostgreSQL / 1,638 no-driver passed; Phase 1 PASS. US-058 P→I proposed for bounded core, one actual owner/worker scenario pending CI/review. No runtime/migration/permission change. Confirmed Phase 3 16 I / 0 P; canonical 54 I / 55 P / 15 M proposed. Independent B15/G3c/G4/G5, target-host and formal exits unchanged.
