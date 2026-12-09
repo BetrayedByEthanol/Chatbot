@@ -316,6 +316,11 @@ def _execute(conn,token,instance,args,output):
         value=views.inspect_background(conn,token,instance,limit=limit)
     elif name in ("emotions","relationship"):
         value=views.inspect_state_heads(conn,token,instance,name)
+    elif name=="models":
+        from .model_registry import inspect_models
+        value=inspect_models(conn,token,instance)
+        _write(value,args.format,output)
+        return 0 if value["available"] else 5
     else:
         value=views.inspect_unavailable(conn,token,instance,name)
         _write(value,args.format,output)

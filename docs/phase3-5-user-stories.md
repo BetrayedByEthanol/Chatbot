@@ -43,7 +43,7 @@ As a developer, I want filterable diagnostic logs with causal identifiers and ob
 
 ### PPA-US-147 — Trace a conversation turn or operation end to end
 
-**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Conversation / Execution / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** F2a/b merged; F2c closure candidate (exact-head evidence pending)
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Conversation / Execution / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** F2 closed for bounded continuation; integrated acceptance open
 
 As a developer, I want a causal trace showing actual stages, context, model and tool decisions, owner commits and delivery, so that I can locate wrong decisions or latency.
 
@@ -56,7 +56,7 @@ As a developer, I want a causal trace showing actual stages, context, model and 
 
 ### PPA-US-148 — Inspect private cognitive and conversational state
 
-**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Memory / Cognitive / Emotion / Relationship / Conversation · **Authority:** Planned / proposed detail · **Implementation:** F2a/b merged; F2c closure candidate (exact-head evidence pending)
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Memory / Cognitive / Emotion / Relationship / Conversation · **Authority:** Planned / proposed detail · **Implementation:** F2 closed for bounded continuation; integrated acceptance open
 
 As an authorized developer or observer, I want to inspect the agent's state and how it changes, so that I can validate continuity, emotion and learning.
 
@@ -69,7 +69,7 @@ As an authorized developer or observer, I want to inspect the agent's state and 
 
 ### PPA-US-149 — Inspect goal, procedure and runtime execution state
 
-**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Goal / Task / Procedure / Execution / Runtime · **Authority:** Planned / proposed detail · **Implementation:** F2a/b merged; F2c closure candidate (exact-head evidence pending)
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Goal / Task / Procedure / Execution / Runtime · **Authority:** Planned / proposed detail · **Implementation:** F2 closed for bounded continuation; integrated acceptance open
 
 As a developer, I want to inspect the goal and task graph and operation lifecycle, so that I can diagnose stalled or rejected work.
 
@@ -82,7 +82,7 @@ As a developer, I want to inspect the goal and task graph and operation lifecycl
 
 ### PPA-US-150 — Provide a terminal-first developer CLI
 
-**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Developer tooling / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** F2a/b merged; F2c closure candidate (exact-head evidence pending)
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Developer tooling / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** F2 closed for bounded continuation; integrated acceptance open
 
 As a developer, I want live logs, traces and state commands with text and JSON output, so that I can debug before a graphical UI is available.
 
@@ -108,7 +108,7 @@ As a local operator, I want reproducible startup, dependency health and controll
 
 ### PPA-US-152 — Configure model providers and secure credentials
 
-**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Authorization · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F3a candidate: protected credential references, registered adapters and synthetic probes; live evidence pending
 
 As an administrator, I want to register local Ollama and OpenAI API providers with secure credentials, so that provider integration does not require code edits.
 
@@ -121,7 +121,7 @@ As an administrator, I want to register local Ollama and OpenAI API providers wi
 
 ### PPA-US-153 — Register model profiles with explicit permitted workloads
 
-**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** F3a candidate: versioned profiles and workload/data/capability eligibility; runtime integration pending
 
 As an administrator, I want model capabilities, limits and allowed workloads configurable, so that an expensive cloud model can be restricted to tool creation.
 
@@ -134,7 +134,7 @@ As an administrator, I want model capabilities, limits and allowed workloads con
 
 ### PPA-US-154 — Route inference with versioned workload policies
 
-**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** F3a candidate: policy planner, persona narrowing and synthetic dispatch; owner-bound runtime and capacity admission pending
 
 As an administrator, I want fixed, fallback, adaptive and disabled policies per workload, so that the best eligible model can be selected without hidden cloud use.
 
@@ -268,3 +268,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F2c continuation and closure evidence
 
 [F2c implementation](p35-f2c-processing-diagnostics.md) and [bounded F2 closure ledger](p35-f2-closure.md) record the coverage, limitations and acceptance condition for US-147–150. No canonical story or formal Phase 3.5 exit is promoted by this continuation.
+
+### F3a continuation
+
+[F3a model registry and routing foundation](p35-f3a-model-registry.md) records bounded implementation and remaining runtime integration for US-152–154. No formal exit or TDEV authority is promoted.

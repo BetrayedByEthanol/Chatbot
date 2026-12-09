@@ -14,6 +14,7 @@ dependencies = [
 
 [project.scripts]
 persona = "persona_agent.developer_cli:main"
+persona-model-admin = "persona_agent.model_admin_cli:main"
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10"]
