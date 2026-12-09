@@ -2382,10 +2382,10 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                     severity=Severity.ERROR,outcome=DiagnosticOutcome.FAILED,
                     reason=DiagnosticReason.MODEL_UNAVAILABLE if isinstance(exc,ModelUnavailable)
                            else DiagnosticReason.INTERNAL_ERROR,
-                    duration_ms=(monotonic_ns()-started)//1_000_000,attempt=attempt+1,**observed_counts(messages))
+                    duration_ms=(monotonic_ns()-started)//1_000_000,attempt=attempt+1,**observed_counts(context.messages))
                 raise
             span.observe(DiagnosticDomain.MODEL,DiagnosticCode.INFERENCE_FINISHED,
-                duration_ms=(monotonic_ns()-started)//1_000_000,attempt=attempt+1,**observed_counts(messages))
+                duration_ms=(monotonic_ns()-started)//1_000_000,attempt=attempt+1,**observed_counts(context.messages))
             return reply
 
         def skipped(route):
@@ -2428,6 +2428,7 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
             from .goal_suggestion_contracts import suggestion_context_eligible
             suggest=getattr(active_gateway,"generate_with_goal_suggestion",None)
             proactive=getattr(active_gateway,"generate_with_cognitive_goal_suggestion",None)
+            ordinary_context=context
             if adaptive_goal_dialogue and callable(proactive):
                 from .cognitive_goal_discovery import prepare_proactive_context
                 before_chars=sum(len(m.content) for m in context.messages) if span is not None else 0
@@ -2439,7 +2440,15 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                         delta,max(0,max_context_chars-before_chars)).emit(span,attempt+1)
             if (context.cognitive_goal_source is not None and context.cognitive_goal_source.proactive
                     and callable(proactive)):
-                generated=invoke_model(proactive,context.messages)
+                from .runtime_model_routing import RegistryRuntime
+                if type(gateway) is RegistryRuntime:
+                    def restore_ordinary():
+                        nonlocal context
+                        context=ordinary_context
+                    generated=invoke_model(proactive,context.messages,
+                        _plain_messages=ordinary_context.messages,_on_plain=restore_ordinary)
+                else:
+                    generated=invoke_model(proactive,context.messages)
             elif (adaptive_goal_dialogue and callable(suggest)
                     and suggestion_context_eligible(context)):
                 generated=invoke_model(suggest,context.messages)

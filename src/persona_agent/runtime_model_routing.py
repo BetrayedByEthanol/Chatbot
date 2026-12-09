@@ -47,8 +47,9 @@ def configured_gateway(model,*,registry=None,**settings):
 
 class _BoundGateway:
     """Internal one-owner binding, with a short guarded admission per call."""
-    _STRUCTURED_METHODS=frozenset(("generate_structured","generate_interpreted",
+    _OPTIONAL_METHODS=frozenset(("generate_interpreted",
                     "generate_with_goal_suggestion","generate_with_cognitive_goal_suggestion"))
+    _STRUCTURED_METHODS=_OPTIONAL_METHODS|{"generate_structured"}
 
     def __init__(self,connection,user_id,instance_id,workload,source_kind,source_id,
                  guard,*,claim_generation=None,expected_model=None,context_chars=1):
@@ -87,11 +88,19 @@ class _BoundGateway:
     def __getattr__(self,name):
         if name not in self._STRUCTURED_METHODS:
             raise AttributeError(name)
-        preferred=self._preferred()
-        if (preferred is None or ModelCapability.STRUCTURED not in preferred.capabilities):
-            raise AttributeError(name)
-        # Ordinary optional enrichment remains one primary pass. Never
-        # elevate a different model just to turn on optional metadata.
+        if name in self._OPTIONAL_METHODS:
+            # This is an advisory capability check, not a reservation.
+            # Actual context/capacity selection and the optional downgrade
+            # are made together under the registry admission lock.
+            plan=self._plan(ModelCapability.TEXT,min(self._context_chars,1_000_000),1)
+            if not any(ModelCapability.STRUCTURED in self._profile(pid).capabilities
+                       and (self._expected_model is None or self._profile(pid).model==self._expected_model)
+                       for pid in plan.eligible):
+                raise AttributeError(name)
+        else:
+            preferred=self._preferred()
+            if preferred is None or ModelCapability.STRUCTURED not in preferred.capabilities:
+                raise AttributeError(name)
         def invoke(messages,**kwargs):
             return self._invoke(name,messages,**kwargs)
         return invoke
@@ -105,11 +114,28 @@ class _BoundGateway:
                 or m.role not in ("system","user","assistant") or type(m.content) is not str
                 for m in messages)):
             raise ModelUnavailable("invalid registered inference input")
-        chars=sum(len(m.content) for m in messages)
+        optional=method in self._OPTIONAL_METHODS
+        plain=kwargs.pop("_plain_messages",messages) if optional else messages
+        on_plain=kwargs.pop("_on_plain",None) if optional else None
+        if not plain or len(plain)>256 or any(type(m) is not ModelMessage
+                or m.role not in ("system","user","assistant") or type(m.content) is not str
+                for m in plain):
+            raise ModelUnavailable("invalid registered plain inference input")
+        chars=sum(len(m.content) for m in plain)
+        enriched_chars=None
+        enriched_plan=None
+        if optional:
+            from .model_gateway import interpreted_messages
+            enriched=interpreted_messages(messages,
+                suggest_goal=method=="generate_with_goal_suggestion" or kwargs.get("suggest_goal",False),
+                suggest_cognitive_goal=method=="generate_with_cognitive_goal_suggestion" or kwargs.get("suggest_cognitive_goal",False))
+            enriched_chars=sum(len(m.content) for m in enriched)
+            if len(enriched)<=256 and 1<=enriched_chars<=1_000_000:
+                enriched_plan=self._plan(ModelCapability.STRUCTURED,enriched_chars,1)
         tokens=kwargs.get("max_tokens",1)
         if not 1<=chars<=1_000_000 or type(tokens) is not int or not 1<=tokens<=8192:
             raise ModelUnavailable("registered inference input exceeds bounds")
-        capability=ModelCapability.TEXT if method=="generate" else ModelCapability.STRUCTURED
+        capability=ModelCapability.TEXT if optional or method=="generate" else ModelCapability.STRUCTURED
         dispatch_id=uuid4()
         profile=None
         reason="NO_POLICY"
@@ -144,6 +170,32 @@ class _BoundGateway:
                     decisions.append(entry)
                 if profile is None and reason=="ELIGIBLE":
                     reason="UNSUPPORTED"
+            if profile is not None and optional:
+                # Preserve policy order: first capacity-eligible plain profile,
+                # then enrich only if the complete wire prompt fits that same
+                # profile. Never switch profiles just to obtain metadata.
+                if enriched_plan is not None and profile.profile_id in enriched_plan.eligible:
+                    chars=enriched_chars
+                    capability=ModelCapability.STRUCTURED
+                    enrichment="SELECTED"
+                else:
+                    if ModelCapability.STRUCTURED not in profile.capabilities:
+                        enrichment="CAPABILITY_MISSING"
+                    elif enriched_plan is None:
+                        enrichment="CONTEXT_LIMIT"
+                    else:
+                        enrichment=next(c.reason.value for c in enriched_plan.candidates
+                                        if c.profile_id==profile.profile_id)
+                    method="generate"
+                    messages=plain
+                    kwargs={}
+                    if on_plain is not None:
+                        # Restore owner context/lineage before its authority
+                        # guard and subsequent result commit.
+                        on_plain()
+                for entry in decisions:
+                    if entry["profile_id"]==str(profile.profile_id):
+                        entry["optional_enrichment"]=enrichment
             # Check live lease/session/current source after the registry
             # lock wait. This is the short dispatch linearization boundary.
             self._guard(cur)

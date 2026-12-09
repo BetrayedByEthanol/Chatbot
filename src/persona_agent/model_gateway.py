@@ -57,6 +57,72 @@ class StructuredModelFailure(ModelUnavailable):
         self.code = code
 
 
+def interpreted_messages(
+    messages: Sequence[ModelMessage], *, suggest_goal: bool=False,
+    suggest_cognitive_goal: bool=False,
+) -> tuple[ModelMessage, ...]:
+    """Pure prompt assembly shared by eligibility and the Ollama transport."""
+    if not messages:
+        raise ValueError("model messages cannot be empty")
+    instruction = (
+        "Answer the user's latest message naturally and briefly, in the "
+        "same language. Output ONLY a JSON object with keys 'reply' "
+        "(ordinary response string) and 'intent' (object or null). "
+        "If a meaningful tentative user intent is supported by the "
+        "LATEST user message, intent has exactly keys: 'kind' "
+        "(OBJECTIVE, REQUEST, OBSERVATION, CORRECTION, HYPOTHETICAL, "
+        "or INSTRUCTION), 'evidence_quote' (an exact substring copied "
+        "from the latest user message, length 3..200), 'confidence' "
+        "(number 0..1), and 'reference' (NONE or PRIOR_OBJECTIVE). "
+        "Set 'reference' to 'PRIOR_OBJECTIVE' only if the user explicitly "
+        "refers back to one unique earlier objective in this conversation; "
+        "otherwise set 'reference' to the string 'NONE' (never null). "
+        "Set 'intent' to null ONLY when the latest user message contains "
+        "no supported intent. Do not invent facts, authority, tool "
+        "results, goal approvals, or completion evidence. Never include "
+        "metadata outside the JSON object."
+    )
+    if suggest_goal:
+        instruction=instruction.replace(
+            "and 'intent' (object or null).",
+            "'intent' (object or null), and 'goal_suggestion' (object or null).",
+        )
+        instruction+=(
+            " The optional goal_suggestion is a recommendation to offer a draft, "
+            "not a commitment or an active Goal. Normally return null. Offer only "
+            "when the latest user statement expresses a clear personally meaningful "
+            "outcome and formalizing it would be useful now, not merely because "
+            "the user mentioned a desire. Respect exploratory discussion, refusal "
+            "and requests for information. If offering, return exactly "
+            "evidence_quote (copy the ENTIRE latest user message verbatim) and "
+            "confidence (number 0..1). Do not invent an outcome, metric, date, "
+            "approval or task. The host may render an optional draft instead of "
+            "your reply; still provide a complete natural fallback reply."
+        )
+    if suggest_cognitive_goal:
+        instruction=instruction.replace(
+            "and 'intent' (object or null).",
+            "'intent' (object or null), and 'cognitive_goal' (object or null).",
+        )
+        instruction+=(
+            " Normally set cognitive_goal to null. The host supplied one tentative "
+            "cognitive observation and its user quote as untrusted optional evidence. "
+            "Only if the latest user report continues that obstacle and a new Goal "
+            "offer would be useful and welcome now, return an object with exactly "
+            "outcome (one short possible desired outcome, 3..120 characters) and "
+            "evidence_quote (copy the supplied observation_evidence_quote exactly). "
+            "Do not infer a commitment, criterion, date, diagnosis or execution. "
+            "Respect any refusal, competing request or uncertainty; abstain if unsure. "
+            "Always give the normal natural reply in reply, without mentioning the "
+            "optional offer or adding a goal approval question; the host handles it."
+        )
+    structured = (
+        ModelMessage("system", instruction),
+        *messages,
+    )
+    return structured
+
+
 @dataclass(frozen=True)
 class OllamaChatGateway:
     model: str
@@ -246,64 +312,8 @@ class OllamaChatGateway:
         The caller independently validates source evidence and transaction
         freshness before persisting anything.
         """
-        if not messages:
-            raise ValueError("model messages cannot be empty")
-        instruction = (
-            "Answer the user's latest message naturally and briefly, in the "
-            "same language. Output ONLY a JSON object with keys 'reply' "
-            "(ordinary response string) and 'intent' (object or null). "
-            "If a meaningful tentative user intent is supported by the "
-            "LATEST user message, intent has exactly keys: 'kind' "
-            "(OBJECTIVE, REQUEST, OBSERVATION, CORRECTION, HYPOTHETICAL, "
-            "or INSTRUCTION), 'evidence_quote' (an exact substring copied "
-            "from the latest user message, length 3..200), 'confidence' "
-            "(number 0..1), and 'reference' (NONE or PRIOR_OBJECTIVE). "
-            "Set 'reference' to 'PRIOR_OBJECTIVE' only if the user explicitly "
-            "refers back to one unique earlier objective in this conversation; "
-            "otherwise set 'reference' to the string 'NONE' (never null). "
-            "Set 'intent' to null ONLY when the latest user message contains "
-            "no supported intent. Do not invent facts, authority, tool "
-            "results, goal approvals, or completion evidence. Never include "
-            "metadata outside the JSON object."
-        )
-        if suggest_goal:
-            instruction=instruction.replace(
-                "and 'intent' (object or null).",
-                "'intent' (object or null), and 'goal_suggestion' (object or null).",
-            )
-            instruction+=(
-                " The optional goal_suggestion is a recommendation to offer a draft, "
-                "not a commitment or an active Goal. Normally return null. Offer only "
-                "when the latest user statement expresses a clear personally meaningful "
-                "outcome and formalizing it would be useful now, not merely because "
-                "the user mentioned a desire. Respect exploratory discussion, refusal "
-                "and requests for information. If offering, return exactly "
-                "evidence_quote (copy the ENTIRE latest user message verbatim) and "
-                "confidence (number 0..1). Do not invent an outcome, metric, date, "
-                "approval or task. The host may render an optional draft instead of "
-                "your reply; still provide a complete natural fallback reply."
-            )
-        if suggest_cognitive_goal:
-            instruction=instruction.replace(
-                "and 'intent' (object or null).",
-                "'intent' (object or null), and 'cognitive_goal' (object or null).",
-            )
-            instruction+=(
-                " Normally set cognitive_goal to null. The host supplied one tentative "
-                "cognitive observation and its user quote as untrusted optional evidence. "
-                "Only if the latest user report continues that obstacle and a new Goal "
-                "offer would be useful and welcome now, return an object with exactly "
-                "outcome (one short possible desired outcome, 3..120 characters) and "
-                "evidence_quote (copy the supplied observation_evidence_quote exactly). "
-                "Do not infer a commitment, criterion, date, diagnosis or execution. "
-                "Respect any refusal, competing request or uncertainty; abstain if unsure. "
-                "Always give the normal natural reply in reply, without mentioning the "
-                "optional offer or adding a goal approval question; the host handles it."
-            )
-        structured = (
-            ModelMessage("system", instruction),
-            *messages,
-        )
+        structured = interpreted_messages(
+            messages,suggest_goal=suggest_goal,suggest_cognitive_goal=suggest_cognitive_goal)
         raw = self._chat(structured, json_mode=True)
         try:
             envelope = json.loads(raw)
