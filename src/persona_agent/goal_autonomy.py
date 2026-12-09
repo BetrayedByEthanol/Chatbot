@@ -535,7 +535,7 @@ def run_goal_evaluation(
             if observation is not None:
                 observation.committed(False)
                 observation.observe(DiagnosticCode.GOAL_EVALUATION_RESULT,
-                    processing_decision=ProcessingDecision.NO_CONTENT)
+                    processing_decision=ProcessingDecision.ABSTAINED)
                 observation.finished()
             return "NO_PROPOSAL"
 
@@ -553,16 +553,17 @@ def run_goal_evaluation(
         )
         # This Goal-owned transaction also finalizes the staged job and P0
         # operation; there is no durable gap after child/proposal creation.
-        propose_derived_subgoal(
+        proposal=propose_derived_subgoal(
             connection,TrustedPlatformActor(
                 user_id=lease.user_id,source_id=GOAL_EVALUATION_SOURCE,
             ),command,lease=lease,model_id=reply.model_id,evidence_ids=evidence_ids,
             expected_expansion_context=work["expansion_context_sha256"],
         )
         if observation is not None:
-            observation.committed(False)
+            observation.committed(proposal.replayed)
             observation.observe(DiagnosticCode.GOAL_EVALUATION_RESULT,
-                processing_decision=ProcessingDecision.SELECTED)
+                processing_decision=ProcessingDecision.PROPOSAL_ACCEPTED if proposal.status=="ACCEPTED"
+                    else ProcessingDecision.PROPOSAL_PENDING_REVIEW,event_id=proposal.event_id)
             observation.finished()
         return "PROPOSED"
     except Exception as exc:

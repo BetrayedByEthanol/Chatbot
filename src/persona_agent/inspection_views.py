@@ -257,11 +257,23 @@ def trace_operation(connection,token,instance_id,operation_id):
             (*_scope(identity),operation_id))
         summary=cur.fetchone()
         cur.execute(
-            """SELECT operation_id,goal_id,status,parent_version,expected_generation,background_epoch
-               FROM goal_autonomy_jobs WHERE user_id=%s AND instance_id=%s AND operation_id=%s""",
+            """SELECT j.operation_id,j.goal_id,j.status,j.parent_version,j.expected_generation,j.background_epoch,
+                      j.proposal_id,j.proposed_goal_id,p.status AS proposal_status,p.decision_method,
+                      p.created_event_id,p.accepted_goal_event_id,j.staged_at,j.evaluated_at
+               FROM goal_autonomy_jobs j LEFT JOIN goal_subgoal_proposals p
+                 ON p.proposal_id=j.proposal_id AND p.user_id=j.user_id AND p.instance_id=j.instance_id
+               WHERE j.user_id=%s AND j.instance_id=%s AND j.operation_id=%s""",
             (*_scope(identity),operation_id))
         goal_job=cur.fetchone()
+        cur.execute(
+            """SELECT operation_id,run_id,task_id,run_version,step_version,task_version,
+                      state,capability,selection_generation,approved_background_epoch,
+                      authorization_event_id,result_event_id,created_at
+               FROM procedure_agent_operation_authorizations WHERE user_id=%s AND instance_id=%s AND operation_id=%s""",
+            (*_scope(identity),operation_id))
+        procedure_stage=cur.fetchone()
         return {"operation":dict(row),
+                "procedure_authorization":dict(procedure_stage) if procedure_stage else None,
                 "goal_evaluation_job":dict(goal_job) if goal_job else None,
                 "cognitive_job":dict(cognition) if cognition else None,
                 "summary_job":dict(summary) if summary else None,"dependencies":{"records":[dict(r) for r in deps[:200]],"truncated":len(deps)>200},
