@@ -298,7 +298,6 @@ def test_registered_summary_and_cognition_use_distinct_owner_workloads(dsn,monke
     reflective=uuid4()
     cognition.turns(dsn,uid,iid,reflective,4)
     call(dsn,schedule_cognition,cognition.platform(uid),reflective,iid,1)
-    cognitive_lease=cognition.claim(dsn)
     seen=[]
     def factory(user,provider,profile,**kwargs):
         seen.append(profile.model)
@@ -312,6 +311,7 @@ def test_registered_summary_and_cognition_use_distinct_owner_workloads(dsn,monke
     monkeypatch.setattr("persona_agent.runtime_model_routing._build_gateway",factory)
     one=call(dsn,run_summary,short_lease,RegistryRuntime())
     two=call(dsn,run_summary,long_lease,RegistryRuntime())
+    cognitive_lease=cognition.claim(dsn)
     reflected=call(dsn,run_cognition,cognitive_lease,RegistryRuntime())
     assert seen==["fake-summary-v1","long-summary","fake-cognitive-model"]
     rows=dispatch_rows(dsn,uid,iid)
@@ -337,3 +337,49 @@ def test_live_registered_conversation(dsn):
     rows=dispatch_rows(dsn,uid,iid)
     assert len(rows)==1 and rows[0]["owner_result_id"]==reply.response_id
     assert rows[0]["status"]=="SUCCEEDED"
+
+
+@pytest.mark.parametrize("propose",[False,True])
+def test_registered_goal_evaluation_preserves_goal_owner(dsn,monkeypatch,propose):
+    import test_mvp03a4_goal_autonomy as goals
+    uid,iid,root=goals.closed_goal(dsn,monkeypatch)
+    goals.ready(dsn,uid,iid)
+    install_models(dsn,uid,iid,{"GOAL_EVALUATION":("goal-opportunity-fake",)})
+    job=call(dsn,goals.schedule_goal_evaluation,goals.stage_actor(uid),iid,1)
+    goals.prioritize_goal_operation(dsn,job.operation_id)
+    model=goals.OpportunityModel(goals.outcome() if propose else None)
+    monkeypatch.setattr("persona_agent.runtime_model_routing._build_gateway",lambda *a,**k:model)
+    assert call(dsn,goals.run_one_goal_evaluation,RegistryRuntime(),worker_id="registered-goal")==(
+        "PROPOSED" if propose else "NO_PROPOSAL")
+    assert model.calls==1
+    row=dispatch_rows(dsn,uid,iid)[0]
+    assert row["source_kind"]=="OPERATION" and row["source_id"]==job.operation_id
+    assert row["workload"]=="GOAL_EVALUATION" and row["status"]=="SUCCEEDED"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        status,proposal_id=conn.execute(
+            "SELECT status,proposal_id FROM goal_autonomy_jobs WHERE operation_id=%s",
+            (job.operation_id,)).fetchone()
+    assert status==("PROPOSED" if propose else "NO_PROPOSAL")
+    assert row["owner_result_id"]==(proposal_id if propose else job.operation_id)
+
+
+def test_registered_memory_extraction_remains_reviewed_candidate(dsn,monkeypatch):
+    import test_mvp02c2_reviewed_model_memory as memory
+    host,_,consumer=memory.fixture(dsn)
+    identity=host.begin_session("registered-memory")
+    host.send("I've gotten into gardening lately.",idempotency_key="registered-source")
+    assert host.tick_explicit_memory_worker()["admitted"]==0
+    uid,iid=identity.user_id,identity.instance_id
+    install_models(dsn,uid,iid,{"MEMORY_EXTRACTION":("memory.mock",)})
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        model=memory.MemoryProposer(conn)
+        monkeypatch.setattr("persona_agent.runtime_model_routing._build_gateway",lambda *a,**k:model)
+        result=memory.run_model_memory_tick(conn,RegistryRuntime(),consumer_id=consumer,
+                                            worker_id="registered-memory")
+    assert result.proposed==1 and result.retry_pending==0 and len(model.calls)==1
+    pending=call(dsn,memory.list_model_memory_candidates,actor(uid),iid)
+    assert len(pending)==1
+    assert call(dsn,memory.search_memories,actor(uid),iid,"gardening")==()
+    row=dispatch_rows(dsn,uid,iid)[0]
+    assert row["workload"]=="MEMORY_EXTRACTION" and row["source_kind"]=="DELIVERY"
+    assert row["status"]=="SUCCEEDED" and row["owner_result_id"]==pending[0].candidate_id

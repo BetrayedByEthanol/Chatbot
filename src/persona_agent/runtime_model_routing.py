@@ -190,6 +190,12 @@ def bind_conversation(connection,gateway,actor,context,*,context_getter=None):
             or item["selection_generation"]!=context.selection_generation
             or item["revision"]!=context.conversation_revision):
             raise StaleConversation("registered response context changed")
+        cur.execute("""SELECT revision FROM conversations
+                       WHERE conversation_id=%s AND user_id=%s AND instance_id=%s FOR SHARE""",
+                    (context.conversation_id,actor.user_id,context.instance_id))
+        current=cur.fetchone()
+        if current is None or current["revision"]!=context.conversation_revision:
+            raise StaleConversation("registered response context changed during admission")
         if context.preference_fence is not None:
             require_preference_fence(cur,actor.user_id,context.instance_id,context.preference_fence)
         for fence in (context.historical_fence,context.presentation_fence,context.cognitive_goal_fence):
@@ -213,15 +219,14 @@ def bind_operation(connection,gateway,lease,workload,*,owner_guard=None,expected
     types={Workload.SHORT_SUMMARY:SUMMARY_OPERATION,Workload.LONG_SUMMARY:SUMMARY_OPERATION,
            Workload.COGNITIVE_REFLECTION:COGNITIVE_OPERATION,Workload.GOAL_EVALUATION:GOAL_EVALUATION_OPERATION,
            Workload.RESEARCH:SYNTHESIS_OPERATION}
-    if workload not in types:
-        raise ModelUnavailable("unsupported registered operation workload")
+    if workload not in types or not callable(owner_guard):
+        raise ModelUnavailable("unsupported registered operation workload or missing owner guard")
     def guard(cur):
         op=require_claim(cur,lease)
         if op["operation_type"]!=types[workload]:
             raise StaleOperation("registered workload does not match claimed operation")
         require_current_authority(cur,op)
-        if owner_guard is not None:
-            owner_guard(cur)
+        owner_guard(cur)
         require_claim(cur,lease)
     return _BoundGateway(connection,lease.user_id,lease.instance_id,workload,"OPERATION",
         lease.operation_id,guard,claim_generation=lease.claim_generation,expected_model=expected_model)
