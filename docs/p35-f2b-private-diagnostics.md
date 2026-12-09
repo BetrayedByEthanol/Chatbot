@@ -1,6 +1,6 @@
 # P3.5-F2b — Private state and deeper subsystem diagnostics
 
-9 December 2026. **Status:** implementation candidate; executable acceptance pending. Base main `16a0139d48db169ac9f79bf2fc3ab55926861f8c` (merged #252). F2a tested head `743272577c155e97e6444e343827be4914ee9d41`: [Phase 0 passed](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/48356180411), [Phase 1 passed](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/48356179922). [F2a](p35-f2a-developer-cli.md) · [Plan](phase3-5-plan.md) · [Supplemental stories](phase3-5-user-stories.md).
+9 December 2026. **Status:** merged [#253](https://github.com/BetrayedByEthanol/Chatbot/pull/253) as `ab082ee2520c0d580442a091e237d953c0f1e435`. Exact tested head `d987e91495eff5185cc369eb664c1cd99d127fdb`: [Phase 0 passed](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/48371710869), [Phase 1 passed](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/48371710788). Remaining F2 diagnostics continue in [F2c](p35-f2c-processing-diagnostics.md). Base main `16a0139d48db169ac9f79bf2fc3ab55926861f8c` (merged #252). F2a tested head `743272577c155e97e6444e343827be4914ee9d41`: [Phase 0 passed](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/48356180411), [Phase 1 passed](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/48356179922). [F2a](p35-f2a-developer-cli.md) · [Plan](phase3-5-plan.md) · [Supplemental stories](phase3-5-user-stories.md).
 
 ## Scope and implementation
 

@@ -33,7 +33,7 @@ def test_rank_observations_preserve_selected_values_and_explain_exclusions():
         rows.append(dict(source_type="USER_MEMORY",source_id=uuid4(),conversation_id=uuid4(),
             source_turn_id=uuid4(),source_turn_at=now,topic="fixture",
             excerpt="x"*1000 if i==0 else "value",epistemic_status="USER_REPORTED",
-            confidence=1,record_version=1,lexical_score=1/(i+1)))
+            confidence=1,record_version=1,lexical_score=0.12/(i+1)))
     observations=[]
     plain=_rank_rows(rows,6,800)
     observed=_rank_rows(rows,6,800,observations=observations)
