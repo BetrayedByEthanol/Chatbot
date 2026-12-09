@@ -232,7 +232,7 @@ def emit_diagnostic(buffer,**fields):
     A sink failure is not an authoritative domain failure. Production callers
     inject the bounded DiagnosticBuffer; no custom blocking sink on the hot path.
     """
-    if buffer is None:
+    if type(buffer) is not DiagnosticBuffer:
         return False
     try:
         return buffer.emit(DiagnosticEvent(**fields))

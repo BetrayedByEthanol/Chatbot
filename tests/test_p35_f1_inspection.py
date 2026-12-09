@@ -1,5 +1,7 @@
 """P3.5-F1 real PostgreSQL inspection boundary and application integration."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
+from threading import Event
 import json
 from uuid import uuid4
 
@@ -132,7 +134,7 @@ def test_application_credentials_and_anonymous_denials_are_separate(dsn):
     assert response=={"type":"error","code":"NOT_AUTHORIZED"}
 
 
-def test_application_events_correlate_without_payload_or_cross_scope(dsn):
+def test_application_events_correlate_without_payload_or_cross_scope(dsn,monkeypatch):
     user,instance,other=seed(dsn,two=True)
     app_token=call(dsn,issue_application_session,operator(user),instance,1)
     token=issue(dsn,user,instance,InspectionRole.DEVELOPER)
@@ -165,10 +167,11 @@ def test_application_events_correlate_without_payload_or_cross_scope(dsn):
     with pytest.raises(PermissionDenied):
         call(dsn,inspect_events,token.token,other)
     # A failing sink cannot change the user reply or persisted owner path.
-    class Failing:
-        def emit(self,event):
-            raise RuntimeError(secret)
-    app2=AuthenticatedTextApplication(dsn,FakeGateway("Still working"),diagnostics=Failing())
+    failing=DiagnosticBuffer()
+    def fail(event):
+        raise RuntimeError(secret)
+    monkeypatch.setattr(failing,"emit",fail)
+    app2=AuthenticatedTextApplication(dsn,FakeGateway("Still working"),diagnostics=failing)
     message["request"]["idempotency_key"]="two"
     response=app2.handle(json.dumps(message).encode())
     assert response["type"]=="reply" and response["text"]=="Still working"
@@ -188,3 +191,59 @@ def test_retention_maintenance_is_scoped_and_bounded(dsn):
         assert conn.execute("SELECT count(*) FROM inspection_audit WHERE session_id=%s",(own.session_id,)).fetchone()==(1,)
         assert conn.execute("SELECT count(*) FROM inspection_audit WHERE session_id=%s",(theirs.session_id,)).fetchone()==(1,)
     assert call(dsn,inspect_instance,own.token,instance).mode=="FOREGROUND"
+
+
+def test_revocation_serializes_with_active_inspection(dsn):
+    """Use a test-only gated query to observe the session lock, not lifecycle."""
+    from persona_agent.inspection import _authorized_read
+    user,instance=seed(dsn)
+    token=issue(dsn,user,instance)
+    before=snapshot(dsn,user)
+    in_query=Event()
+    release=Event()
+    revocation_started=Event()
+
+    def hold_query(cur,identity):
+        in_query.set()
+        if not release.wait(5):
+            raise AssertionError("test failed to release inspection")
+        return identity
+
+    def revoke():
+        revocation_started.set()
+        return call(dsn,revoke_inspection_session,operator(user),token.session_id)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        read=pool.submit(call,dsn,_authorized_read,token.token,instance,
+                         InspectionAction.READ_METADATA,hold_query)
+        try:
+            assert in_query.wait(5)
+            revocation=pool.submit(revoke)
+            assert revocation_started.wait(5)
+            # Verify the session is share-locked, independent of the timing
+            # of the other thread's DB connection.
+            with psycopg.connect(dsn,autocommit=True) as conn:
+                with pytest.raises(psycopg.errors.LockNotAvailable):
+                    conn.execute("SELECT session_id FROM inspection_sessions WHERE session_id=%s FOR UPDATE NOWAIT",
+                                 (token.session_id,))
+            assert not revocation.done()
+        finally:
+            release.set()
+        assert read.result(timeout=5).session_id==token.session_id
+        assert revocation.result(timeout=5)
+    with pytest.raises(PermissionDenied):
+        call(dsn,inspect_instance,token.token,instance)
+    assert snapshot(dsn,user)==before
+
+
+def test_audit_failure_never_releases_inspection_data(dsn,monkeypatch):
+    import persona_agent.inspection as module
+    user,instance=seed(dsn)
+    token=issue(dsn,user,instance)
+    before=snapshot(dsn,user)
+    def unavailable(*args):
+        raise RuntimeError("synthetic audit unavailable")
+    monkeypatch.setattr(module,"_audit",unavailable)
+    with pytest.raises(RuntimeError,match="synthetic audit unavailable"):
+        call(dsn,inspect_instance,token.token,instance)
+    assert snapshot(dsn,user)==before

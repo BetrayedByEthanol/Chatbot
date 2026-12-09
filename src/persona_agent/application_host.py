@@ -143,6 +143,8 @@ class AuthenticatedTextApplication:
     def __init__(self,dsn,gateway,*,diagnostics=None):
         self._dsn=dsn
         self._gateway=gateway
+        if diagnostics is not None and type(diagnostics) is not DiagnosticBuffer:
+            raise ValueError("invalid diagnostic buffer")
         self._diagnostics=DiagnosticBuffer() if diagnostics is None else diagnostics
 
     def handle(self,raw):

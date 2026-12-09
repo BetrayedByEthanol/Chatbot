@@ -19,7 +19,7 @@ def event(**changes):
     return DiagnosticEvent(**values)
 
 
-def test_strict_metadata_and_failure_boundary():
+def test_strict_metadata_and_failure_boundary(monkeypatch):
     secret="sk-do-not-log-private-token"
     e=event()
     for field in ("reason","domain","severity","code","outcome","event_id","profile_id"):
@@ -36,8 +36,13 @@ def test_strict_metadata_and_failure_boundary():
     assert b.stats().retained==0
     class Failing:
         def emit(self,item):
-            raise RuntimeError(secret)
+            raise AssertionError("unapproved sink must not be invoked")
     assert not emit_diagnostic(Failing(),**asdict(e))
+    def fail(item):
+        raise RuntimeError(secret)
+    with monkeypatch.context() as patch:
+        patch.setattr(b,"emit",fail)
+        assert not emit_diagnostic(b,**asdict(e))
     assert b.emit(e)
     assert secret not in repr(b.read(e.user_id,e.instance_id))
 

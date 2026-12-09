@@ -223,3 +223,19 @@ def test_current_reconciliation_references_and_original_phase_exit_table():
     exits = _section(roadmap, "## 6. Phase exits", "## 7. Complete")
     phases = re.findall(r"^\| ([0-6]) \|", exits, re.M)
     assert Counter(phases) == Counter(str(i) for i in range(7))
+
+
+def test_phase35_supplemental_stories_and_exit_gate_stay_separate():
+    plan=DOCS/"phase3-5-plan.md"
+    stories=DOCS/"phase3-5-user-stories.md"
+    candidate=DOCS/"p35-f1-inspection-observability.md"
+    ids=re.findall(r"^### PPA-US-(\d{3}) —",_text(stories),re.M)
+    assert ids==[str(i) for i in range(145,163)]
+    assert not set(ids)&set(_stories())
+    assert re.findall(r"^\| E([1-7]) —",_text(plan),re.M)==list("1234567")
+    for path in (plan,stories,candidate):
+        for link in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)",_text(path)):
+            if ":" not in link:
+                assert (path.parent/unquote(link)).resolve().exists(),(path.name,link)
+    for path in (ROADMAP,stories):
+        assert "(p35-f1-inspection-observability.md)" in _text(path)
