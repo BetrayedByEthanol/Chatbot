@@ -28,6 +28,8 @@ from .operation_contracts import (
 )
 from .operation_scheduler import enqueue_operation,claim_operation
 from .operation_control import fail_operation
+from .worker_diagnostics import invoke_observed,observe_attempt
+from .diagnostics import DiagnosticDomain,DiagnosticCode,ProcessingDecision
 from .runtime import PermissionDenied,StaleSelection,VersionConflict
 
 _SCHEDULER="goal.autonomy.scheduler"
@@ -510,14 +512,14 @@ def _commit_job(connection:Connection,lease:OperationLease,*,status:str,
 
 
 def run_goal_evaluation(
-    connection:Connection,lease:OperationLease,gateway:TextModelGateway,
+    connection:Connection,lease:OperationLease,gateway:TextModelGateway,*,observation=None,
 )->str:
     """Run inference without a DB lock; then commit a fenced atomic result."""
     require_idle(connection)
     try:
         work=_work(connection,lease)
         evidence_ids=tuple(row["evidence_id"] for row in work["recent_evidence"])
-        reply=gateway.generate(_prompt(work))
+        reply=invoke_observed(observation,gateway.generate,_prompt(work))
         if not 1<=len(reply.model_id)<=128 or len(reply.text)>5000:
             raise ValueError("invalid Goal evaluator response bounds")
         try:
@@ -530,6 +532,11 @@ def run_goal_evaluation(
                         evidence_ids=evidence_ids,goal_id=work["goal_id"],
                         parent_version=work["parent_version"],
                         expected_expansion_context=work["expansion_context_sha256"])
+            if observation is not None:
+                observation.committed(False)
+                observation.observe(DiagnosticCode.GOAL_EVALUATION_RESULT,
+                    processing_decision=ProcessingDecision.NO_CONTENT)
+                observation.finished()
             return "NO_PROPOSAL"
 
         proposed_goal_id=uuid5(NAMESPACE_URL,f"goal-autonomy/child/{lease.operation_id}")
@@ -552,6 +559,11 @@ def run_goal_evaluation(
             ),command,lease=lease,model_id=reply.model_id,evidence_ids=evidence_ids,
             expected_expansion_context=work["expansion_context_sha256"],
         )
+        if observation is not None:
+            observation.committed(False)
+            observation.observe(DiagnosticCode.GOAL_EVALUATION_RESULT,
+                processing_decision=ProcessingDecision.SELECTED)
+            observation.finished()
         return "PROPOSED"
     except Exception as exc:
         # P0 owns bounded retries and resource release for a live attempt.
@@ -566,7 +578,7 @@ def run_goal_evaluation(
 
 
 def run_one_goal_evaluation(
-    connection:Connection,gateway:TextModelGateway,*,worker_id:str,
+    connection:Connection,gateway:TextModelGateway,*,worker_id:str,diagnostics=None,
 )->str|None:
     lease=claim_operation(
         connection,worker_id=worker_id,
@@ -576,4 +588,5 @@ def run_one_goal_evaluation(
     )
     if lease is None:
         return None
-    return run_goal_evaluation(connection,lease,gateway)
+    with observe_attempt(diagnostics,lease,DiagnosticDomain.GOAL) as observation:
+        return run_goal_evaluation(connection,lease,gateway,**({"observation":observation} if observation else {}))

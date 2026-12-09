@@ -244,6 +244,22 @@ def _emotion(cur,identity,fence,now):
                        THEN reaction_hint END AS reaction_hint FROM latest""",_scope(identity))
     latest=cur.fetchone()
     reaction=(dict(latest) if latest and latest["reaction_hint"] is not None else None)
+    # Delivery correlation is evidence of output, not proof of expressed
+    # affect. Do not copy the response text into an AFFECT-only view.
+    cur.execute(
+        """WITH latest_delivery AS MATERIALIZED (
+               SELECT r.response_id,r.turn_id,r.conversation_id,r.user_id,r.instance_id,
+                      r.delivered_at,r.reaction_hint
+               FROM conversation_responses r WHERE r.user_id=%s AND r.instance_id=%s
+                 AND r.delivery_status='DELIVERED'
+               ORDER BY delivered_at DESC,response_id DESC LIMIT 1
+           )
+           SELECT response_id,turn_id,delivered_at,
+                  CASE WHEN raw_context_sources_current(user_id,instance_id,conversation_id,ARRAY[turn_id])
+                         AND response_lineage_current(response_id,user_id,instance_id)
+                       THEN true ELSE false END AS source_current
+           FROM latest_delivery""",_scope(identity))
+    delivered=cur.fetchone()
     return {"as_of":now,"version":stored["version"] if stored else 0,
             "baseline":baseline,"persistent_mood":mood,
             "mood_status":"REPLAY_BOUND_EXCEEDED" if mood is None else "OWNER_PROJECTED",
@@ -252,6 +268,8 @@ def _emotion(cur,identity,fence,now):
             "immediate_reaction":reaction,"last_expressed_affect":None,
             "reaction_semantics":"recorded intended guidance in committed response context; not observed expression",
             "expression_status":"NOT_RECORDED",
+            "last_delivery_evidence":dict(delivered) if delivered and delivered["source_current"] else None,
+            "expression_semantics":"eligible acknowledged delivery; no validated affect label or playback measurement",
             "tentative_user_affect":({"label":cue["user_affect_label"],"confidence":float(cue["confidence"]),
                 "expires_at":cue["expires_at"],"source_turn_id":cue["source_turn_id"],
                 "epistemic_status":"TENTATIVE_UNCALIBRATED"} if cue else None),
