@@ -416,3 +416,7 @@ See the [criterion-level static review](p3-f0-implementation-gap-review.md#crite
 
 
 [Phase 3 technical closure review](p3-technical-closure.md): merged #246 verified, all 16 confirmed stories retain I. Canonical 54 I / 55 P / 15 M; confirmed/mixed 51 I / 35 P / 6 M. Bounded core closure recommended; independent behavior, provider/host and formal acceptance remain open. No new classification or authority change.
+
+## Proposed capability-development story extension (not counted)
+
+See [PPA-US-125–144](tool-development-user-stories.md) and the [TDEV amendment](tool-development-amendment.md), reviewed against main at 20a403f. These 20 proposed IDs are not canonical baseline rows and their new criteria have not been implemented or assessed. US-068 remains M; US-096 and existing opportunity-related dispositions are unchanged. If adopted, integrate the supplemental stories, counts, primary crosswalk, checklist and documentation consistency tests together; do not infer coverage from adjacent implemented foundations.
