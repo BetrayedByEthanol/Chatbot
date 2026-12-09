@@ -202,6 +202,11 @@ def _confirmation_state(cur, actor: TrustedActor, instance_id: UUID,
     confirmation field names retain their wire/storage compatibility.
     Returns (unmet_by_root, effective_by_task, edges_by_task, latest_ids).
     """
+    return _confirmation_state_for_scope(cur,actor.user_id,instance_id,task_ids)
+
+
+def _confirmation_state_for_scope(cur,user_id: UUID,instance_id: UUID,task_ids: list[UUID]):
+    """Existing completion predicate for a caller with an authenticated scope."""
     if not task_ids:
         return {}, {}, {}, {}
     cur.execute(
@@ -220,7 +225,7 @@ def _confirmation_state(cur, actor: TrustedActor, instance_id: UUID,
              ) edge ON edge.task_id=c.node_id
              WHERE edge.user_id=%s AND edge.instance_id=%s
            ) SELECT root_id,node_id FROM closure""",
-        (task_ids,actor.user_id,instance_id,actor.user_id,instance_id),
+        (task_ids,user_id,instance_id,user_id,instance_id),
     )
     closure: dict[UUID,set[UUID]]={}
     for row in cur.fetchall():
@@ -232,7 +237,7 @@ def _confirmation_state(cur, actor: TrustedActor, instance_id: UUID,
     cur.execute(
         """SELECT task_id,status,run_after_task_id FROM goal_tasks
            WHERE task_id=ANY(%s) AND user_id=%s AND instance_id=%s""",
-        (node_ids,actor.user_id,instance_id),
+        (node_ids,user_id,instance_id),
     )
     node_rows=cur.fetchall()
     statuses={row["task_id"]:row["status"] for row in node_rows}
@@ -243,7 +248,7 @@ def _confirmation_state(cur, actor: TrustedActor, instance_id: UUID,
     cur.execute(
         """SELECT task_id,prerequisite_task_id FROM task_dependencies
            WHERE task_id=ANY(%s) AND user_id=%s AND instance_id=%s""",
-        (node_ids,actor.user_id,instance_id),
+        (node_ids,user_id,instance_id),
     )
     for row in cur.fetchall():
         direct.setdefault(row["task_id"],set()).add(row["prerequisite_task_id"])
@@ -256,7 +261,7 @@ def _confirmation_state(cur, actor: TrustedActor, instance_id: UUID,
            FROM task_completion_identities
            WHERE task_id=ANY(%s) AND user_id=%s AND instance_id=%s
            ORDER BY task_id,task_version DESC""",
-        (node_ids,actor.user_id,instance_id),
+        (node_ids,user_id,instance_id),
     )
     confirmation_rows=cur.fetchall()
     confirmations={row["task_id"]:row["confirmation_id"] for row in confirmation_rows}
@@ -269,7 +274,7 @@ def _confirmation_state(cur, actor: TrustedActor, instance_id: UUID,
                       prerequisite_confirmation_id
                FROM task_confirmation_prerequisites
                WHERE confirmation_id=ANY(%s) AND user_id=%s AND instance_id=%s""",
-            (list(confirmations.values()),actor.user_id,instance_id),
+            (list(confirmations.values()),user_id,instance_id),
         )
         for row in cur.fetchall():
             snapshots.setdefault(row["confirmation_id"],{})[
