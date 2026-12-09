@@ -87,3 +87,33 @@ def test_retention_and_nonblocking_busy_drop(monkeypatch):
     assert b.emit(e)
     assert b.emit(e)
     assert b.read(e.user_id,e.instance_id,limit=1).truncated
+
+
+def test_collection_batch_acknowledges_only_exact_scope_and_preserves_arrivals():
+    b=DiagnosticBuffer(capacity=10,retention_seconds=60)
+    first=event()
+    other=replace(first,instance_id=uuid4())
+    assert b.emit(first)
+    assert b.emit(other)
+    batch=b._collection_batch(first.user_id,first.instance_id,1)
+    assert len(batch)==1
+    record,expiry=batch[0]
+    assert (expiry-record.recorded_at).total_seconds()==60
+    assert b.emit(first)
+    b._acknowledge_collection([record.record_id])
+    assert len(b.read(first.user_id,first.instance_id).records)==1
+    assert len(b.read(other.user_id,other.instance_id).records)==1
+
+
+def test_explicit_consent_contract_rejects_untrusted_scope_and_coercion():
+    from pydantic import ValidationError
+    from persona_agent.application_contracts import ApplicationEnvelope
+    payload=dict(action="approve_inspection",request_id=str(uuid4()),principal_id=str(uuid4()),
+                 role="DEVELOPER",content_scope="MODEL_IO",ttl_seconds=900)
+    envelope=ApplicationEnvelope.model_validate({"token":"secret","request":payload})
+    assert not envelope.request.private_export and not envelope.request.private_capture
+    for change in ({"user_id":str(uuid4())},{"instance_id":str(uuid4())},
+                   {"ttl_seconds":"900"},{"ttl_seconds":901},{"private_capture":"true"},
+                   {"role":"SUPERUSER"},{"content_scope":"ANY"},{"capture_payload":"secret"}):
+        with pytest.raises(ValidationError):
+            ApplicationEnvelope.model_validate({"token":"secret","request":{**payload,**change}})
