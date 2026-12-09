@@ -27,6 +27,7 @@ from .event_delivery import (
 )
 from .lifecycle import TrustedPlatformActor
 from .model_gateway import OllamaChatGateway
+from .worker_diagnostics import configured_worker_diagnostics
 from .operation_control import reap_stale_operations
 from .conversation_contracts import ModelUnavailable
 from .operation_contracts import StaleOperation
@@ -341,30 +342,32 @@ def run_cognitive_worker(
     stopping=stop or threading.Event()
     with psycopg.connect(dsn,autocommit=True) as connection:
         register_cognitive_consumer(connection)
-    while not stopping.is_set():
-        with psycopg.connect(dsn,autocommit=True) as connection:
-            # P0 operation leases are distinct from P0 event deliveries.
-            # Recover abandoned inference claims *before* attempting a new
-            # claim, freeing both pool reservations and concurrency locks.
-            # The existing reaper enforces claim-generation fencing,
-            # retry/backoff and terminal failure rules.
-            reap_stale_operations(connection,limit=100)
-            scheduled=run_cognitive_scheduling_tick(
-                connection,worker_id=worker_id,
-            )
-            try:
-                completed=run_one_cognitive_operation(
-                    connection,gateway,worker_id=worker_id,
+    with configured_worker_diagnostics(dsn) as diagnostics:
+        while not stopping.is_set():
+            with psycopg.connect(dsn,autocommit=True) as connection:
+                # P0 operation leases are distinct from P0 event deliveries.
+                # Recover abandoned inference claims *before* attempting a new
+                # claim, freeing both pool reservations and concurrency locks.
+                # The existing reaper enforces claim-generation fencing,
+                # retry/backoff and terminal failure rules.
+                reap_stale_operations(connection,limit=100)
+                scheduled=run_cognitive_scheduling_tick(
+                    connection,worker_id=worker_id,
                 )
-            except (InvalidCognitiveProposal,ModelUnavailable,ExpectationVersionConflict,
-                    StaleOperation,StaleCognition,CognitiveNotReady):
-                # P0 retry/fencing already owns the failed or revoked claim.
-                # A normal expectation revision race or bad model pass must
-                # not stop scheduling for all users.
-                completed=None
-        if (completed is None and scheduled.dispatched==0
-            and scheduled.processed==0 and scheduled.admitted==0):
-            stopping.wait(poll_seconds)
+                try:
+                    completed=run_one_cognitive_operation(
+                        connection,gateway,worker_id=worker_id,
+                        **({"diagnostics":diagnostics} if diagnostics is not None else {}),
+                    )
+                except (InvalidCognitiveProposal,ModelUnavailable,ExpectationVersionConflict,
+                        StaleOperation,StaleCognition,CognitiveNotReady):
+                    # P0 retry/fencing already owns the failed or revoked claim.
+                    # A normal expectation revision race or bad model pass must
+                    # not stop scheduling for all users.
+                    completed=None
+            if (completed is None and scheduled.dispatched==0
+                and scheduled.processed==0 and scheduled.admitted==0):
+                stopping.wait(poll_seconds)
 
 
 def main(argv=None)->int:

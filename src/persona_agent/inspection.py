@@ -4,8 +4,8 @@ Only trusted server/operator provisioning may issue a scoped bearer. Each read
 rechecks that bearer in its own short transaction and holds the session lock
 through the query and access audit. Never convert an inspection identity into
 TrustedActor, grant tool use, activate a persona, or accept a client callback.
-There is no remote listener, general command dispatcher or private content
-reader in this slice.
+There is no remote listener or general command dispatcher. Private views
+use this guard with their fixed, owner-validated content class.
 """
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -222,6 +222,7 @@ def _authorized_read(connection,token,instance_id,action,query,*,content_scope=N
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cur:
             row=None
+            sensitive_until=None
             if digest is not None:
                 cur.execute(
                     """SELECT session_id,principal_id,user_id,instance_id,role,
@@ -248,12 +249,12 @@ def _authorized_read(connection,token,instance_id,action,query,*,content_scope=N
                       or (action is InspectionAction.CAPTURE_PRIVATE and not row["private_capture"])):
                     reason="PERMISSION_REQUIRED"
                 elif action in (InspectionAction.READ_PRIVATE,InspectionAction.EXPORT_PRIVATE,
-                                InspectionAction.CAPTURE_PRIVATE) and lock_live_consent(
+                                InspectionAction.CAPTURE_PRIVATE) and (sensitive_until:=lock_live_consent(
                         cur,row["sensitive_grant_ref"],row["user_id"],row["instance_id"],
                         row["principal_id"],row["role"],content_scope=content_scope,
                         private_export=action is InspectionAction.EXPORT_PRIVATE,
                         private_capture=action is InspectionAction.CAPTURE_PRIVATE,
-                        not_after=row["expires_at"]) is None:
+                        not_after=row["expires_at"])) is None:
                     reason="PERMISSION_REQUIRED"
                 else:
                     identity=InspectionIdentity(row["session_id"],row["principal_id"],
@@ -263,8 +264,20 @@ def _authorized_read(connection,token,instance_id,action,query,*,content_scope=N
                     except PermissionDenied:
                         reason="TARGET_UNAVAILABLE"
                     else:
-                        allowed=True
-                        reason="GRANTED"
+                        # Consent/source/session locks prevent withdrawal during
+                        # the query, but time can pass without a database write.
+                        # Check expiration again before any private result escapes.
+                        if sensitive_until is not None:
+                            cur.execute("SELECT clock_timestamp() AS now")
+                            if cur.fetchone()["now"]>=min(sensitive_until,row["expires_at"]):
+                                result=None
+                                reason="EXPIRED"
+                            else:
+                                allowed=True
+                                reason="GRANTED"
+                        else:
+                            allowed=True
+                            reason="GRANTED"
                 _audit(cur,row["session_id"],action.value,
                        "ALLOWED" if allowed else "DENIED",reason,
                        content_scope if action in (InspectionAction.READ_PRIVATE,

@@ -26,7 +26,13 @@ STATE_VIEWS=(
     "procedures","runs","operations","tools","notifications",
 )
 SPECIAL_VIEWS=("instance","events","context","emotions","relationship","background",
-               "run-steps","task-dependencies","models","budgets")
+               "run-steps","task-dependencies","models","budgets",
+               "prediction","task-status","goal-status","procedure-status","alignment","retrieval")
+PRIVATE_VIEWS=("memory","episodes","summaries","dialogue","dialogue-acts","thoughts",
+               "tasks","strategies","turns","intentions","prediction","emotions",
+               "relationship","goals","run-steps")
+PRIVATE_PAGED=tuple(v for v in PRIVATE_VIEWS if v not in
+                    ("prediction","emotions","relationship","run-steps"))
 
 
 class UsageError(Exception):
@@ -118,6 +124,12 @@ def build_parser():
     inspect.add_argument("--run",type=_uuid)
     inspect.add_argument("--task",type=_uuid)
     inspect.add_argument("--correlation",type=_uuid)
+    inspect.add_argument("--private",action="store_true",help="explicit consent-gated private projection")
+    inspect.add_argument("--export",action="store_true",help="explicit separately authorized private export")
+    inspect.add_argument("--prediction",type=_uuid)
+    inspect.add_argument("--goal",type=_uuid)
+    inspect.add_argument("--epoch",type=_bounded_int(1,2**63-1))
+    inspect.add_argument("--after-task",type=_uuid,help="resume an alignment ledger page")
     return parser
 
 
@@ -126,11 +138,20 @@ def _validate(args):
         return
     v=args.view
     if (args.tree and v!="goals"
-        or args.before is not None and v not in STATE_VIEWS
-        or args.limit is not None and v not in STATE_VIEWS+("events","background")
-        or (args.turn is not None)!=(v=="context")
-        or (args.run is not None)!=(v=="run-steps")
-        or (args.task is not None)!=(v=="task-dependencies")
+        or args.export and not args.private
+        or args.private and v not in PRIVATE_VIEWS
+        or v=="prediction" and not args.private
+        or args.private and args.limit is not None and args.limit>50
+        or args.before is not None and v not in (PRIVATE_PAGED if args.private else STATE_VIEWS)
+        or args.limit is not None and v not in (PRIVATE_PAGED+("relationship",) if args.private
+                                               else STATE_VIEWS+("events","background","alignment"))
+        or (args.turn is not None)!=(v in ("context","retrieval"))
+        or (args.run is not None)!=(v in ("run-steps","procedure-status"))
+        or (args.task is not None)!=(v in ("task-dependencies","task-status"))
+        or (args.prediction is not None)!=(v=="prediction")
+        or (args.goal is not None)!=(v=="goal-status")
+        or (args.epoch is not None)!=(v=="alignment")
+        or args.after_task is not None and v!="alignment"
         or args.correlation is not None and v!="events"):
         raise UsageError("Inspection options do not match this view. Use --help.")
 
@@ -253,7 +274,30 @@ def _execute(conn,token,instance,args,output):
             time.sleep(args.interval)
     name=args.view
     limit=args.limit or 100
-    if name in views.VIEW_NAMES:
+    if args.private:
+        # A redirect, pipe or structured output is an export in the local
+        # CLI contract. Do not silently upgrade a read-only consent.
+        if not args.export and (args.format=="json" or not output.isatty()):
+            raise UsageError("private output requires an interactive text terminal or explicit export")
+        from .private_inspection import inspect_private_state
+        before=views.PageCursor(*args.before) if args.before is not None else None
+        value=inspect_private_state(conn,token,instance,name,limit=args.limit or 20,
+                    before=before,target_id=args.prediction or args.run,export=args.export)
+        if args.tree:
+            value=_goal_tree(value)
+    elif name in ("task-status","goal-status","procedure-status","alignment","retrieval"):
+        from . import subsystem_inspection as sub
+        if name=="task-status":
+            value=sub.inspect_task_status(conn,token,instance,args.task)
+        elif name=="goal-status":
+            value=sub.inspect_goal_status(conn,token,instance,args.goal)
+        elif name=="procedure-status":
+            value=sub.inspect_procedure_status(conn,token,instance,args.run)
+        elif name=="alignment":
+            value=sub.inspect_alignment(conn,token,instance,args.epoch,limit=limit,after_task=args.after_task)
+        else:
+            value=sub.inspect_retrieval(conn,token,instance,args.turn)
+    elif name in views.VIEW_NAMES:
         before=views.PageCursor(*args.before) if args.before is not None else None
         value=views.inspect_state(conn,token,instance,name,limit=limit,before=before)
         if args.tree:

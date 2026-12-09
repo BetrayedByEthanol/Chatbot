@@ -583,71 +583,76 @@ def read_prediction(connection,actor,instance_id,prediction_id):
     require_idle(connection)
     with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
         _authorize(cur,actor,instance_id)
-        p=_prediction(cur,actor.user_id,instance_id,prediction_id)
-        if p is None or _withdrawn(cur,actor.user_id,instance_id,prediction_id):
+        return _read_prediction(cur,actor.user_id,instance_id,prediction_id)
+
+
+def _read_prediction(cur,user_id,instance_id,prediction_id):
+    """Owner projection for an already authorized scope; no execution actor."""
+    p=_prediction(cur,user_id,instance_id,prediction_id)
+    if p is None or _withdrawn(cur,user_id,instance_id,prediction_id):
+        return None
+    control=_control(cur,user_id,instance_id)
+    e=_expectation(cur,user_id,instance_id,p["expectation_revision_id"])
+    now=_now(cur)
+    if not _usable(e,control,now) or not _prediction_matches_expectation(p,e):
+        return None
+    r=_resolution(cur,user_id,instance_id,prediction_id)
+    if r and r["control_version"]!=p["control_version"]:
+        return None
+    ids=[*p["source_turn_ids"],*(r["outcome_turn_ids"] if r else ())]
+    f=_fence(cur,user_id,instance_id,control,ids)
+    if f is None:
+        return None
+    try:
+        require_predictive_fence(cur,user_id,instance_id,f)
+    except StaleHistoricalContext:
+        return None
+    latest=_latest(cur,user_id,instance_id,p["reset_generation"],p["context_key"])
+    now=_now(cur)
+    if (not _usable(e,control,now) or not _eligible_latest(cur,latest,control,now)
+            or _withdrawn(cur,user_id,instance_id,prediction_id)):
+        return None
+    if _resolution(cur,user_id,instance_id,prediction_id)!=r:
+        return None  # concurrent commit; next inspection may read it
+    if _report_exists(cur,user_id,instance_id,p["reset_generation"],p["context_key"],
+                      p["target_occasion"],unbound_to=prediction_id,before_at=p["expires_at"]):
+        return None
+    state="PENDING"
+    resolution=comparison=None
+    outcomes=()
+    if r:
+        bound=_bound_reports(cur,p)
+        if len(bound)>MAX_OUTCOME_REPORTS:
             return None
-        control=_control(cur,actor.user_id,instance_id)
-        e=_expectation(cur,actor.user_id,instance_id,p["expectation_revision_id"])
-        now=_now(cur)
-        if not _usable(e,control,now) or not _prediction_matches_expectation(p,e):
+        current_ids={b["turn_id"] for b in bound}
+        if not set(r["outcome_turn_ids"]).issubset(current_ids):
             return None
-        r=_resolution(cur,actor.user_id,instance_id,prediction_id)
-        if r and r["control_version"]!=p["control_version"]:
-            return None
-        ids=[*p["source_turn_ids"],*(r["outcome_turn_ids"] if r else ())]
-        f=_fence(cur,actor.user_id,instance_id,control,ids)
-        if f is None:
-            return None
-        try:
-            require_predictive_fence(cur,actor.user_id,instance_id,f)
-        except StaleHistoricalContext:
-            return None
-        latest=_latest(cur,actor.user_id,instance_id,p["reset_generation"],p["context_key"])
-        now=_now(cur)
-        if (not _usable(e,control,now) or not _eligible_latest(cur,latest,control,now)
-                or _withdrawn(cur,actor.user_id,instance_id,prediction_id)):
-            return None
-        if _resolution(cur,actor.user_id,instance_id,prediction_id)!=r:
-            return None  # concurrent commit; next inspection may read it
-        if _report_exists(cur,actor.user_id,instance_id,p["reset_generation"],p["context_key"],
-                          p["target_occasion"],unbound_to=prediction_id,before_at=p["expires_at"]):
-            return None
-        state="PENDING"
-        resolution=comparison=None
-        outcomes=()
-        if r:
-            bound=_bound_reports(cur,p)
-            if len(bound)>MAX_OUTCOME_REPORTS:
-                return None
-            current_ids={b["turn_id"] for b in bound}
-            if not set(r["outcome_turn_ids"]).issubset(current_ids):
-                return None
-            if r["resolution"] in ("HIT","MISS"):
-                observed=p["expected_completion"] if r["resolution"]=="HIT" else not p["expected_completion"]
-                # Even a late report outside the original horizon can
-                # contradict the recorded outcome; duplicate polarity
-                # outside the horizon does not create another resolution.
-                cur.execute("""SELECT 1 FROM predictive_input_admissions
-                               WHERE user_id=%s AND instance_id=%s AND reset_generation=%s
-                                 AND reported_context=%s AND reported_occasion=%s
-                                 AND reported_completion<>%s LIMIT 1""",
-                            (actor.user_id,instance_id,p["reset_generation"],p["context_key"],
-                             p["target_occasion"],observed))
-                if cur.fetchone() is not None:
-                    return None  # later conflicting report invalidates certainty
-            # Superseded forecast is historical only. Never reuse as a
-            # current forecast; source withdrawal still suppresses labels.
-            state="RESOLVED" if latest["revision_id"]==e["revision_id"] else "HISTORICAL"
-            resolution,comparison=r["resolution"],r["comparison"]
-            outcomes=tuple(r["outcome_turn_ids"])
-        elif latest["revision_id"]!=e["revision_id"]:
-            return None
-        elif p["expires_at"]<=now:
-            state,resolution,comparison="EXPIRED","INCONCLUSIVE","UNKNOWN"
-        return PredictionView(prediction_id=prediction_id,expectation_revision_id=e["revision_id"],
-            expectation_version=e["version"],context_key=p["context_key"],target_occasion=p["target_occasion"],
-            expected_completion=p["expected_completion"],created_at=p["created_at"],expires_at=p["expires_at"],
-            state=state,resolution=resolution,comparison=comparison,outcome_turn_ids=outcomes)
+        if r["resolution"] in ("HIT","MISS"):
+            observed=p["expected_completion"] if r["resolution"]=="HIT" else not p["expected_completion"]
+            # Even a late report outside the original horizon can
+            # contradict the recorded outcome; duplicate polarity
+            # outside the horizon does not create another resolution.
+            cur.execute("""SELECT 1 FROM predictive_input_admissions
+                           WHERE user_id=%s AND instance_id=%s AND reset_generation=%s
+                             AND reported_context=%s AND reported_occasion=%s
+                             AND reported_completion<>%s LIMIT 1""",
+                        (user_id,instance_id,p["reset_generation"],p["context_key"],
+                         p["target_occasion"],observed))
+            if cur.fetchone() is not None:
+                return None  # later conflicting report invalidates certainty
+        # Superseded forecast is historical only. Never reuse as a
+        # current forecast; source withdrawal still suppresses labels.
+        state="RESOLVED" if latest["revision_id"]==e["revision_id"] else "HISTORICAL"
+        resolution,comparison=r["resolution"],r["comparison"]
+        outcomes=tuple(r["outcome_turn_ids"])
+    elif latest["revision_id"]!=e["revision_id"]:
+        return None
+    elif p["expires_at"]<=now:
+        state,resolution,comparison="EXPIRED","INCONCLUSIVE","UNKNOWN"
+    return PredictionView(prediction_id=prediction_id,expectation_revision_id=e["revision_id"],
+        expectation_version=e["version"],context_key=p["context_key"],target_occasion=p["target_occasion"],
+        expected_completion=p["expected_completion"],created_at=p["created_at"],expires_at=p["expires_at"],
+        state=state,resolution=resolution,comparison=comparison,outcome_turn_ids=outcomes)
 
 
 def inspect_prediction_history(connection,actor,instance_id,*,limit=20):

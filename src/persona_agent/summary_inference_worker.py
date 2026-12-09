@@ -20,9 +20,11 @@ from .summary_contracts import (
     SUMMARY_CAPABILITY, SUMMARY_OPERATION,
 )
 from .summary_memory import run_summary
+from .worker_diagnostics import observe_attempt,configured_worker_diagnostics
+from .diagnostics import DiagnosticDomain
 
 
-def run_one_summary_operation(connection, gateway, *, worker_id: str):
+def run_one_summary_operation(connection, gateway, *, worker_id: str,diagnostics=None):
     """Claim and complete at most one P0 summary operation."""
     lease=claim_operation(
         connection,worker_id=worker_id,
@@ -32,7 +34,8 @@ def run_one_summary_operation(connection, gateway, *, worker_id: str):
     if lease is None:
         return None
     try:
-        return run_summary(connection,lease,gateway)
+        with observe_attempt(diagnostics,lease,DiagnosticDomain.MEMORY) as observation:
+            return run_summary(connection,lease,gateway,**({"observation":observation} if observation else {}))
     except ModelUnavailable:
         # The P2 summary primitive handles InvalidSummary itself. A transport
         # failure happens before its commit and must still release the P0 claim.
@@ -53,18 +56,20 @@ def run_summary_inference_worker(
         raise ValueError("poll_seconds must be 0.1..30")
     gateway=OllamaChatGateway(model=model)
     stopping=stop or threading.Event()
-    while not stopping.is_set():
-        with psycopg.connect(dsn,autocommit=True) as connection:
-            reap_stale_operations(connection,limit=100)
-            try:
-                outcome=run_one_summary_operation(
-                    connection,gateway,worker_id=worker_id,
-                )
-            except (InvalidSummary,ModelUnavailable,StaleOperation,
-                    StaleSummary,SummaryNotReady):
-                outcome=None
-        if outcome is None:
-            stopping.wait(poll_seconds)
+    with configured_worker_diagnostics(dsn) as diagnostics:
+        while not stopping.is_set():
+            with psycopg.connect(dsn,autocommit=True) as connection:
+                reap_stale_operations(connection,limit=100)
+                try:
+                    outcome=run_one_summary_operation(
+                        connection,gateway,worker_id=worker_id,
+                        **({"diagnostics":diagnostics} if diagnostics is not None else {}),
+                    )
+                except (InvalidSummary,ModelUnavailable,StaleOperation,
+                        StaleSummary,SummaryNotReady):
+                    outcome=None
+            if outcome is None:
+                stopping.wait(poll_seconds)
 
 
 def main(argv=None)->int:

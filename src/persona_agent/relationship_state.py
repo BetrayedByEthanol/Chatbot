@@ -185,7 +185,7 @@ def _preference_update(
     )
 
 
-def effective_rapport(cur,user_id,instance_id,state,fence):
+def effective_rapport(cur,user_id,instance_id,state,fence,*,limit=None):
     """Replay originally applicable feedback, retaining factual interaction count.
 
     Event stream order reproduces the owner's original late-delivery rule.
@@ -200,10 +200,12 @@ def effective_rapport(cur,user_id,instance_id,state,fence):
            FROM relationship_observations o JOIN events e
              ON e.event_id=o.event_id AND e.user_id=o.user_id AND e.instance_id=o.instance_id
            WHERE o.user_id=%s AND o.instance_id=%s AND o.feedback<>'NONE'
-           ORDER BY e.stream_sequence""",
-        (user_id,instance_id),
+           ORDER BY e.stream_sequence LIMIT %s""",
+        (user_id,instance_id,None if limit is None else limit+1),
     )
     rows=cur.fetchall()
+    if limit is not None and len(rows)>limit:
+        return None  # bounded diagnostic replay cannot establish current value
     eligible=current_sources(cur,user_id,instance_id,rows)
     rapport=0.0
     watermark=None
