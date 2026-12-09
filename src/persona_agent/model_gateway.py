@@ -77,6 +77,11 @@ class OllamaChatGateway:
     response_observer: Callable[[str, bool], None] | None = field(
         default=None, repr=False, compare=False,
     )
+    # Registry-managed gateways inject a no-redirect/no-proxy transport
+    # and explicit limits. Legacy injection keeps its previous defaults.
+    request_opener: Callable | None = field(default=None,repr=False,compare=False)
+    max_output_tokens: int | None = None
+    max_context_chars: int | None = None
 
     def __post_init__(self) -> None:
         if not (1 <= len(self.model) <= 128):
@@ -94,6 +99,16 @@ class OllamaChatGateway:
             raise TypeError("request_observer must be callable")
         if self.response_observer is not None and not callable(self.response_observer):
             raise TypeError("response_observer must be callable")
+        if self.request_opener is not None and not callable(self.request_opener):
+            raise TypeError("request_opener must be callable")
+        if self.max_output_tokens is not None and (
+            type(self.max_output_tokens) is not int or not 1<=self.max_output_tokens<=8192
+        ):
+            raise ValueError("invalid configured output bound")
+        if self.max_context_chars is not None and (
+            type(self.max_context_chars) is not int or not 512<=self.max_context_chars<=1_000_000
+        ):
+            raise ValueError("invalid configured context bound")
 
     def _chat(
         self, messages: Sequence[ModelMessage], *, json_mode: bool = False,
@@ -114,6 +129,10 @@ class OllamaChatGateway:
             raise ValueError("token budget requires structured generation")
         if not messages:
             raise ValueError("model messages cannot be empty")
+        if self.max_context_chars is not None and sum(len(m.content) for m in messages)>self.max_context_chars:
+            raise failure(ModelGatewayFailureCode.GENERATION_LIMIT,"configured context bound exceeded")
+        if max_tokens is not None and self.max_output_tokens is not None and max_tokens>self.max_output_tokens:
+            raise failure(ModelGatewayFailureCode.GENERATION_LIMIT,"configured output bound exceeded")
         request_payload = {
             "model": self.model,
             "stream": False,
@@ -127,6 +146,8 @@ class OllamaChatGateway:
         if structured:
             request_payload["format"] = schema
             request_payload["options"] = {"num_predict": max_tokens}
+        elif self.max_output_tokens is not None:
+            request_payload["options"] = {"num_predict": self.max_output_tokens}
         if self.thinking is not None:
             request_payload["think"] = self.thinking
         elif structured:
@@ -148,9 +169,13 @@ class OllamaChatGateway:
         if self.request_observer is not None:
             self.request_observer(json.loads(request.data))
         try:
-            with urlopen(request, timeout=self.timeout_seconds) as response:
+            opener=self.request_opener or urlopen
+            with opener(request, timeout=self.timeout_seconds) as response:
                 payload = response.read(256_001)
         except (URLError, OSError, HTTPException) as exc:
+            if self.request_opener is not None:
+                raise failure(ModelGatewayFailureCode.TRANSPORT_FAILURE,
+                              _request_failure_message(exc)) from None
             raise failure(ModelGatewayFailureCode.TRANSPORT_FAILURE,
                           _request_failure_message(exc)) from exc
         if len(payload) > 256_000:
@@ -158,14 +183,13 @@ class OllamaChatGateway:
                           "model gateway response exceeds size limit")
         try:
             document = json.loads(payload)
-            if structured and isinstance(document, dict):
+            if (structured or self.max_output_tokens is not None) and isinstance(document, dict):
                 # An incomplete range must not be committed even if the
                 # truncated prefix happens to parse. Budget equality alone
                 # is not proof of truncation when the provider reports stop.
                 if document.get("done_reason") == "length":
-                    raise StructuredModelFailure(
-                        ModelGatewayFailureCode.GENERATION_LIMIT,
-                        "structured model generation reached its limit")
+                    raise failure(ModelGatewayFailureCode.GENERATION_LIMIT,
+                                  "model generation reached its limit")
             text = document["message"]["content"]
             if not isinstance(text, str):
                 raise TypeError("model content is not text")
@@ -175,6 +199,9 @@ class OllamaChatGateway:
             if not text or len(text) > limit:
                 raise ValueError("model returned empty or oversized text")
         except (ValueError, TypeError, KeyError, IndexError) as exc:
+            if self.request_opener is not None:
+                raise failure(ModelGatewayFailureCode.INVALID_PROVIDER_RESPONSE,
+                              "model gateway returned invalid response") from None
             raise failure(ModelGatewayFailureCode.INVALID_PROVIDER_RESPONSE,
                           "model gateway returned invalid response") from exc
         # Observers run outside DB locks. Preserve exact validated raw

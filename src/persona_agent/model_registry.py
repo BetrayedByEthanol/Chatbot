@@ -33,7 +33,7 @@ def _current(cur,user_id):
                             spec=RegistrySpec.model_validate(row["spec"]) if row else RegistrySpec())
 
 
-def _event(cur,user_id,instance_id,request_id,revision):
+def _event(cur,user_id,instance_id,request_id,revision,*,kind="model.registry.replaced.v1",detail=None):
     stream_id=uuid5(NAMESPACE_URL,f"persona-agent/model-registry/{user_id}/{instance_id}")
     cur.execute("""INSERT INTO event_streams(stream_id,user_id,instance_id,domain)
                    VALUES(%s,%s,%s,'model-registry') ON CONFLICT(stream_id) DO NOTHING""",
@@ -45,9 +45,9 @@ def _event(cur,user_id,instance_id,request_id,revision):
     event_id=uuid4()
     cur.execute("""INSERT INTO events(event_id,event_type,schema_version,user_id,instance_id,
                   stream_id,stream_sequence,source_id,trust_level,correlation_id,payload)
-                  VALUES(%s,'model.registry.replaced.v1',1,%s,%s,%s,%s,%s,'TRUSTED_PLATFORM',%s,%s::jsonb)""",
-                (event_id,user_id,instance_id,stream_id,sequence,REGISTRY_OPERATOR,request_id,
-                 json.dumps({"registry_revision":revision})))
+                  VALUES(%s,%s,1,%s,%s,%s,%s,%s,'TRUSTED_PLATFORM',%s,%s::jsonb)""",
+                (event_id,kind,user_id,instance_id,stream_id,sequence,REGISTRY_OPERATOR,request_id,
+                 json.dumps({"registry_revision":revision,**(detail or {})})))
     cur.execute("INSERT INTO outbox(outbox_id,event_id) VALUES(%s,%s)",(uuid4(),event_id))
     return event_id
 
