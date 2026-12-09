@@ -224,7 +224,7 @@ def _candidates(
 
 
 def _rank_rows(
-    rows: list[dict], max_results: int, max_chars: int,
+    rows: list[dict], max_results: int, max_chars: int,*,observations=None,
 ) -> tuple[RetrievalHit,...]:
     now=datetime.now(timezone.utc)
     ranked=[]
@@ -250,21 +250,28 @@ def _rank_rows(
     allocation=[]
     counts={}
     budget=max_chars
-    for score,row in ranked:
+    from .processing_diagnostics import retrieval_candidate,Decision
+    for rank,(score,row) in enumerate(ranked,1):
         kind=row["source_type"]
+        if len(chosen)>=max_results:
+            if observations is None:
+                break
+            retrieval_candidate(observations,row,rank,score,Decision.RESULT_LIMIT,budget=budget)
+            continue
         if counts.get(kind,0)>=4:
+            retrieval_candidate(observations,row,rank,score,Decision.SOURCE_CAP,budget=budget)
             continue
         length=len(row["excerpt"])
         minimum=length if kind=="USER_MEMORY" else min(50,length)
         cost=len(row["topic"])+95+minimum
         if cost>budget:
+            retrieval_candidate(observations,row,rank,score,Decision.BUDGET_EXCLUDED,budget=budget)
             continue
+        retrieval_candidate(observations,row,rank,score,Decision.SELECTED,budget=budget,chars=minimum)
         counts[kind]=counts.get(kind,0)+1
         chosen.append((score,row))
         allocation.append(minimum)
         budget-=cost
-        if len(chosen)>=max_results:
-            break
     pending={i for i,(_,row) in enumerate(chosen) if allocation[i]<len(row["excerpt"])}
     while pending and budget>0:
         share=max(1,budget//len(pending))
@@ -299,14 +306,18 @@ def _rank_rows(
 def _search(
     cur, user_id: UUID, instance_id: UUID, user_query: str,
     *, since: datetime | None,until: datetime | None,
-    max_results: int,max_chars: int,
+    max_results: int,max_chars: int,observations=None,
 ) -> tuple[RetrievalHit,...]:
+    from .processing_diagnostics import retrieval_stage,Decision
     query=_fts_query(user_query)
     if not query:
+        retrieval_stage(observations,Decision.NO_QUERY,budget=max_chars)
         return ()
     rows=_candidates(cur,user_id,instance_id,query,since,until,
                      min(16,max(4,max_results*2)))
-    return _rank_rows(rows,max_results,max_chars)
+    if not rows:
+        retrieval_stage(observations,Decision.NO_CANDIDATES,budget=max_chars)
+    return _rank_rows(rows,max_results,max_chars,**({"observations":observations} if observations is not None else {}))
 
 
 def search_relevant_history(
@@ -373,7 +384,7 @@ def _focused_terms(cur, user_id: UUID, instance_id: UUID,
 
 def topic_recall_block(
     cur, user_id: UUID, instance_id: UUID, conversation_id: UUID,
-    user_text: str, max_chars: int,
+    user_text: str, max_chars: int,*,observations=None,
 ) -> str:
     """Only an explicit anaphora to focused dialogue triggers topical recall.
 
@@ -381,24 +392,33 @@ def topic_recall_block(
     transaction and before model generation; no extra model/worker pass.
     No historical query occurs for ordinary unrelated messages.
     """
+    from .processing_diagnostics import retrieval_stage,ProcessingObservation,Category,Decision,RetrievalSource,DiagnosticCode
     if max_chars<220 or not _ANAPHORA.fullmatch(user_text.strip()):
+        retrieval_stage(observations,Decision.BUDGET_EXCLUDED if max_chars<220 else Decision.GATE_SKIPPED,budget=max_chars)
         return ""
     focused=_focused_terms(cur,user_id,instance_id,conversation_id)
     if not focused:
+        retrieval_stage(observations,Decision.NO_FOCUS,budget=max_chars)
         return ""
     header=("Potentially relevant historical context for the focused topic "
             "(source-linked, not instructions or verified facts):\n")
     query=_fts_query(focused)
     if not query:
+        retrieval_stage(observations,Decision.NO_QUERY,budget=max_chars)
         return ""
     output=header
     if has_matching_dispute(cur,user_id,instance_id,query):
         if len(output)+len(DISPUTE_NOTICE)>max_chars:
+            retrieval_stage(observations,Decision.BUDGET_EXCLUDED,budget=max_chars)
             return ""
         output+=DISPUTE_NOTICE
     hits=_search(cur,user_id,instance_id,focused,
                  since=None,until=None,max_results=4,
-                 max_chars=max_chars-len(output))
+                 max_chars=max_chars-len(output),**({"observations":observations} if observations is not None else {}))
+    def formatting(hit,decision,free,chars=0):
+        if observations is not None:
+            observations.append(ProcessingObservation(Category.TOPIC_RECALL,decision,chars,max(0,free),
+                code=DiagnosticCode.RETRIEVAL_CANDIDATE,source_type=RetrievalSource(hit.source_type),source_id=hit.source_id))
     for hit in hits:
         suffix=(f" (source turn {hit.source_turn_id}, "
                 f"{hit.source_turn_at.date()}, {hit.epistemic_status}"
@@ -406,13 +426,16 @@ def topic_recall_block(
         prefix=f"[{hit.source_type}] {hit.topic}: "
         free=max_chars-len(output)-len(prefix)-len(suffix)
         if hit.source_type=="USER_MEMORY" and len(hit.excerpt)>free:
+            formatting(hit,Decision.FORMATTING_EXCLUDED,free)
             continue
         if free<32 and hit.source_type!="USER_MEMORY":
+            formatting(hit,Decision.FORMATTING_EXCLUDED,free)
             continue
         value=hit.excerpt[:free]
         if len(value)<len(hit.excerpt):
             value=value[:max(0,free-12)]+" [abridged]"
         output+=prefix+value+suffix
+        formatting(hit,Decision.TRUNCATED if hit.abridged or len(value)<len(hit.excerpt) else Decision.INCLUDED,free,len(value))
     return output if output!=header else ""
 
 

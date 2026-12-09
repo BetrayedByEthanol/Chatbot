@@ -107,12 +107,27 @@ def test_authorized_background_readonly_step_executes_with_p0_and_preserves_task
         (approved.operation_id,),
     )==[("GOAL","BACKGROUND_RESUMABLE","P2",1,"READ_ONLY")]
     assert call(dsn,dispatch_one_background_step,producer(user),instance,1) is None
-    lease=call(dsn,run_one_agent_step,worker_id="p4-04-test")
+    from persona_agent.diagnostics import DiagnosticBuffer,Severity
+    from persona_agent.diagnostic_collection import collect_diagnostics
+    from persona_agent.inspection_views import trace_operation
+    from test_p35_f2a_developer_cli import credential
+    from test_p35_f1_inspection import operator,snapshot
+    buffer=DiagnosticBuffer(minimum_level=Severity.DEBUG)
+    lease=call(dsn,run_one_agent_step,worker_id="p4-04-test",diagnostics=buffer)
     assert lease.operation_id==approved.operation_id and lease.background_epoch==1
     done=call(dsn,reconcile_agent_step,
               TrustedPlatformActor(user_id=user,source_id="p4-test-result"),
               approved.operation_id)
     assert done.resolution=="VERIFIED"
+    call(dsn,collect_diagnostics,operator(user),instance,buffer,limit=200)
+    token=credential(dsn,user,instance)
+    before=snapshot(dsn,user)
+    trace=call(dsn,trace_operation,token.token,instance,approved.operation_id)
+    codes={r["code"] for r in trace["diagnostics"]["records"]}
+    assert {"OPERATION_CLAIMED","EXECUTION_GATE_DECISION","TOOL_INVOCATION_FINISHED","TOOL_RESULT_STAGED","OPERATION_FINISHED"}<=codes
+    assert trace["procedure_authorization"]["authorization_event_id"]
+    assert trace["procedure_authorization"]["result_event_id"]
+    assert snapshot(dsn,user)==before
     assert check(dsn,
         "SELECT status FROM goal_tasks WHERE task_id=%s",(task,),
     )==[("PLANNED",)]

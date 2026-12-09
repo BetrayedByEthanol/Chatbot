@@ -6,6 +6,7 @@ completion. Persist approval BEFORE enqueue; P0 rechecks authority on enqueue,
 claim and completion; reconciliation fences accepted step evidence.
 """
 import json
+from time import monotonic_ns
 from uuid import UUID, uuid4
 
 from psycopg import Connection
@@ -39,6 +40,8 @@ from .tool_contracts import (
     PROCEDURE_AGENT_OPERATION, RESOURCE_KEY, SLOW_TOOL,
 )
 from .tool_gateway import analyze_text
+from .worker_diagnostics import observe_attempt
+from .diagnostics import DiagnosticCode,DiagnosticDomain,DiagnosticOutcome,DiagnosticReason,ProcessingDecision,Severity
 
 
 def _result_ref(operation_id: UUID, claim_generation: int) -> str:
@@ -357,7 +360,7 @@ def _settle_preempted_background_attempt(connection: Connection, lease) -> bool:
 
 
 def run_one_agent_step(connection: Connection, *, worker_id: str,
-                       executor=analyze_text, lease_seconds: int=120):
+                       executor=analyze_text, lease_seconds: int=120,diagnostics=None):
     """Claim/read under locks, run registered read-only code OUTSIDE locks."""
     require_idle(connection)
     lease=claim_operation(
@@ -367,34 +370,55 @@ def run_one_agent_step(connection: Connection, *, worker_id: str,
     )
     if lease is None:
         return None
+    with observe_attempt(diagnostics,lease,DiagnosticDomain.PROCEDURE) as observation:
+        return _run_claimed_agent_step(connection,lease,executor,observation)
+
+
+def _run_claimed_agent_step(connection,lease,executor,observation):
+    def observe(code,**kwargs):
+        if observation is not None:
+            observation.observe(code,**kwargs)
+
+    def deferred(reason=DiagnosticReason.STALE):
+        observe(DiagnosticCode.EXECUTION_GATE_DECISION,domain=DiagnosticDomain.EXECUTION,
+                outcome=DiagnosticOutcome.DEFERRED,reason=reason,
+                processing_decision=ProcessingDecision.STALE if reason is DiagnosticReason.STALE
+                    else ProcessingDecision.BLOCKED)
+
     try:
         with connection.transaction():
             with connection.cursor(row_factory=dict_row) as cur:
                 instruction,max_words=_read_authorized_execution(cur,lease)
-    except (VersionConflict,PermissionDenied,StaleOperation):
-        # No invocation happened. A revoked epoch can be cooperatively
-        # acknowledged immediately rather than leaving its live claim held.
+    except (VersionConflict,PermissionDenied,StaleOperation) as exc:
+        # No invocation happened. Preserve the existing preemption settlement.
+        deferred(DiagnosticReason.NOT_AUTHORIZED if isinstance(exc,PermissionDenied) else DiagnosticReason.STALE)
         _settle_preempted_background_attempt(connection,lease)
         return lease
     if _settle_preempted_background_attempt(connection,lease):
+        deferred()
         return lease
     if lease.background_epoch is not None:
-        # The preemption check above may wait on operation or selection locks
-        # after the first dispatch gate released them. Revalidate the claim,
-        # current owner versions AND the live Task deadline after that wait;
-        # otherwise an expired attempt could still enter the executor.
+        # Revalidate after the preemption check, before entering the executor.
         try:
             with connection.transaction():
                 with connection.cursor(row_factory=dict_row) as cur:
                     instruction,max_words=_read_authorized_execution(cur,lease)
-        except (VersionConflict,PermissionDenied,StaleOperation):
+        except (VersionConflict,PermissionDenied,StaleOperation) as exc:
+            deferred(DiagnosticReason.NOT_AUTHORIZED if isinstance(exc,PermissionDenied) else DiagnosticReason.STALE)
             _settle_preempted_background_attempt(connection,lease)
             return lease
+    observe(DiagnosticCode.EXECUTION_GATE_DECISION,domain=DiagnosticDomain.EXECUTION,
+            processing_decision=ProcessingDecision.AUTHORIZED)
+    started=monotonic_ns() if observation is not None else None
     try:
         result=executor(instruction,max_words)
         if not isinstance(result,str) or not 1<=len(result)<=12000:
             raise ValueError("registered tool returned invalid text")
     except Exception as exc:
+        if observation is not None:
+            observe(DiagnosticCode.TOOL_INVOCATION_FINISHED,domain=DiagnosticDomain.TOOL,
+                    outcome=DiagnosticOutcome.FAILED,reason=DiagnosticReason.UNKNOWN,
+                    severity=Severity.WARNING,duration_ms=(monotonic_ns()-started)//1_000_000)
         if _settle_preempted_background_attempt(connection,lease):
             return lease
         try:
@@ -402,27 +426,34 @@ def run_one_agent_step(connection: Connection, *, worker_id: str,
                 connection,lease,reason=f"read-only tool failed: {type(exc).__name__}",
             )
         except (VersionConflict,PermissionDenied,StaleOperation):
-            # A return/cancel can race between the initial safe-boundary
-            # check and failure reporting's authority/lease locks.
             _settle_preempted_background_attempt(connection,lease)
         return lease
+    if observation is not None:
+        observe(DiagnosticCode.TOOL_INVOCATION_FINISHED,domain=DiagnosticDomain.TOOL,
+                duration_ms=(monotonic_ns()-started)//1_000_000)
     if _settle_preempted_background_attempt(connection,lease):
+        deferred()
         return lease
     with connection.transaction():
-        connection.execute(
+        staged=connection.execute(
             """INSERT INTO procedure_agent_operation_results(
                  operation_id,claim_generation,result_text
                ) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING""",
             (lease.operation_id,lease.claim_generation,result),
         )
-    # P0 completion enforces lease and the SAME live procedure/task versions.
-    # An orphan attempt result is never accepted by reconciliation.
+    observe(DiagnosticCode.TOOL_RESULT_STAGED,domain=DiagnosticDomain.TOOL,
+            reason=DiagnosticReason.REPLAYED if staged.rowcount==0 else DiagnosticReason.COMPLETED)
+    # P0 completion still enforces the exact live claim and owner versions.
     try:
         complete_operation(connection,lease,
                            result_ref=_result_ref(lease.operation_id,
                                                   lease.claim_generation))
     except (VersionConflict,PermissionDenied,StaleOperation):
+        deferred()
         _settle_preempted_background_attempt(connection,lease)
+    else:
+        if observation is not None:
+            observation.finished()
     return lease
 
 

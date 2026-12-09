@@ -43,7 +43,7 @@ As a developer, I want filterable diagnostic logs with causal identifiers and ob
 
 ### PPA-US-147 — Trace a conversation turn or operation end to end
 
-**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Conversation / Execution / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** F2a merged; F2b candidate; acceptance open
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Conversation / Execution / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** F2a/b merged; F2c closure candidate (exact-head evidence pending)
 
 As a developer, I want a causal trace showing actual stages, context, model and tool decisions, owner commits and delivery, so that I can locate wrong decisions or latency.
 
@@ -56,7 +56,7 @@ As a developer, I want a causal trace showing actual stages, context, model and 
 
 ### PPA-US-148 — Inspect private cognitive and conversational state
 
-**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Memory / Cognitive / Emotion / Relationship / Conversation · **Authority:** Planned / proposed detail · **Implementation:** F2a merged; F2b candidate; acceptance open
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Memory / Cognitive / Emotion / Relationship / Conversation · **Authority:** Planned / proposed detail · **Implementation:** F2a/b merged; F2c closure candidate (exact-head evidence pending)
 
 As an authorized developer or observer, I want to inspect the agent's state and how it changes, so that I can validate continuity, emotion and learning.
 
@@ -69,7 +69,7 @@ As an authorized developer or observer, I want to inspect the agent's state and 
 
 ### PPA-US-149 — Inspect goal, procedure and runtime execution state
 
-**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Goal / Task / Procedure / Execution / Runtime · **Authority:** Planned / proposed detail · **Implementation:** F2a merged; F2b candidate; acceptance open
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Goal / Task / Procedure / Execution / Runtime · **Authority:** Planned / proposed detail · **Implementation:** F2a/b merged; F2c closure candidate (exact-head evidence pending)
 
 As a developer, I want to inspect the goal and task graph and operation lifecycle, so that I can diagnose stalled or rejected work.
 
@@ -82,7 +82,7 @@ As a developer, I want to inspect the goal and task graph and operation lifecycl
 
 ### PPA-US-150 — Provide a terminal-first developer CLI
 
-**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Developer tooling / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** F2a merged; F2b candidate; acceptance open
+**Checkpoint:** P3.5-F2 · **Priority:** P0 · **Owner:** Developer tooling / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** F2a/b merged; F2c closure candidate (exact-head evidence pending)
 
 As a developer, I want live logs, traces and state commands with text and JSON output, so that I can debug before a graphical UI is available.
 
@@ -264,3 +264,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ## P3.5-F2b candidate evidence (9 December 2026)
 
 [F2b implementation](p35-f2b-private-diagnostics.md) extends US-147–150 through fixed private owner projections, separately authorized export, read-time evidence/consent fencing, qualified task/procedure findings and recorded goal/ALIGN/retrieval evidence. Summary and cognition runners emit actual gateway/owner/operation stages; the affect view distinguishes recorded intended reaction from persistent mood and observed expression. New executable tests are pending CI; full effective goal achievement, exhaustive retrieval/context decision accounting, other worker coverage and formal F2 acceptance remain open. No canonical story or exit promotion.
+
+### F2c continuation and closure evidence
+
+[F2c implementation](p35-f2c-processing-diagnostics.md) and [bounded F2 closure ledger](p35-f2-closure.md) record the coverage, limitations and acceptance condition for US-147–150. No canonical story or formal Phase 3.5 exit is promoted by this continuation.

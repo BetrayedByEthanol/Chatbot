@@ -143,17 +143,19 @@ def _event_metadata(cur,identity,*,ids=(),operation_id=None,limit=32):
     return {"records":[dict(r) for r in rows[:limit]],"truncated":len(rows)>limit}
 
 
-def _diagnostic_refs(cur,identity,*,turn_id=None,operation_id=None,limit=100):
+def _diagnostic_refs(cur,identity,*,turn_id=None,operation_id=None,limit=100,codes=None):
     cur.execute(
         """SELECT record_id,trace_id,recorded_at,severity,domain,code,outcome,reason,
                   turn_id,response_id,event_id,operation_id,profile_id,profile_revision,
-                  route,duration_ms,message_count,context_chars
+                  route,duration_ms,message_count,context_chars,
+                  context_category,processing_decision,source_type,source_id,candidate_rank,candidate_score_millionths,budget_chars,attempt
            FROM collected_diagnostics WHERE user_id=%s AND instance_id=%s
              AND expires_at>clock_timestamp() AND
                ((%s::uuid IS NOT NULL AND turn_id=%s)
                 OR (%s::uuid IS NOT NULL AND operation_id=%s))
+             AND (%s::text[] IS NULL OR code=ANY(%s::text[]))
            ORDER BY recorded_at,record_id LIMIT %s""",
-        (*_scope(identity),turn_id,turn_id,operation_id,operation_id,limit+1))
+        (*_scope(identity),turn_id,turn_id,operation_id,operation_id,codes,codes,limit+1))
     rows=cur.fetchall()
     return {"records":[dict(r) for r in rows[:limit]],"truncated":len(rows)>limit,
             "coverage":"retained collected metadata only; missing is not skipped"}
@@ -180,7 +182,9 @@ def _context(cur,identity,turn_id):
     if row is None:
         raise PermissionDenied("inspection target unavailable")
     return {"recorded":dict(row),"assembled_prompt":None,"token_allocation":None,
-            "coverage":"recorded lineage only; not a reconstruction of actual prompt or retrieval decisions"}
+            "processing":_diagnostic_refs(cur,identity,turn_id=turn_id,limit=200,
+                codes=["CONTEXT_COMPONENT","CONTEXT_PREPARED","RETRIEVAL_STAGE","RETRIEVAL_CANDIDATE"]),
+            "coverage":"recorded lineage and retained actual assembly observations; not a historical reconstruction"}
 
 
 def inspect_context(connection,token,instance_id,turn_id):
@@ -252,7 +256,25 @@ def trace_operation(connection,token,instance_id,operation_id):
                FROM conversation_summary_jobs WHERE user_id=%s AND instance_id=%s AND operation_id=%s""",
             (*_scope(identity),operation_id))
         summary=cur.fetchone()
+        cur.execute(
+            """SELECT j.operation_id,j.goal_id,j.status,j.parent_version,j.expected_generation,j.background_epoch,
+                      j.proposal_id,j.proposed_goal_id,p.status AS proposal_status,p.decision_method,
+                      p.created_event_id,p.accepted_goal_event_id,j.staged_at,j.evaluated_at
+               FROM goal_autonomy_jobs j LEFT JOIN goal_subgoal_proposals p
+                 ON p.proposal_id=j.proposal_id AND p.user_id=j.user_id AND p.instance_id=j.instance_id
+               WHERE j.user_id=%s AND j.instance_id=%s AND j.operation_id=%s""",
+            (*_scope(identity),operation_id))
+        goal_job=cur.fetchone()
+        cur.execute(
+            """SELECT operation_id,run_id,task_id,run_version,step_version,task_version,
+                      state,capability,selection_generation,approved_background_epoch,
+                      authorization_event_id,result_event_id,created_at
+               FROM procedure_agent_operation_authorizations WHERE user_id=%s AND instance_id=%s AND operation_id=%s""",
+            (*_scope(identity),operation_id))
+        procedure_stage=cur.fetchone()
         return {"operation":dict(row),
+                "procedure_authorization":dict(procedure_stage) if procedure_stage else None,
+                "goal_evaluation_job":dict(goal_job) if goal_job else None,
                 "cognitive_job":dict(cognition) if cognition else None,
                 "summary_job":dict(summary) if summary else None,"dependencies":{"records":[dict(r) for r in deps[:200]],"truncated":len(deps)>200},
                 "checkpoints":{"records":[dict(r) for r in checkpoints[:32]],"truncated":len(checkpoints)>32},
@@ -373,6 +395,11 @@ def inspect_doctor(connection,token,instance_id):
                  WHERE table_schema=current_schema() AND table_name='conversation_responses'
                    AND column_name='reaction_hint'
                ) AS reaction_hint_schema,
+               EXISTS (
+                 SELECT 1 FROM information_schema.columns
+                 WHERE table_schema=current_schema() AND table_name='collected_diagnostics'
+                   AND column_name='context_category'
+               ) AS processing_diagnostics_schema,
                to_regclass('inspection_consents') IS NOT NULL AS consent_schema""")
         schema=cur.fetchone()
         head=None

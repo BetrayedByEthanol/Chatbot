@@ -61,6 +61,14 @@ class DiagnosticCode(StrEnum):
     OWNER_COMMITTED = "OWNER_COMMITTED"
     OWNER_REPLAYED = "OWNER_REPLAYED"
     OPERATION_ATTEMPT_FAILED = "OPERATION_ATTEMPT_FAILED"
+    CONTEXT_COMPONENT = "CONTEXT_COMPONENT"
+    RETRIEVAL_CANDIDATE = "RETRIEVAL_CANDIDATE"
+    RETRIEVAL_STAGE = "RETRIEVAL_STAGE"
+    GOAL_EVALUATION_RESULT = "GOAL_EVALUATION_RESULT"
+    EXECUTION_GATE_DECISION = "EXECUTION_GATE_DECISION"
+    TOOL_INVOCATION_FINISHED = "TOOL_INVOCATION_FINISHED"
+    TOOL_RESULT_STAGED = "TOOL_RESULT_STAGED"
+    PROCEDURE_RESULT_RECONCILED = "PROCEDURE_RESULT_RECONCILED"
 
 
 class DiagnosticRoute(StrEnum):
@@ -77,6 +85,71 @@ class DiagnosticRoute(StrEnum):
     PROCEDURE_GUIDANCE = "PROCEDURE_GUIDANCE"
     GOAL_DIALOGUE = "GOAL_DIALOGUE"
     MEANING_CHANGE = "MEANING_CHANGE"
+
+
+class ContextCategory(StrEnum):
+    BASE = "BASE"
+    CAPABILITY = "CAPABILITY"
+    TEMPORAL = "TEMPORAL"
+    DATED_RECALL = "DATED_RECALL"
+    PRAGMATIC = "PRAGMATIC"
+    CORRECTION_AUTHORITY = "CORRECTION_AUTHORITY"
+    GROUNDING = "GROUNDING"
+    OBJECTIVE_REFERENCE = "OBJECTIVE_REFERENCE"
+    CORRECTION_PRECEDENCE = "CORRECTION_PRECEDENCE"
+    TOPIC_TRANSITION = "TOPIC_TRANSITION"
+    DIALOGUE = "DIALOGUE"
+    AFFECT = "AFFECT"
+    REACTION = "REACTION"
+    GOAL_REFLECTION = "GOAL_REFLECTION"
+    PROCEDURE = "PROCEDURE"
+    PROCEDURE_PROGRESS = "PROCEDURE_PROGRESS"
+    MEANING = "MEANING"
+    MEMORY = "MEMORY"
+    SUMMARY = "SUMMARY"
+    EPISODE = "EPISODE"
+    HISTORICAL_TURNS = "HISTORICAL_TURNS"
+    TOPIC_RECALL = "TOPIC_RECALL"
+    INTENT = "INTENT"
+    SUBJECTIVE = "SUBJECTIVE"
+    APPROACH = "APPROACH"
+    RECENT_HISTORY = "RECENT_HISTORY"
+    CURRENT_INPUT = "CURRENT_INPUT"
+    PROACTIVE = "PROACTIVE"
+    FALLBACK = "FALLBACK"
+    OTHER_SYSTEM = "OTHER_SYSTEM"
+
+
+class ProcessingDecision(StrEnum):
+    INCLUDED = "INCLUDED"
+    NO_CONTENT = "NO_CONTENT"
+    GATE_SKIPPED = "GATE_SKIPPED"
+    BUDGET_EXCLUDED = "BUDGET_EXCLUDED"
+    REPLACED = "REPLACED"
+    TRUNCATED = "TRUNCATED"
+    SELECTED = "SELECTED"
+    SOURCE_CAP = "SOURCE_CAP"
+    RESULT_LIMIT = "RESULT_LIMIT"
+    FORMATTING_EXCLUDED = "FORMATTING_EXCLUDED"
+    NO_QUERY = "NO_QUERY"
+    NO_FOCUS = "NO_FOCUS"
+    NO_CANDIDATES = "NO_CANDIDATES"
+    UNRECORDED = "UNRECORDED"
+    ABSTAINED = "ABSTAINED"
+    PROPOSAL_ACCEPTED = "PROPOSAL_ACCEPTED"
+    PROPOSAL_PENDING_REVIEW = "PROPOSAL_PENDING_REVIEW"
+    AUTHORIZED = "AUTHORIZED"
+    BLOCKED = "BLOCKED"
+    STALE = "STALE"
+    FAILED = "FAILED"
+    VERIFIED = "VERIFIED"
+    OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN"
+    INVALIDATED = "INVALIDATED"
+
+
+class RetrievalSource(StrEnum):
+    USER_MEMORY = "USER_MEMORY"
+    EPISODE = "EPISODE"
 
 
 class DiagnosticOutcome(StrEnum):
@@ -121,6 +194,14 @@ class DiagnosticEvent:
     duration_ms: int | None = None
     message_count: int | None = None
     context_chars: int | None = None
+    context_category: ContextCategory | None = None
+    processing_decision: ProcessingDecision | None = None
+    source_type: RetrievalSource | None = None
+    source_id: UUID | None = None
+    candidate_rank: int | None = None
+    candidate_score_millionths: int | None = None
+    budget_chars: int | None = None
+    attempt: int | None = None
 
     def __post_init__(self):
         # Strict allowlist; do not coerce arbitrary strings or include rejected
@@ -129,7 +210,7 @@ class DiagnosticEvent:
             if type(value) is not UUID:
                 raise ValueError("invalid diagnostic scope")
         for value in (self.turn_id,self.response_id,self.event_id,
-                      self.operation_id,self.profile_id):
+                      self.operation_id,self.profile_id,self.source_id):
             if value is not None and type(value) is not UUID:
                 raise ValueError("invalid diagnostic reference")
         for value,kind in (
@@ -146,7 +227,20 @@ class DiagnosticEvent:
             raise ValueError("invalid diagnostic profile revision")
         if self.route is not None and type(self.route) is not DiagnosticRoute:
             raise ValueError("invalid diagnostic route")
-        for value in (self.duration_ms,self.message_count,self.context_chars):
+        for value,kind in ((self.context_category,ContextCategory),
+                           (self.processing_decision,ProcessingDecision),
+                           (self.source_type,RetrievalSource)):
+            if value is not None and type(value) is not kind:
+                raise ValueError("invalid processing diagnostic vocabulary")
+        if (self.source_id is None)!=(self.source_type is None):
+            raise ValueError("incomplete retrieval reference")
+        if self.candidate_rank is not None and (type(self.candidate_rank) is not int
+            or not 1<=self.candidate_rank<=32 or self.source_id is None):
+            raise ValueError("invalid candidate rank")
+        if self.attempt is not None and (type(self.attempt) is not int or not 1<=self.attempt<=2):
+            raise ValueError("invalid context attempt")
+        for value in (self.duration_ms,self.message_count,self.context_chars,self.budget_chars,
+                      self.candidate_score_millionths):
             if value is not None and (type(value) is not int or not 0<=value<=2**31-1):
                 raise ValueError("invalid diagnostic measurement")
 

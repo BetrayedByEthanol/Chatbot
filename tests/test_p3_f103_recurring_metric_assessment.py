@@ -128,6 +128,17 @@ def test_closed_cycle_review_pins_exact_evidence_and_preserves_next_cycle(dsn,mo
     assert saved.goal_status=="ACTIVE" and saved.disposition=="MET"
     assert saved.epistemic_status=="USER_CONFIRMED" and not saved.dispatch_authorized
     assert saved.recurring_metric==metric and saved.recurring_metric_sha256==metric.digest()
+    from test_p35_f2a_developer_cli import credential
+    from test_p35_f1_inspection import snapshot
+    from persona_agent.subsystem_inspection import inspect_goal_status
+    token=credential(dsn,user,instance)
+    before=snapshot(dsn,user)
+    diagnostic=helpers()[1](dsn,inspect_goal_status,token.token,instance,goal)
+    assert not diagnostic["effective_achievement"]
+    assert diagnostic["latest_effective_assessment"]["assessment_id"]==saved.assessment_id
+    assert diagnostic["latest_effective_assessment"]["state"]==saved.state
+    assert diagnostic["latest_effective_assessment"]["disposition"]==saved.disposition
+    assert snapshot(dsn,user)==before
     assert saved.recurring_metric_recorded_at>=request.window.end_at
     assert not saved.goal_completion_changed and saved.agent_completion is None
     assert candidate(dsn,user,request).snapshot_sha256==cand.snapshot_sha256
@@ -192,6 +203,13 @@ def test_affected_assessment_stales_without_fallback_and_exact_supersession(dsn,
     assert stale.assessment_id==accepted.entity_id and stale.recorded_disposition=="MET"
     assert stale.state=="REQUIRES_REASSESSMENT" and stale.disposition=="UNKNOWN"
     assert stale.recurring_metric is None and not stale.report_ids
+    from test_p35_f2a_developer_cli import credential
+    from persona_agent.subsystem_inspection import inspect_goal_status
+    token=credential(dsn,user,instance)
+    diagnostic=call(dsn,inspect_goal_status,token.token,instance,goal)
+    assert diagnostic["latest_effective_assessment"]["state"]==stale.state
+    assert diagnostic["latest_effective_assessment"]["disposition"]==stale.disposition
+    assert diagnostic["latest_effective_assessment"]["recorded_disposition"]=="MET"
     refreshed=candidate(dsn,user,request)
     assert refreshed.previous_assessment_id==accepted.entity_id
     assert refreshed.snapshot.disposition==("MET" if change=="review_source" else "UNKNOWN")

@@ -108,12 +108,20 @@ def inspect_goal_status(connection,token,instance_id,goal_id):
         raise ValueError("invalid goal ID")
     def query(cur,identity,now):
         from .goal_alignment import goal_alignment
-        from .goal_outcome import _goal_source_current
-        cur.execute("SELECT * FROM goal_records WHERE user_id=%s AND instance_id=%s AND goal_id=%s",
-                    (*_scope(identity),goal_id))
-        goal=cur.fetchone()
-        if goal is None:
-            raise PermissionDenied("inspection target unavailable")
+        from .goal_outcome import (
+            _goal_source_current,_read_lineage_for_scope,_lock_lineage_for_scope,
+            _assessment_current_for_scope,_latest,
+        )
+        from .goal_lifecycle import _lifecycle_projection_for_scope
+        from .goal_contracts import GoalOutcomeWindow
+        from .task_state import _graph_read_lock_for_scope
+        # Same lock order as the owner; do not activate or mint an actor.
+        _graph_read_lock_for_scope(cur,*_scope(identity))
+        chain=_read_lineage_for_scope(cur,*_scope(identity),goal_id)
+        lineage,_=_lock_lineage_for_scope(cur,*_scope(identity),chain,write=False)
+        goal=lineage[0]
+        from .workflow_evidence import lock_scope
+        lock_scope(cur,*_scope(identity))
         decision,reason,versions=goal_alignment(cur,*_scope(identity),goal_id)
         origin_current=(_goal_source_current(cur,goal) if goal["creation_authority"]=="USER_APPROVED" else None)
         cur.execute(
@@ -127,13 +135,29 @@ def inspect_goal_status(connection,token,instance_id,goal_id):
                FROM goal_achievement_closures WHERE user_id=%s AND instance_id=%s AND goal_id=%s
                ORDER BY goal_version DESC LIMIT 1""",(*_scope(identity),goal_id))
         closure=cur.fetchone()
+        lifecycle=_lifecycle_projection_for_scope(cur,identity.user_id,lineage)
+        latest=None
+        if assessments:
+            row=assessments[0]
+            window=GoalOutcomeWindow(start_at=row["window_start_at"],end_at=row["window_end_at"])
+            exact=_latest(cur,goal,window)
+            if exact is not None:
+                current=_assessment_current_for_scope(cur,identity.user_id,lineage,exact)
+                latest={"assessment_id":exact["assessment_id"],
+                        "recorded_disposition":exact["disposition"],
+                        "disposition":exact["disposition"] if current else "UNKNOWN",
+                        "state":"CURRENT" if current else "REQUIRES_REASSESSMENT",
+                        "basis":exact["basis"],"window_start_at":exact["window_start_at"],
+                        "window_end_at":exact["window_end_at"]}
         return {"goal":{k:goal[k] for k in ("goal_id","parent_goal_id","depth","status","version","creation_authority")},
                 "direct_origin_current":origin_current,
                 "alignment":{"decision":decision,"reason":reason,"versions":versions},
                 "recorded_assessments":[dict(r) for r in assessments[:20]],"assessments_truncated":len(assessments)>20,
                 "latest_recorded_closure":dict(closure) if closure else None,
-                "effective_achievement":None,
-                "achievement_status":"NOT_EVALUATED_BY_THIS_VIEW"}
+                "effective_achievement":lifecycle.effective_achievement,
+                "achievement_status":"REQUIRES_REASSESSMENT" if lifecycle.needs_reassessment else ("CURRENT" if lifecycle.effective_achievement else "NOT_ACHIEVED"),
+                "lifecycle":lifecycle.model_dump(),
+                "latest_effective_assessment":latest}
     return _read(connection,token,instance_id,query)
 
 
@@ -226,7 +250,11 @@ def inspect_retrieval(connection,token,instance_id,turn_id):
                    FROM memory_retrieval_feedback WHERE user_id=%s AND instance_id=%s AND response_id=%s
                    ORDER BY recorded_at DESC,feedback_id DESC LIMIT 21""",(*_scope(identity),row["response_id"]))
             feedback=cur.fetchall()
+        from .inspection_views import _diagnostic_refs
+        ranking=_diagnostic_refs(cur,identity,turn_id=turn_id,limit=100,
+                                 codes=["RETRIEVAL_STAGE","RETRIEVAL_CANDIDATE"])
         return {"observation":dict(row) if row else None,"feedback":[dict(r) for r in feedback[:20]],
-                "feedback_truncated":len(feedback)>20,"candidate_ranking":None,
-                "coverage":"recorded canonical recall outcomes; absence is not evidence retrieval was skipped"}
+                "feedback_truncated":len(feedback)>20,
+                "candidate_ranking":ranking if ranking["records"] else None,
+                "coverage":"canonical recall outcomes and retained actual topical ranking; absent telemetry is unknown"}
     return _read(connection,token,instance_id,query)

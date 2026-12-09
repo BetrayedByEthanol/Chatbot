@@ -199,7 +199,8 @@ def test_workflow_observed_blockers_and_source_withdrawal(dsn):
     assert "PREREQUISITE_NOT_CONFIRMED" in task["observed_findings"]
     assert not task["execution_authorized"] and not task["effective_completion"]
     report=call(dsn,inspect_goal_status,token.token,instance,goal)
-    assert report["direct_origin_current"] and report["effective_achievement"] is None
+    assert report["direct_origin_current"] and report["effective_achievement"] is False
+    assert report["achievement_status"]=="NOT_ACHIEVED" and report["latest_effective_assessment"] is None
     assert read(dsn,token,instance,"goals")["records"][0]["content"]["title"]=="Meals"
     assert snapshot(dsn,user)==before
     linked=link_memory(dsn,user,instance,conv,cmd.evidence_turn_id)

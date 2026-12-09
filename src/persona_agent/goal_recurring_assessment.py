@@ -13,7 +13,7 @@ from .goal_contracts import (
     GoalOutcomeWindow,ReadGoalOutcome,RecurringMetricOccurrencePin,
     RecurringMetricSnapshot,RecurringMetricCandidate,
 )
-from .goal_cycle import _plan_locked
+from .goal_cycle import _plan_for_scope
 from .goal_cycle_contracts import recurring_count,calendar_count_measure,cycle_bounds,cycle_instants
 from .goal_outcome import _digest,_latest,_locked_lineage,_report_ids
 from .goal_state import _read_selected
@@ -24,6 +24,10 @@ from .workflow_evidence import lock_scope,source_current
 
 
 def _snapshot(cur,actor,lineage,window):
+    return _snapshot_for_scope(cur,actor.user_id,lineage,window)
+
+
+def _snapshot_for_scope(cur,user_id,lineage,window):
     """Return bounded stable identity, or explicit unavailability.
 
     Exact source-time cycle, including the first partially observed cycle
@@ -40,7 +44,7 @@ def _snapshot(cur,actor,lineage,window):
     left,right=cycle_instants(left_day,right_day,calendar)
     if (left,right)!=(window.start_at,window.end_at):
         return None,"NONCANONICAL_WINDOW"
-    projected=_plan_locked(cur,actor,goal,left_day)
+    projected=_plan_for_scope(cur,user_id,goal,left_day)
     if projected.decision in ("UNSUPPORTED","OUTSIDE_APPROVED_WINDOW",
             "CALENDAR_REASSESSMENT_REQUIRED","GOAL_ORIGIN_REASSESSMENT"):
         return None,projected.decision
@@ -62,6 +66,7 @@ def _snapshot(cur,actor,lineage,window):
         direct_report_ids=reports,reported_count=projected.reported_count,
         confirmed_count=projected.confirmed_count,disposition=disposition)
     return snapshot,"CURRENT_EVIDENCE"
+
 
 
 def _now(cur):
@@ -109,13 +114,17 @@ def require_snapshot(cur,actor,lineage,command):
 
 
 def snapshot_current(cur,actor,lineage,row,window,reports):
+    return snapshot_current_for_scope(cur,actor.user_id,lineage,row,window,reports)
+
+
+def snapshot_current_for_scope(cur,user_id,lineage,row,window,reports):
     """Shared currentness gate used by Outcome and Strategy Evaluation."""
     goal=lineage[0]
     if (row["objective_sha256"]!=_digest(goal["desired_outcome"])
         or row["criterion_sha256"]!=_digest(goal["success_criterion"])
         or row["completion_id"] is not None or row["task_id"] is not None
         or window.end_at>_now(cur)
-        or not source_current(cur,actor.user_id,goal["instance_id"],
+        or not source_current(cur,user_id,goal["instance_id"],
                 row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"])):
         return False
     try:
@@ -125,5 +134,6 @@ def snapshot_current(cur,actor,lineage,row,window,reports):
     if (recorded.digest()!=row["recurring_metric_sha256"] or recorded.disposition!=row["disposition"]
         or recorded.direct_report_ids!=reports):
         return False
-    actual,_=_snapshot(cur,actor,lineage,window)
+    actual,_=_snapshot_for_scope(cur,user_id,lineage,window)
     return actual==recorded
+

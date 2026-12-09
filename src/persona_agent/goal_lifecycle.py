@@ -16,7 +16,7 @@ from .goal_contracts import (
     GoalLifecycleView,ReopenAchievedGoalCommand,
 )
 from .goal_cycle_contracts import calendar_count_measure
-from .goal_outcome import _assessment_current,_goal_source_current,_locked_lineage
+from .goal_outcome import _assessment_current_for_scope,_goal_source_current,_locked_lineage
 from .goal_state import _command,_publish,_read_selected,_version
 from .operation_contracts import require_idle
 from .runtime import VersionConflict
@@ -139,13 +139,18 @@ def _newer_reports(cur,goal,version):
 
 
 def _met_assessment(cur,actor,lineage,assessment_id):
+    return _met_assessment_for_scope(cur,actor.user_id,lineage,assessment_id)
+
+
+def _met_assessment_for_scope(cur,user_id,lineage,assessment_id):
     goal=lineage[0]
     row=_latest_assessment(cur,goal)
     if (row is None or row["assessment_id"]!=assessment_id or row["disposition"]!="MET"
         or row["basis"] not in ("USER_REPORTS","VERIFIED_AGENT_TASK")
         or _newer_reports(cur,goal,row["goal_version"])):
         return None
-    return row if _assessment_current(cur,actor,lineage,row) else None
+    return row if _assessment_current_for_scope(cur,user_id,lineage,row) else None
+
 
 
 def _require_retired_work(cur,actor,goal):
@@ -301,6 +306,10 @@ def reopen_achieved_goal(connection:Connection,actor:TrustedActor,
 
 
 def _lifecycle_projection(cur,actor,lineage):
+    return _lifecycle_projection_for_scope(cur,actor.user_id,lineage)
+
+
+def _lifecycle_projection_for_scope(cur,user_id,lineage):
     """Shared local achievement predicate; caller holds Task graph, Goal and Memory fences.
 
     Relationship readiness is a separate projection. Never recursively call
@@ -319,9 +328,9 @@ def _lifecycle_projection(cur,actor,lineage):
     closure=_latest_closure(cur,goal)
     if closure is None:
         return GoalLifecycleView(**base,needs_reassessment=True)
-    row=(_met_assessment(cur,actor,lineage,closure["assessment_id"])
+    row=(_met_assessment_for_scope(cur,user_id,lineage,closure["assessment_id"])
          if declaration_current and closure["declaration_event_id"]==declared
-         and source_current(cur,actor.user_id,instance_id,
+         and source_current(cur,user_id,instance_id,
              closure["source_conversation_id"],closure["source_turn_id"],closure["approval_turn_id"])
          else None)
     return GoalLifecycleView(**base,closure_id=closure["closure_id"],
@@ -329,6 +338,7 @@ def _lifecycle_projection(cur,actor,lineage):
         needs_reassessment=row is None,
         epistemic_status=({"USER_REPORTS":"USER_CONFIRMED",
             "VERIFIED_AGENT_TASK":"INDEPENDENTLY_VERIFIED"}[row["basis"]] if row else "UNKNOWN"))
+
 
 def read_goal_lifecycle(connection:Connection,actor:TrustedActor,instance_id:UUID,
                         goal_id:UUID)->GoalLifecycleView:

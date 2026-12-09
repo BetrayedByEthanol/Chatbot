@@ -17,6 +17,9 @@ from .operation_control import reap_stale_operations, reap_invalid_background_qu
 from .procedure_agent_state import run_one_agent_step, reconcile_agent_step
 from .runtime import PermissionDenied, StaleSelection, VersionConflict
 from .tool_contracts import PROCEDURE_AGENT_OPERATION
+from .worker_diagnostics import configured_worker_diagnostics
+from .diagnostics import DiagnosticCode,DiagnosticDomain,DiagnosticOutcome,DiagnosticReason,ProcessingDecision,Severity,emit_diagnostic
+from uuid import uuid4
 
 
 def reconcile_pending_background_results(connection, *, limit: int=32) -> int:
@@ -53,7 +56,7 @@ def reconcile_pending_background_results(connection, *, limit: int=32) -> int:
     return recovered
 
 
-def run_autonomous_tick(connection, *, worker_id: str="background-agent"):
+def run_autonomous_tick(connection, *, worker_id: str="background-agent",diagnostics=None):
     """P0 queue hygiene, bounded dispatch, one claim and durable recovery."""
     # P4 queue fences must run before the generic reaper can SUSPEND
     # never-claimed stale P2. The P4 reaper also handles a historical
@@ -61,10 +64,11 @@ def run_autonomous_tick(connection, *, worker_id: str="background-agent"):
     reap_invalid_background_queue(connection,limit=32)
     reap_stale_operations(connection,limit=100)
     admitted=run_autonomous_scan(connection,limit=32)
-    lease=run_one_agent_step(connection,worker_id=worker_id)
+    lease=run_one_agent_step(connection,worker_id=worker_id,
+        **({"diagnostics":diagnostics} if diagnostics is not None else {}))
     if lease is not None:
         try:
-            reconcile_agent_step(
+            result=reconcile_agent_step(
                 connection,
                 TrustedPlatformActor(
                     user_id=lease.user_id,source_id="background.autonomous.result",
@@ -74,6 +78,13 @@ def run_autonomous_tick(connection, *, worker_id: str="background-agent"):
             # The attempt was stale, nonterminal or unselected. No fabricated
             # success: P0 recovery and the Procedure owner handle follow-up.
             pass
+        else:
+            if diagnostics is not None:
+                emit_diagnostic(diagnostics,user_id=lease.user_id,instance_id=lease.instance_id,
+                    operation_id=lease.operation_id,trace_id=uuid4(),domain=DiagnosticDomain.PROCEDURE,
+                    severity=Severity.DEBUG,code=DiagnosticCode.PROCEDURE_RESULT_RECONCILED,
+                    outcome=DiagnosticOutcome.SUCCESS,reason=DiagnosticReason.REPLAYED if result.replayed else DiagnosticReason.COMPLETED,
+                    processing_decision=ProcessingDecision(result.resolution),event_id=result.step_event_id)
     reconcile_pending_background_results(connection,limit=32)
     return admitted,lease
 
@@ -83,11 +94,13 @@ def run_autonomous_worker(dsn: str, *, stop: threading.Event | None=None,
     if not 0.1<=poll_seconds<=30:
         raise ValueError("poll_seconds must be 0.1..30")
     stopping=stop or threading.Event()
-    while not stopping.is_set():
-        with psycopg.connect(dsn,autocommit=True) as conn:
-            result,lease=run_autonomous_tick(conn,worker_id=worker_id)
-        if not result and lease is None:
-            stopping.wait(poll_seconds)
+    with configured_worker_diagnostics(dsn) as diagnostics:
+        while not stopping.is_set():
+            with psycopg.connect(dsn,autocommit=True) as conn:
+                result,lease=run_autonomous_tick(conn,worker_id=worker_id,
+                    **({"diagnostics":diagnostics} if diagnostics is not None else {}))
+            if not result and lease is None:
+                stopping.wait(poll_seconds)
 
 
 def main(argv=None)->int:
