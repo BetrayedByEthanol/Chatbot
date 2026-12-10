@@ -182,7 +182,7 @@ class AuthenticatedTextApplication:
                     return {"type":"inspection_consent_revoked","grant_id":str(request.grant_id),
                             "replayed":not revoked}
                 if request.action in ("goal_admin_preview","goal_admin_approve","goal_admin_receipt",
-                                      "goal_admin_list","goal_admin_read"):
+                                      "goal_admin_list","goal_admin_read","goal_admin_arbitrations"):
                     from .goal_admin import handle_goal_admin
                     return handle_goal_admin(conn,envelope.token.get_secret_value(),request)
                 identity=authenticate_application(conn,envelope.token.get_secret_value())

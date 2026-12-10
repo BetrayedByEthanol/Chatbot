@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel,ConfigDict,Field,SecretStr,field_validator
 from .admin_goal_contracts import (
-    PreviewGoalChange,ApproveGoalChange,ReadGoalReceipt,ListAdminGoals,ReadAdminGoal,
+    PreviewGoalChange,ApproveGoalChange,ReadGoalReceipt,ListAdminGoals,ReadAdminGoal,ListAdminArbitrations,
 )
 
 
@@ -85,6 +85,6 @@ class ApplicationEnvelope(BaseModel):
     token:SecretStr
     request:Annotated[
         SubmitText|ResumeText|AcknowledgeText|ReadStatus|RecordPresence|ApproveInspection|RevokeInspection
-        |PreviewGoalChange|ApproveGoalChange|ReadGoalReceipt|ListAdminGoals|ReadAdminGoal,
+        |PreviewGoalChange|ApproveGoalChange|ReadGoalReceipt|ListAdminGoals|ReadAdminGoal|ListAdminArbitrations,
         Field(discriminator="action"),
     ]

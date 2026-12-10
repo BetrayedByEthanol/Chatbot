@@ -168,7 +168,7 @@ def _apply_arbitration(cur,who,cmd,receipt,*,admin_approval=None):
 
 def _proof_current(cur,row):
     cur.execute(
-        """SELECT event_type,trust_level,payload FROM events
+        """SELECT event_type,trust_level,source_id,payload FROM events
            WHERE event_id=%s AND user_id=%s AND instance_id=%s""",
         (row["event_id"],row["user_id"],row["instance_id"]))
     ev=cur.fetchone()
