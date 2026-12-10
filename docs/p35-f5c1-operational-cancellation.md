@@ -22,7 +22,7 @@ Migration 0130 persists scoped pending request, action, target, expected version
 - operational_admin_health: bounded recent operations (limit 1–100), status counts, scoped live/expired leases, scoped resource reservations, latest preparation/alignment metadata, registered conversation capabilities. These are stored metadata, not worker liveness probes, global pool usage or permission grants.
 - operational_admin_read: TASK or OPERATION target and bounded linked operations/dependencies. No raw action text, result/checkpoint/error content, worker IDs or tokens. Existing F1 trace/background/doctor views remain authoritative for broader operator inspection.
 
-Administration uses 2s lock and 5s per-statement bounds after authentication, not an end-to-end latency guarantee. Owner failures roll back; redacted conflict or authorization failure. Live worker stop and external provider reconciliation remain separately evidenced. Health uses short read-committed queries, not a cross-query point-in-time certificate. No global pool totals exposed to application user.
+Administration uses 2s lock and 5s per-statement bounds after authentication, not an end-to-end latency guarantee. Owner failures roll back; redacted conflict or authorization failure. Live worker stop and external provider reconciliation remain separately evidenced. Health and detail use one bounded REPEATABLE READ READ ONLY snapshot without selection/owner row locks during collection; a fresh short disclosure fence revalidates the live session/generation and discards results on switch or revocation. This is historical metadata, not a certificate of current claim eligibility. No global pool totals exposed to application user.
 
 ## F5c continuation and validation
 

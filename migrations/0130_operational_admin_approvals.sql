@@ -8,7 +8,7 @@ CREATE TABLE operational_admin_approvals (
     selection_generation bigint NOT NULL CHECK(selection_generation>=1),
     action text NOT NULL CHECK(action IN ('CANCEL_TASK','CANCEL_OPERATION')),
     target_id uuid NOT NULL,
-    expected_version bigint NOT NULL CHECK(expected_version>=0),
+    expected_version bigint NOT NULL CHECK(expected_version BETWEEN 0 AND 9223372036854775806),
     approval_sha256 text NOT NULL CHECK(approval_sha256 ~ '^[0-9a-f]{64}$'),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     expires_at timestamptz NOT NULL,
@@ -18,9 +18,11 @@ CREATE TABLE operational_admin_approvals (
     event_id uuid UNIQUE,
     PRIMARY KEY(user_id,instance_id,request_id),
     CHECK(expires_at>created_at),
+    CHECK(action<>'CANCEL_TASK' OR expected_version>=1),
     CHECK((approved_at IS NULL AND result_version IS NULL AND result_status IS NULL AND event_id IS NULL)
-        OR (approved_at IS NOT NULL AND result_version=expected_version+1
-            AND result_status IN ('CANCELLED','CANCEL_REQUESTED','OUTCOME_UNKNOWN')
+        OR (approved_at IS NOT NULL AND result_version IS NOT NULL AND result_version=expected_version+1
+            AND result_status IS NOT NULL AND result_status IN ('CANCELLED','CANCEL_REQUESTED','OUTCOME_UNKNOWN')
+            AND (action<>'CANCEL_TASK' OR result_status='CANCELLED')
             AND event_id IS NOT NULL AND approved_at>=created_at AND approved_at<expires_at)),
     FOREIGN KEY(session_id,user_id,instance_id,session_conversation_id,selection_generation)
         REFERENCES application_sessions(session_id,user_id,instance_id,conversation_id,selection_generation),

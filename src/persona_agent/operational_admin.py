@@ -9,7 +9,7 @@ import json
 from datetime import datetime
 from uuid import UUID,uuid4
 
-from psycopg.errors import LockNotAvailable,DeadlockDetected
+from psycopg.errors import LockNotAvailable,DeadlockDetected,QueryCanceled
 from psycopg.rows import dict_row
 
 from .application_auth import authenticate_application
@@ -222,7 +222,27 @@ def _read(cur,identity,request):
     return result
 
 
+def _read_only(connection,identity,request):
+    """No selection/owner row locks while collecting bounded metadata."""
+    with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
+        cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        cur.execute("SET LOCAL lock_timeout='2s'")
+        cur.execute("SET LOCAL statement_timeout='5s'")
+        result=(_health(cur,identity,request.limit) if request.action=="operational_admin_health"
+                else _read(cur,identity,request))
+    # Ingress authenticated the exact identity. Recheck at disclosure, in a
+    # fresh short transaction, not the old read snapshot. A concurrent switch
+    # or session withdrawal discards the entire response.
+    with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
+        cur.execute("SET LOCAL lock_timeout='2s'")
+        cur.execute("SET LOCAL statement_timeout='5s'")
+        _fence(cur,identity)
+    return result
+
+
 def _handle(connection,identity,request):
+    if request.action in ("operational_admin_health","operational_admin_read"):
+        return _read_only(connection,identity,request)
     with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
         # Contain administrative lock contention; never hold across I/O.
         cur.execute("SET LOCAL lock_timeout='2s'")
@@ -240,10 +260,6 @@ def _handle(connection,identity,request):
             result={"type":"operational_admin_receipt","request_id":str(request.request_id),
                     "status":"EXPIRED" if cur.fetchone()["now"]>=row["expires_at"] else "PENDING",
                     "execution_authorized":False}
-        elif request.action=="operational_admin_health":
-            result=_health(cur,identity,request.limit)
-        elif request.action=="operational_admin_read":
-            result=_read(cur,identity,request)
         else:
             raise PermissionDenied("unsupported operational administration request")
         _fence(cur,identity)
@@ -260,7 +276,7 @@ def handle_operational_admin(connection,token,request):
     try:
         return _handle(connection,identity,request)
     except (PermissionDenied,StaleSelection,VersionConflict,IdempotencyConflict,
-            InvalidOperation,StaleOperation,LockNotAvailable,DeadlockDetected) as exc:
+            InvalidOperation,StaleOperation,LockNotAvailable,DeadlockDetected,QueryCanceled) as exc:
         # No partial owner mutation survives. Attribute only an authenticated session.
         reason=("NOT_AUTHORIZED" if isinstance(exc,(PermissionDenied,StaleSelection))
                 else "INELIGIBLE" if isinstance(exc,InvalidOperation) else "CONFLICT")
