@@ -181,7 +181,14 @@ def _context(cur,identity,turn_id):
     row=cur.fetchone()
     if row is None:
         raise PermissionDenied("inspection target unavailable")
+    from .model_admission import dispatch_metadata
+    dispatches=dispatch_metadata(cur,*_scope(identity),source_kind="TURN",source_id=turn_id)
+    allocations=[{"dispatch_id":d["dispatch_id"],"status":d["status"],
+                  "allocation":d["context_allocation"]}
+                 for d in dispatches["records"] if d["context_allocation"] is not None]
     return {"recorded":dict(row),"assembled_prompt":None,"token_allocation":None,
+            "context_allocation":{"records":allocations,"truncated":dispatches["truncated"],
+                "semantics":"dispatch-specific host characters; not provider tokens"},
             "processing":_diagnostic_refs(cur,identity,turn_id=turn_id,limit=200,
                 codes=["CONTEXT_COMPONENT","CONTEXT_PREPARED","RETRIEVAL_STAGE","RETRIEVAL_CANDIDATE"]),
             "coverage":"recorded lineage and retained actual assembly observations; not a historical reconstruction"}

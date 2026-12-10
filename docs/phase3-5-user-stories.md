@@ -147,7 +147,7 @@ As an administrator, I want fixed, fallback, adaptive and disabled policies per 
 
 ### PPA-US-155 — Account for inference usage and context allocation
 
-**Checkpoint:** P3.5-F4 · **Priority:** P0 · **Owner:** Model Gateway / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** F4a candidate: normalized reported usage and scoped durable attribution; exact-head CI, rate/context and budget integration outstanding
+**Checkpoint:** P3.5-F4 · **Priority:** P0 · **Owner:** Model Gateway / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** F4d candidate: normalized provider usage, dispatch-specific host character allocation and scoped diagnostics; exact category tokens, rates and formal acceptance outstanding
 
 As an administrator and developer, I want to inspect token usage and context composition by workload and model, so that I can measure costs and improve response performance.
 
@@ -160,7 +160,7 @@ As an administrator and developer, I want to inspect token usage and context com
 
 ### PPA-US-156 — Configure and enforce model and operation budgets
 
-**Checkpoint:** P3.5-F4 · **Priority:** P0 · **Owner:** Execution / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F4c candidate: registered live admission and configurable P0 headroom; diagnostics, broader quotas and integrated acceptance outstanding
+**Checkpoint:** P3.5-F4 · **Priority:** P0 · **Owner:** Execution / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F4d candidate: registered live admission, configurable P0 headroom and scoped budget inspection; broader quotas and formal integrated acceptance outstanding
 
 As an administrator, I want resource and token limits applied before dispatch, so that optional cognition and expensive tools cannot exhaust interactive capacity.
 
@@ -292,3 +292,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F4c continuation
 
 [F4c priority-aware registered admission](p35-f4c-budget-enforcement.md) records bounded US-156 implementation; formal E5 remains open for F4d validation.
+
+### F4d continuation
+
+[F4d context accounting and budget diagnostics](p35-f4d-accounting-diagnostics.md) records bounded US-155/156 coverage and remaining formal E5 blockers. No canonical story promotion or Phase 3.5 exit declaration.

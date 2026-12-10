@@ -17,6 +17,7 @@ from .model_admission import lock_registry,profile_available,insert_dispatch,fin
 from .registered_model_gateway import _build_gateway,with_usage_observer
 from .inference_usage import InferenceUsage
 from .budget_contracts import BudgetUnavailable
+from .context_accounting import context_allocation
 from .execution_budgets import current_budget,profile_budget,reserve_live_dispatch
 from .lifecycle import TrustedPlatformActor
 from .operation_contracts import require_idle
@@ -57,7 +58,9 @@ def _audit(connection,actor,instance_id,result,*,started=False,profile=None,plan
                 context_chars=sum(len(m.content) for m in messages),output_tokens=min(profile.max_output_tokens,128),
                 mode=plan.mode if plan else None,
                 decisions=[{"profile_id":str(profile.profile_id),"provider_id":str(profile.provider_id),"reason":"SELECTED"}],
-                profile=profile,priority_class="P1",budget_policy_revision=budget.revision or None)
+                profile=profile,priority_class="P1",budget_policy_revision=budget.revision or None,
+                context_allocation=context_allocation(messages,schema_chars=(
+                    len(json.dumps(PROBE_SCHEMA)) if result.capability is ModelCapability.STRUCTURED else 0)))
             if not profile_available(cur,actor.user_id,profile,priority="P1",
                                      reserved_slots=config.p0_reserved_slots if config else 0):
                 # Retain old no-budget probe behavior for compatibility.

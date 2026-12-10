@@ -50,19 +50,20 @@ def profile_available(cur,user_id,profile,*,priority="P0",reserved_slots=0):
 def insert_dispatch(cur,*,dispatch_id,user_id,instance_id,revision,source_kind,source_id,
                     claim_generation,workload,capability,data_class,context_chars,
                     output_tokens,mode,decisions,profile=None,status,reason,
-                    priority_class=None,budget_policy_revision=None):
+                    priority_class=None,budget_policy_revision=None,context_allocation=None):
     cur.execute("""INSERT INTO model_dispatches(dispatch_id,user_id,instance_id,registry_revision,
                     profile_id,provider_id,workload,capability,data_class,source_kind,source_id,
                     claim_generation,context_chars,output_tokens,routing_mode,decisions,status,reason,
-                    priority_class,budget_policy_revision,finished_at)
-                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,
+                    priority_class,budget_policy_revision,context_allocation,finished_at)
+                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s::jsonb,
                           CASE WHEN %s='ACTIVE' THEN NULL ELSE clock_timestamp() END)""",
                 (dispatch_id,user_id,instance_id,revision or None,
                  profile.profile_id if profile else None,profile.provider_id if profile else None,
                  workload.value if workload else None,capability.value,data_class.value,
                  source_kind,source_id,claim_generation,context_chars,output_tokens,
                  mode.value if mode else None,json.dumps(decisions),status,reason,
-                 priority_class,budget_policy_revision,status))
+                 priority_class,budget_policy_revision,
+                 json.dumps(context_allocation) if context_allocation is not None else None,status))
 
 
 def finish_dispatch(connection,user_id,instance_id,dispatch_id,*,success,reason,
@@ -152,7 +153,11 @@ def dispatch_metadata(cur,user_id,instance_id,*,source_kind=None,source_id=None,
     cur.execute("""SELECT dispatch_id,registry_revision,profile_id,provider_id,workload,capability,
                           data_class,source_kind,source_id,claim_generation,context_chars,output_tokens,
                           routing_mode,decisions,status,reason,created_at,finished_at,
-                          priority_class,budget_policy_revision,budget_findings,input_bound_kind,
+                          priority_class,budget_policy_revision,budget_findings,input_bound_kind,context_allocation,
+                          (SELECT input_tokens_reserved FROM model_budget_reservations r
+                           WHERE r.dispatch_id=model_dispatches.dispatch_id) AS input_tokens_reserved,
+                          (SELECT output_tokens_reserved FROM model_budget_reservations r
+                           WHERE r.dispatch_id=model_dispatches.dispatch_id) AS output_tokens_reserved,
                           owner_committed_at,owner_result_id,usage_version,input_tokens_reported,output_tokens_reported,
                           cached_input_tokens_reported,reasoning_output_tokens_reported,invocation_duration_ms
                    FROM model_dispatches WHERE user_id=%s AND instance_id=%s
@@ -161,7 +166,17 @@ def dispatch_metadata(cur,user_id,instance_id,*,source_kind=None,source_id=None,
                    ORDER BY created_at DESC,dispatch_id DESC LIMIT %s""",
                 (user_id,instance_id,source_kind,source_kind,source_id,source_id,limit+1))
     rows=cur.fetchall()
-    return {"records":[dict(r) for r in rows[:limit]],"truncated":len(rows)>limit,
+    records=[]
+    for row in rows[:limit]:
+        record=dict(row)
+        # Shared-rule findings indicate a crossing but must not disclose
+        # exact consumption by sibling persona instances.
+        record["budget_findings"]=[
+            finding if finding["rule"]["scope"] in ("INSTANCE","OPERATION")
+            else {**finding,"projected":None,"unknown":None,"shared_scope":True}
+            for finding in record["budget_findings"]]
+        records.append(record)
+    return {"records":records,"truncated":len(rows)>limit,
             "semantics":"local admission and recorded result; reported token counts are provider metadata, NULL is unknown",
             "usage_semantics":"context_chars and output_tokens are admission size and configured limit, not consumed tokens; duration is local invocation time, not first-token latency"}
 

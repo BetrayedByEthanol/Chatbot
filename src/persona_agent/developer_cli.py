@@ -321,6 +321,11 @@ def _execute(conn,token,instance,args,output):
         value=inspect_models(conn,token,instance)
         _write(value,args.format,output)
         return 0 if value["available"] else 5
+    elif name=="budgets":
+        from .execution_budgets import inspect_budgets
+        value=inspect_budgets(conn,token,instance)
+        _write(value,args.format,output)
+        return 0 if value["available"] else 5
     else:
         value=views.inspect_unavailable(conn,token,instance,name)
         _write(value,args.format,output)

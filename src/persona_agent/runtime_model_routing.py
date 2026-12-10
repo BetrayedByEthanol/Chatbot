@@ -20,6 +20,7 @@ from .model_admission import lock_registry,profile_available,source_busy,insert_
 from .registered_model_gateway import _build_gateway,with_usage_observer
 from .inference_usage import InferenceUsage
 from .budget_contracts import BudgetUnavailable
+from .context_accounting import context_allocation
 from .execution_budgets import current_budget,dispatch_priority,profile_budget,reserve_live_dispatch
 from .operation_contracts import require_idle,require_claim,require_current_authority,StaleOperation
 
@@ -57,7 +58,7 @@ class _BoundGateway:
     _STRUCTURED_METHODS=_OPTIONAL_METHODS|{"generate_structured"}
 
     def __init__(self,connection,user_id,instance_id,workload,source_kind,source_id,
-                 guard,*,claim_generation=None,expected_model=None,context_chars=1):
+                 guard,*,claim_generation=None,expected_model=None,context_chars=1,context_getter=None):
         self._connection=connection
         self._uid=user_id
         self._iid=instance_id
@@ -68,6 +69,7 @@ class _BoundGateway:
         self._guard=guard
         self._expected_model=expected_model
         self._context_chars=max(1,context_chars)
+        self._context_getter=context_getter
         require_idle(connection)
         with connection.cursor(row_factory=dict_row) as cur:
             self._snapshot=_current(cur,user_id)
@@ -203,6 +205,15 @@ class _BoundGateway:
             self._guard(cur)
             if priority!=dispatch_priority(cur,self._uid,self._iid,self._kind,self._source,self._claim):
                 raise StaleOperation("registered operation priority changed during admission")
+            owner_context=self._context_getter() if self._context_getter is not None else None
+            observations=(owner_context.processing_observations if owner_context is not None
+                          and tuple(messages)==owner_context.messages else ())
+            schema_chars=(len(json.dumps(kwargs.get("schema") or {},default=str))
+                          if method=="generate_structured" else 0)
+            wire=enriched if optional and profile is not None and method!="generate" else (
+                messages if profile is not None else plain)
+            allocation=context_allocation(messages if profile is not None else plain,
+                wire_messages=wire,observations=observations,schema_chars=schema_chars)
             fields=dict(dispatch_id=dispatch_id,user_id=self._uid,instance_id=self._iid,
                 revision=self._snapshot.revision,source_kind=self._kind,source_id=self._source,
                 claim_generation=self._claim,workload=self._workload,capability=capability,
@@ -210,7 +221,8 @@ class _BoundGateway:
                 output_tokens=(kwargs.get("max_tokens") if method=="generate_structured"
                                else profile.max_output_tokens if profile else None),
                 mode=plan.mode,decisions=decisions,profile=profile,
-                priority_class=priority,budget_policy_revision=budget.revision or None)
+                priority_class=priority,budget_policy_revision=budget.revision or None,
+                context_allocation=allocation)
             if profile is None:
                 insert_dispatch(cur,**fields,status="REJECTED",reason=reason)
             else:
@@ -222,8 +234,7 @@ class _BoundGateway:
                         reserve_live_dispatch(cur,budget,user_id=self._uid,instance_id=self._iid,
                             dispatch_id=dispatch_id,profile=profile,context_chars=chars,
                             output_tokens=fields["output_tokens"],
-                            schema_chars=(len(json.dumps(kwargs.get("schema") or {},default=str))
-                                          if budget.revision else 0))
+                            schema_chars=schema_chars)
                 except BudgetUnavailable:
                     for entry in decisions:
                         if entry["profile_id"]==str(profile.profile_id):
@@ -322,7 +333,8 @@ def bind_conversation(connection,gateway,actor,context,*,context_getter=None):
         # locks. Recheck at the end of the short admission transaction.
         _selection(cur,actor,context.instance_id,context.selection_generation,context.conversation_id)
     return _BoundGateway(connection,actor.user_id,context.instance_id,Workload.CONVERSATION,
-        "TURN",context.turn_id,guard,context_chars=sum(len(m.content) for m in context.messages))
+        "TURN",context.turn_id,guard,context_chars=sum(len(m.content) for m in context.messages),
+        context_getter=context_getter or (lambda:initial))
 
 
 def bind_operation(connection,gateway,lease,workload,*,owner_guard=None,expected_model=None):

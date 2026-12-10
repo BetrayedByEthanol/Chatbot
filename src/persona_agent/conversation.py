@@ -463,6 +463,7 @@ def prepare_text_context(
     connection: Connection, actor: TrustedActor, turn_id: UUID,
     *, max_turns: int = 12, max_context_chars: int = 12000,
     record_processing: bool = False,
+    record_allocation: bool = False,
 ) -> ResponseContext:
     """Return a bounded, scoped context without historical vector retrieval.
 
@@ -927,7 +928,7 @@ def prepare_text_context(
                         encoded=json.dumps(state,ensure_ascii=False)
                     if len(encoded)<=cap and (active is not None or pending or refs):
                         prompt+=head+encoded+"\n"
-            base_trace=AssemblyTrace(record_processing)
+            base_trace=AssemblyTrace(record_processing or record_allocation)
             # Measure the tightly coupled initial identity/dialogue/authority/temporal prefix as a group.
             base_trace.add(Category.BASE,len(prompt),max_context_chars)
             # P2-07: domain-owned, read-only emotion/relationship context.
@@ -1323,7 +1324,7 @@ def prepare_text_context(
                                    min(360,remaining-1))
             else:
                 assembly_trace.add(Category.APPROACH,decision=Decision.GATE_SKIPPED)
-            if record_processing:
+            if record_processing or record_allocation:
                 recent_chars=sum(len(m.content) for m in kept[:-1])
                 original_recent=sum(len(m.content) for m in history[:-1])
                 assembly_trace.add(Category.RECENT_HISTORY,recent_chars,
@@ -2344,12 +2345,14 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
     # Retry exactly once for a changed historical dependency. Never retry a
     # superseded turn, revoked selection, procedure fence, or model failure.
     # Preparation and each response commit finish before another model call.
+    from .runtime_model_routing import RegistryRuntime
     for attempt in range(2):
         context_started=monotonic_ns() if diagnostic_span is not None else None
         context=prepare_text_context(
             connection,actor,turn_id,max_turns=max_turns,
             max_context_chars=max_context_chars,
             **({"record_processing":True} if type(diagnostic_span) is DiagnosticSpan else {}),
+            **({"record_allocation":True} if type(gateway) is RegistryRuntime else {}),
         )
         span=(diagnostic_span if type(diagnostic_span) is DiagnosticSpan
               and diagnostic_span.matches(actor.user_id,context.instance_id,turn_id) else None)
