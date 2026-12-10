@@ -567,34 +567,34 @@ def add_task_dependency(connection: Connection, actor: TrustedActor,
     return _command(connection,actor,command,"goal.task.dependency.add.v1",apply)
 
 
+def _cancel_task_in_transaction(cur,actor,instance_id,task_id,expected_version,receipt,*,source_detail,administrative=False):
+    """Task owner cancellation; the caller owns the exact approval transaction."""
+    _graph_lock(cur,actor,instance_id)
+    task=_task(cur,actor,instance_id,task_id)
+    if task["version"]!=expected_version:
+        raise VersionConflict("task changed")
+    if task["status"] in ("CANCELLED","USER_CONFIRMED","AGENT_VERIFIED"):
+        raise VersionConflict("confirmed or cancelled task cannot be cancelled")
+    event=_publish(cur,actor,instance_id,
+        "goal.task.admin.cancelled.v1" if administrative else "goal.task.cancelled.v1",
+        {"task_id":str(task_id),**source_detail},receipt)
+    cur.execute(
+        """UPDATE goal_tasks SET status='CANCELLED',exclusive_only=false,
+             version=version+1,updated_at=clock_timestamp()
+           WHERE task_id=%s AND user_id=%s AND instance_id=%s RETURNING version""",
+        (task_id,actor.user_id,instance_id))
+    return TaskCommandResult(task_id=task_id,version=cur.fetchone()["version"],
+                             event_id=event,action="TASK_CANCELLED")
+
+
 def cancel_task(connection: Connection, actor: TrustedActor,
                 command: CancelTaskCommand) -> TaskCommandResult:
-    """Explicitly cancel planned/reported work without altering its approved goal.
-
-    This does not cancel external operations; task-owned execution does not
-    exist in P3-02. Later operation admission must read task cancellation.
-    """
+    """Explicit cancellation of planned/reported work; not an operation stop."""
     def apply(cur,receipt):
-        _graph_lock(cur,actor,command.instance_id)
-        task=_task(cur,actor,command.instance_id,command.task_id)
-        if task["version"]!=command.expected_task_version:
-            raise VersionConflict("task changed")
-        if task["status"] in ("CANCELLED","USER_CONFIRMED","AGENT_VERIFIED"):
-            raise VersionConflict("confirmed or cancelled task cannot be cancelled")
-        event=_publish(cur,actor,command.instance_id,"goal.task.cancelled.v1",{
-            "task_id":str(command.task_id),
-            "source_turn_id":str(command.evidence_turn_id),
-            "approval_turn_id":str(command.approval_turn_id),
-        },receipt)
-        cur.execute(
-            """UPDATE goal_tasks SET status='CANCELLED',exclusive_only=false,
-                 version=version+1,updated_at=clock_timestamp()
-               WHERE task_id=%s RETURNING version""",
-            (command.task_id,),
-        )
-        return TaskCommandResult(task_id=command.task_id,
-                                 version=cur.fetchone()["version"],
-                                 event_id=event,action="TASK_CANCELLED")
+        return _cancel_task_in_transaction(cur,actor,command.instance_id,command.task_id,
+            command.expected_task_version,receipt,source_detail={
+                "source_turn_id":str(command.evidence_turn_id),
+                "approval_turn_id":str(command.approval_turn_id)})
     return _command(connection,actor,command,"goal.task.cancel.v1",apply)
 
 

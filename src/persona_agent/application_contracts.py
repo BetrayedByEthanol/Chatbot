@@ -9,6 +9,12 @@ from .admin_goal_contracts import (
 )
 
 
+from .operational_admin_contracts import (
+    PreviewOperationalChange,ApproveOperationalChange,ReadOperationalReceipt,
+    ReadOperationalHealth,ReadOperationalTarget,
+)
+
+
 class ApplicationRequest(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
 
@@ -85,6 +91,8 @@ class ApplicationEnvelope(BaseModel):
     token:SecretStr
     request:Annotated[
         SubmitText|ResumeText|AcknowledgeText|ReadStatus|RecordPresence|ApproveInspection|RevokeInspection
-        |PreviewGoalChange|ApproveGoalChange|ReadGoalReceipt|ListAdminGoals|ReadAdminGoal|ListAdminArbitrations,
+        |PreviewGoalChange|ApproveGoalChange|ReadGoalReceipt|ListAdminGoals|ReadAdminGoal|ListAdminArbitrations
+        |PreviewOperationalChange|ApproveOperationalChange|ReadOperationalReceipt
+        |ReadOperationalHealth|ReadOperationalTarget,
         Field(discriminator="action"),
     ]

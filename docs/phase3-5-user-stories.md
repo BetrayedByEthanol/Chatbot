@@ -186,7 +186,7 @@ As an authorized user or administrator, I want to enter goals directly and revie
 
 ### PPA-US-158 — Manage persona and runtime configuration through typed owner commands
 
-**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Persona Runtime / domain owners / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F5a candidate: trusted local model/budget configuration preview, exact approval, owner receipt and readback; other mutations outstanding
+**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Persona Runtime / domain owners / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F5a/F5c1 candidate: trusted model/budget configuration and authenticated task/operation cancellation, owner receipts and readback; safe retry, permissions and other mutations outstanding
 
 As an administrator, I want controlled configuration and operational actions, so that the running application can be managed without database editing.
 
@@ -225,7 +225,7 @@ As an authorized user or administrator, I want to review and request correction 
 
 ### PPA-US-161 — Inspect and control operational health and capabilities
 
-**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Execution / Runtime / Tool Gateway · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Execution / Runtime / Tool Gateway · **Authority:** Planned / proposed detail · **Implementation:** F5c1 candidate: scoped operational health, task/operation cancellation and exact receipts; safe retry and capability/permission controls outstanding
 
 As an operator, I want to review registered tools, worker status and operation outcomes and exercise safe controls, so that background failures can be diagnosed and contained.
 
@@ -308,3 +308,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F5b2 continuation
 
 [F5b2 Goal arbitration and provenance integration](p35-f5b2-goal-arbitration-provenance.md) records the remaining US-157 implementation candidate and limitations before F5c. No formal F5 closure.
+
+### F5c1 continuation
+
+[F5c1 operational cancellation and scoped health](p35-f5c1-operational-cancellation.md) records bounded US-158/161 coverage and remaining F5c2 work.

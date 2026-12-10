@@ -53,7 +53,9 @@ def _update_state(cursor, row: dict, status: str, *, error: str | None = None,
 
 def _unknown(
     cursor, row: dict, reason: str, *, lease: OperationLease | None = None,
-) -> dict:
+    audit: dict | None = None, source_id: str = "operation.scheduler",
+    trust_level: str = "TRUSTED_PLATFORM",
+) -> tuple[dict,UUID]:
     """Unknown external effects retain reservations until reconciled.
 
     Recovery owns its already-expired attempt and may quarantine it directly.
@@ -88,7 +90,8 @@ def _unknown(
     updated=cursor.fetchone()
     if updated is None:
         raise StaleOperation("external failure fence expired before commit")
-    event_id=event_for(cursor,updated,"operation.outcome_unknown.v1",{"reason":reason})
+    event_id=event_for(cursor,updated,"operation.outcome_unknown.v1",
+                       {"reason":reason,**(audit or {})},source_id=source_id,trust_level=trust_level)
     return updated,event_id
 
 
@@ -406,30 +409,8 @@ def cancel_operation(
                 if receipt is None or receipt["request_fingerprint"] != fingerprint:
                     raise IdempotencyConflict("cancellation key reused with new content")
                 return Status(receipt["result_json"]["status"])
-            row=lock_operation(cursor,command.operation_id)
-            if row["version"]!=command.expected_version:
-                raise StaleOperation("operation version changed")
-            if row["status"] in ("COMPLETED","FAILED","CANCELLED","OUTCOME_UNKNOWN"):
-                raise InvalidOperation("terminal operation cannot be cancelled")
-            if row["effect_status"]=="DISPATCHED":
-                _,event_id=_unknown(cursor,row,"cancel requested after external dispatch")
-                updated_status=Status.OUTCOME_UNKNOWN
-            elif row["status"] in ("RUNNING","CANCEL_REQUESTED","SUSPEND_REQUESTED"):
-                cursor.execute(
-                    """
-                    UPDATE operations SET status='CANCEL_REQUESTED',
-                        version=version+1,updated_at=clock_timestamp()
-                    WHERE operation_id=%s RETURNING *
-                    """,(row["operation_id"],),
-                )
-                updated=cursor.fetchone()
-                event_id=event_for(cursor,updated,"operation.cancel_requested.v1")
-                updated_status=Status.CANCEL_REQUESTED
-            else:
-                release_resources(cursor,row)
-                updated=_update_state(cursor,row,"CANCELLED")
-                event_id=event_for(cursor,updated,"operation.cancelled.v1")
-                updated_status=Status.CANCELLED
+            updated_status,event_id,_=_cancel_operation_in_transaction(
+                cursor,actor,instance_id,command.operation_id,command.expected_version)
             cursor.execute(
                 """
                 UPDATE command_receipts SET result_json=%s::jsonb,event_id=%s
@@ -438,6 +419,45 @@ def cancel_operation(
             )
             return updated_status
 
+
+
+def _cancel_operation_in_transaction(cursor,actor,instance_id,operation_id,expected_version,*,audit=None):
+    """P0 owner transition. No admission, dispatch or worker impersonation."""
+    cursor.execute("""SELECT * FROM operations WHERE operation_id=%s
+                      AND user_id=%s AND instance_id=%s FOR UPDATE""",
+                   (operation_id,actor.user_id,instance_id))
+    row=cursor.fetchone()
+    if row is None:
+        raise PermissionDenied("operation outside authenticated scope")
+    source_id=actor.source_id if audit is not None else "operation.scheduler"
+    trust_level="AUTHENTICATED_USER" if audit is not None else "TRUSTED_PLATFORM"
+    if row["version"]!=expected_version:
+        raise StaleOperation("operation version changed")
+    if row["status"] in ("COMPLETED","FAILED","CANCELLED","OUTCOME_UNKNOWN"):
+        raise InvalidOperation("terminal operation cannot be cancelled")
+    if row["effect_status"]=="DISPATCHED":
+        updated,event_id=_unknown(cursor,row,"cancel requested after external dispatch",
+                                  audit=audit,source_id=source_id,trust_level=trust_level)
+        updated_status=Status.OUTCOME_UNKNOWN
+    elif row["status"] in ("RUNNING","CANCEL_REQUESTED","SUSPEND_REQUESTED"):
+        cursor.execute(
+            """
+            UPDATE operations SET status='CANCEL_REQUESTED',
+                version=version+1,updated_at=clock_timestamp()
+            WHERE operation_id=%s RETURNING *
+            """,(row["operation_id"],),
+        )
+        updated=cursor.fetchone()
+        event_id=event_for(cursor,updated,"operation.cancel_requested.v1",audit,
+                           source_id=source_id,trust_level=trust_level)
+        updated_status=Status.CANCEL_REQUESTED
+    else:
+        release_resources(cursor,row)
+        updated=_update_state(cursor,row,"CANCELLED")
+        event_id=event_for(cursor,updated,"operation.cancelled.v1",audit,
+                           source_id=source_id,trust_level=trust_level)
+        updated_status=Status.CANCELLED
+    return updated_status,event_id,updated["version"]
 
 
 def request_background_suspension(
