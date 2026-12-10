@@ -380,6 +380,11 @@ def _admin_memory_change_in_transaction(cur,identity,change,request_id,audit):
             admin_detail={**audit,"evidence_turn_id":str(change.evidence_turn_id)})
         if result.replayed:
             raise VersionConflict("memory owner receipt already exists")
+        cur.execute(f"""SELECT {eligible_record_sql("m")} AS eligible FROM memory_records m
+                       WHERE m.user_id=%s AND m.instance_id=%s AND m.memory_id=%s""",
+                    (uid,iid,change.target_id))
+        if not cur.fetchone()["eligible"]:
+            raise VersionConflict("corrected memory is not current or eligible")
         try:
             verify_admission_snapshot(cur,uid,iid,fence)
         except StaleHistoricalContext as exc:

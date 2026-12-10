@@ -273,3 +273,18 @@ def test_untrusted_private_authority_fields_rejected(dsn,extra):
     cred=provision(dsn,uid,iid)
     app=AuthenticatedTextApplication(dsn,FakeGateway())
     assert preview(app,cred,{**change("RETRACT_MEMORY",uuid4(),1),**extra})["code"]=="INVALID_REQUEST"
+
+
+def test_retraction_rejects_already_prepared_memory_context(dsn):
+    uid,iid=seed(dsn)
+    cred=provision(dsn,uid,iid)
+    app=AuthenticatedTextApplication(dsn,FakeGateway())
+    _,saved=saved_memory(dsn,uid,iid,cred.conversation_id)
+    request=turn(dsn,uid,iid,uuid4(),"Do you remember my favorite drink?")
+    context=call(dsn,prepare_text_context,actor(uid),request.turn_id)
+    assert "favorite_drink: tea" in context.messages[0].content
+    assert context.historical_fence is not None
+    p=preview(app,cred,change("RETRACT_MEMORY",saved.memory_id,1))
+    assert approve(app,cred,p)["result_status"]=="RETRACTED"
+    with pytest.raises(StaleHistoricalContext):
+        call(dsn,commit_text_response,actor(uid),context,ModelReply(model_id="test",text="Tea."))
