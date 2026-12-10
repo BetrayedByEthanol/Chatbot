@@ -1,11 +1,12 @@
 """F4a real PostgreSQL, fake HTTP: scoped, exactly-once dispatch accounting."""
 import json
 from urllib.error import URLError
+from uuid import uuid4
 
 import pytest
 psycopg=pytest.importorskip("psycopg")
 
-from persona_agent.conversation import ingest_text,respond_to_text,prepare_text_context
+from persona_agent.conversation import ingest_text,respond_to_text
 from persona_agent.conversation_contracts import ModelUnavailable
 from persona_agent.inference_usage import InferenceUsage
 from persona_agent.model_admission import finish_dispatch,release_stopped_dispatch
@@ -14,7 +15,7 @@ from persona_agent.model_registry import inspect_models,replace_registry
 from persona_agent.model_registry_contracts import RegistrySpec
 from persona_agent.registered_model_gateway import credential_environment_name
 from persona_agent.runtime import PermissionDenied
-from persona_agent.runtime_model_routing import RegistryRuntime,bind_conversation
+from persona_agent.runtime_model_routing import RegistryRuntime
 from persona_agent.inspection_views import trace_turn
 from test_phase1_conversation import actor,call,seed,command
 from test_phase1_model_gateway import FakeHTTPResponse
@@ -47,6 +48,8 @@ def test_registered_usage_and_replay_are_durable_and_scoped(dsn,monkeypatch):
     with pytest.raises(ModelUnavailable):
         call(dsn,finish_dispatch,uid,iid,row["dispatch_id"],success=True,reason="COMPLETED",
              usage=InferenceUsage(999,999),duration_ms=1)
+    replay=call(dsn,respond_to_text,actor(uid),turn.turn_id,RegistryRuntime())
+    assert replay.response_id==reply.response_id
     assert len(sent)==1 and dispatch_rows(dsn,uid,iid)==[row]
     inspector=credential(dsn,uid,iid)
     trace=call(dsn,trace_turn,inspector.token,iid,turn.turn_id)
@@ -149,3 +152,30 @@ def test_stopped_dispatch_keeps_usage_unknown_and_rejects_late_finalize(dsn,monk
     total=call(dsn,inspect_models,token.token,iid)["usage"]["total"]
     assert total["admitted_attempts"]==total["stopped"]==1
     assert total["input_known_attempts"]==0 and total["input_tokens_reported"] is None
+
+
+def test_summary_usage_correlates_to_claim_and_owner_result(dsn,monkeypatch):
+    import test_phase2_summaries as owner
+    from persona_agent.summary_memory import run_summary
+    from persona_agent.inspection_views import trace_operation
+    uid,iid,_=owner.seed(dsn)
+    conv=uuid4()
+    owner.history(dsn,uid,iid,conv)
+    scheduled=owner.schedule(dsn,uid,iid,conv,max_turns=5)
+    lease=owner.claim(dsn)
+    assert lease.operation_id==scheduled.operation_id
+    install_models(dsn,uid,iid,{"SHORT_SUMMARY":("fake-summary-v1",)})
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",
+        lambda *a,**k:response({"message":{"content":json.dumps({
+            "summary":"The user discussed gardening.","episodes":[]})},
+            "prompt_eval_count":125,"eval_count":18,"done_reason":"stop"}))
+    result=owner.call(dsn,run_summary,lease,RegistryRuntime())
+    row,=dispatch_rows(dsn,uid,iid)
+    assert row["source_kind"]=="OPERATION" and row["source_id"]==lease.operation_id
+    assert row["claim_generation"]==lease.claim_generation
+    assert row["owner_result_id"]==result.summary_id and row["workload"]=="SHORT_SUMMARY"
+    assert (row["input_tokens_reported"],row["output_tokens_reported"])==(125,18)
+    token=credential(dsn,uid,iid)
+    trace=call(dsn,trace_operation,token.token,iid,lease.operation_id)
+    assert trace["operation"]["status"]=="COMPLETED"
+    assert trace["model_dispatches"]["records"][0]["input_tokens_reported"]==125
