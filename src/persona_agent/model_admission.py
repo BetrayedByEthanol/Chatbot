@@ -68,7 +68,10 @@ def finish_dispatch(connection,user_id,instance_id,dispatch_id,*,success,reason,
             (type(duration_ms) is not int or not 0<=duration_ms<=2**63-1)):
         raise ValueError("invalid inference duration")
     counts=usage or InferenceUsage()
-    with connection.transaction():
+    with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
+        # Serialize actual usage replacement with budget reservations.
+        from .execution_budgets import lock_budget_owner
+        lock_budget_owner(cur,user_id)
         updated=connection.execute("""UPDATE model_dispatches SET status=%s,reason=%s,finished_at=clock_timestamp(),
                                       usage_version=%s,input_tokens_reported=%s,output_tokens_reported=%s,
                                       cached_input_tokens_reported=%s,reasoning_output_tokens_reported=%s,
