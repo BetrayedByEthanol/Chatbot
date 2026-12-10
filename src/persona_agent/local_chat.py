@@ -1,0 +1,123 @@
+"""Interactive local conversation client. No database or provider credentials."""
+import argparse
+import getpass
+import json
+import os
+import sys
+import unicodedata
+import warnings
+from uuid import UUID,uuid4
+
+from .local_transport import application_request,runtime_directory,LocalUnavailable
+
+
+def safe_text(value):
+    # Terminal escapes, C1 controls and bidi overrides are not display text.
+    return "".join(ch if ch in ("\n","\t") or unicodedata.category(ch) not in ("Cc","Cf")
+                   else "\\u%04x"%ord(ch) for ch in str(value))
+
+
+class ChatClient:
+    def __init__(self,send,write,confirm):
+        self.send=send
+        self.write=write
+        self.confirm=confirm
+        self.pending_message=None
+
+    def _render(self,result):
+        if result.get("type")=="reply":
+            self.write("Persona: "+safe_text(result["text"])+"\n")
+            if result.get("delivery_status")=="GENERATED":
+                # Display succeeded; confirmation is separate from network
+                # receipt, playback, presence and automatic acknowledgement.
+                if self.confirm("Acknowledge this displayed response? [y/N] "):
+                    ack=self.send({"action":"ack","response_id":result["response_id"]})
+                    self.write(safe_text(json.dumps(ack))+"\n")
+            return
+        self.write(safe_text(json.dumps(result,ensure_ascii=False,indent=2))+"\n")
+
+    def execute(self,line):
+        if line in ("/quit","/exit"):
+            return False
+        if line=="/help":
+            self.write("/status, /presence, /resume TURN_UUID, /ack RESPONSE_UUID, /retry, /quit\n")
+            return True
+        if line=="/status":
+            request={"action":"status"}
+        elif line=="/presence":
+            if not self.confirm("Record explicit primary activity? [y/N] "):
+                return True
+            request={"action":"presence","idempotency_key":str(uuid4())}
+        elif line.startswith("/resume ") or line.startswith("/ack "):
+            cmd,_,value=line.partition(" ")
+            try:
+                target=str(UUID(value.strip()))
+            except ValueError:
+                self.write("Expected a valid UUID.\n")
+                return True
+            request={"action":"resume","turn_id":target} if cmd=="/resume" else {"action":"ack","response_id":target}
+            if cmd=="/ack" and not self.confirm("Acknowledge this response as delivered? [y/N] "):
+                return True
+        elif line=="/retry":
+            if self.pending_message is None:
+                self.write("No uncertain message submission in this client. Use /status or /resume.\n")
+                return True
+            request=self.pending_message
+        elif line.startswith("/"):
+            self.write("Unknown command. Use /help.\n")
+            return True
+        elif not line.strip():
+            return True
+        else:
+            if self.pending_message is not None:
+                self.write("Prior submission may have committed. Use /retry or /status before sending new text.\n")
+                return True
+            request={"action":"message","text":line,"idempotency_key":str(uuid4())}
+            self.pending_message=request
+        try:
+            result=self.send(request)
+            if request["action"]=="message":
+                # Retain exactly the same idempotency key on uncertain failure.
+                if result.get("type")=="reply" or result.get("code") in ("INVALID_REQUEST","NOT_AUTHORIZED","CONFLICT"):
+                    self.pending_message=None
+            self._render(result)
+        except (OSError,ValueError,LocalUnavailable):
+            self.write("Local request unavailable; outcome may have committed. Use /status, /resume or /retry.\n")
+        return True
+
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description="Authenticated local persona conversation")
+    parser.add_argument("--runtime-dir")
+    args=parser.parse_args(argv)
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        sys.stderr.write("Chat requires a private interactive terminal.\n")
+        return 2
+    try:
+        directory=runtime_directory(args.runtime_dir)
+        token=os.environ.get("PERSONA_APPLICATION_TOKEN")
+        if not token:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error",getpass.GetPassWarning)
+                token=getpass.getpass("Application credential: ")
+        def send(request):
+            return application_request(directory,token,request)
+        def write(value):
+            sys.stdout.write(value)
+            sys.stdout.flush()
+        def confirm(prompt):
+            return input(prompt).strip().lower()=="y"
+        client=ChatClient(send,write,confirm)
+        write("Local persona chat. /help for commands; /quit closes only this client.\n")
+        while client.execute(input("You: ")):
+            pass
+        return 0
+    except (KeyboardInterrupt,EOFError):
+        return 130
+    except (OSError,ValueError,LocalUnavailable,getpass.GetPassWarning):
+        sys.stderr.write("Local conversation unavailable. Check runtime and credential.\n")
+        return 4
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

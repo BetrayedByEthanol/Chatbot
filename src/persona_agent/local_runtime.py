@@ -1,7 +1,7 @@
 """F6a persistent local supervisor; OS-owned control, authenticated application."""
 import argparse
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass,field
 import fcntl
 import json
 import os
@@ -28,7 +28,7 @@ SCHEMA_TABLES=("persona_selection","application_sessions","operations","outbox",
 
 @dataclass(frozen=True)
 class Settings:
-    dsn:str
+    dsn:str=field(repr=False)
     model:str|None
     registry:bool
     workers:tuple[str,...]
@@ -56,7 +56,7 @@ def check_dependencies(settings,*,probe=True):
         with psycopg.connect(settings.dsn,autocommit=True,connect_timeout=3,
                              options="-c statement_timeout=3000 -c lock_timeout=1000") as conn:
             result["database"]="REACHABLE"
-            rows=conn.execute("SELECT name,to_regclass(name) IS NOT NULL FROM unnest(%s::text[]) name",
+            rows=conn.execute("SELECT name,to_regclass(name) IS NOT NULL FROM unnest(%s::text[]) AS names(name)",
                               (list(SCHEMA_TABLES),)).fetchall()
             missing=[name for name,exists in rows if not exists]
             # Detect the final F5d owner revision field as well.
@@ -160,6 +160,7 @@ class Supervisor:
         self.draining=False
         self.force=False
         self.started=time.monotonic()
+        self.shutdown=threading.Event()
 
     def _spawn(self,role):
         return subprocess.Popen([sys.executable,"-m","persona_agent.local_worker",role,str(os.getpid())],
@@ -279,6 +280,8 @@ class Supervisor:
             selector.register(app_server,selectors.EVENT_READ,self._accept_application)
             selector.register(control_server,selectors.EVENT_READ,self._accept_control)
             while True:
+                if self.shutdown.is_set():
+                    self.request_stop()
                 self.maintain()
                 if self.force:
                     break
@@ -334,8 +337,10 @@ def serve(directory,settings):
             supervisor=Supervisor(directory,lock_fd,app,settings,dependencies)
             # Signal handler only requests a cooperative drain. No process
             # cleanup is delegated to a client closing its connection.
-            signal.signal(signal.SIGTERM,lambda *_:supervisor.request_stop())
-            signal.signal(signal.SIGINT,lambda *_:supervisor.request_stop())
+            shutdown=threading.Event()
+            signal.signal(signal.SIGTERM,lambda *_:shutdown.set())
+            signal.signal(signal.SIGINT,lambda *_:shutdown.set())
+            supervisor.shutdown=shutdown
             try:
                 supervisor.serve(app_server,ctrl_server)
             finally:
@@ -365,7 +370,7 @@ def main(argv=None):
             cmd.add_argument("client",choices=("chat",))
     args=parser.parse_args(argv)
     try:
-        directory=runtime_directory(args.runtime_dir,create=args.action in ("start","restart","_serve"))
+        directory=runtime_directory(args.runtime_dir,create=args.action in ("start","restart","_serve","doctor"))
         if args.action=="_serve":
             return serve(directory,Settings.from_env(os.environ))
         if args.action=="open":
@@ -428,6 +433,11 @@ def main(argv=None):
         # Don't leave a start that appears to have failed but activates later.
         if child.poll() is None:
             child.terminate()
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=3)
         return 4
     except (OSError,ValueError,LocalUnavailable,KeyError):
         print("Local runtime unavailable or configuration invalid. Check runtime directory and dependencies.",file=sys.stderr)
