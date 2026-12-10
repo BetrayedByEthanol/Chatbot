@@ -179,3 +179,18 @@ def test_summary_usage_correlates_to_claim_and_owner_result(dsn,monkeypatch):
     trace=call(dsn,trace_operation,token.token,iid,lease.operation_id)
     assert trace["operation"]["status"]=="COMPLETED"
     assert trace["model_dispatches"]["records"][0]["input_tokens_reported"]==125
+
+
+def test_rejected_admission_is_not_an_inference_attempt(dsn,monkeypatch):
+    uid,iid=seed(dsn)
+    install_models(dsn,uid,iid,{"LONG_SUMMARY":("summary-only",)})
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",
+        lambda *a,**k:pytest.fail("rejected admission reached provider"))
+    turn=call(dsn,ingest_text,actor(uid),command(iid,text="Explain an oak tree."))
+    with pytest.raises(ModelUnavailable):
+        call(dsn,respond_to_text,actor(uid),turn.turn_id,RegistryRuntime())
+    row,=dispatch_rows(dsn,uid,iid)
+    assert row["status"]=="REJECTED" and row["usage_version"] is None
+    token=credential(dsn,uid,iid)
+    total=call(dsn,inspect_models,token.token,iid)["usage"]["total"]
+    assert total["admitted_attempts"]==0 and total["input_tokens_reported"] is None
