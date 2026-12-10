@@ -212,7 +212,7 @@ As an administrator, I want a simple local UI for configuration, state and usage
 
 ### PPA-US-160 — Review and correct private state without bypassing evidence
 
-**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Memory / Cognitive / Emotion / Privacy · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Memory / Cognitive / Emotion / Privacy · **Authority:** Planned / proposed detail · **Implementation:** F5d candidate: consented owner-qualified review, genuine-turn correction, retraction, reflection rejection, affect dismissal and pending memory erasure; actual retention processing/propagation acceptance outstanding
 
 As an authorized user or administrator, I want to review and request correction of memory, reflections and affect, so that inaccurate internal state can be resolved transparently.
 
@@ -316,3 +316,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F5c2 continuation
 
 [F5c2 safe retry and capability policy](p35-f5c2-safe-retry-capability-policy.md) records bounded US-158/161 implementation and residuals.
+
+### F5d continuation / bounded closure candidate
+
+[F5d private-state administration and closure ledger](p35-f5d-private-state-administration.md) records US-157/158/160/161 coverage and remaining gates. No formal F5 acceptance or canonical backlog promotion; F6/F7 must preserve residuals.

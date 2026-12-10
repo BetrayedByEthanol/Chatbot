@@ -29,8 +29,21 @@ class CapabilityChange(Contract):
     expected_version: int=Field(ge=0,le=2**63-2,strict=True)
 
 
-Change=Annotated[CancelTaskChange|CancelOperationChange|ResumeOperationChange|CapabilityChange,
-                 Field(discriminator="action")]
+class PrivateInvalidationChange(Contract):
+    action: Literal["RETRACT_MEMORY","REJECT_REFLECTION","DISMISS_AFFECT","REQUEST_MEMORY_ERASURE"]
+    target_id: UUID
+    expected_version: int=Field(ge=1,le=2**63-2,strict=True)
+
+
+class CorrectMemoryFromTurn(Contract):
+    action: Literal["CORRECT_MEMORY_FROM_TURN"]
+    target_id: UUID
+    expected_version: int=Field(ge=1,le=2**63-2,strict=True)
+    evidence_turn_id: UUID
+
+
+Change=Annotated[CancelTaskChange|CancelOperationChange|ResumeOperationChange|CapabilityChange
+                 |PrivateInvalidationChange|CorrectMemoryFromTurn,Field(discriminator="action")]
 CHANGE=TypeAdapter(Change)
 
 
@@ -58,7 +71,7 @@ class ReadOperationalHealth(Contract):
 
 class ReadOperationalTarget(Contract):
     action: Literal["operational_admin_read"]
-    kind: Literal["TASK","OPERATION","CAPABILITY"]
+    kind: Literal["TASK","OPERATION","CAPABILITY","MEMORY","REFLECTION","AFFECT"]
     target_id: UUID
 
 

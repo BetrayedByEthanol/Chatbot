@@ -659,6 +659,31 @@ def run_cognition(
     return result
 
 
+def _reject_reflection_in_transaction(cur,identity,change,request_id,audit):
+    """Cognition owner: withdraw exact model interpretation, never promote it."""
+    from .runtime import VersionConflict
+    uid,iid=identity.user_id,identity.instance_id
+    cur.execute("""SELECT * FROM cognitive_reflections WHERE user_id=%s AND instance_id=%s
+                   AND reflection_id=%s FOR UPDATE""",(uid,iid,change.target_id))
+    row=cur.fetchone()
+    if row is None:
+        raise PermissionDenied("reflection target unavailable")
+    if row["review_version"]!=change.expected_version or row["review_status"]!="PROPOSED":
+        raise VersionConflict("reflection review changed")
+    cur.execute("""UPDATE cognitive_reflections SET review_status='REJECTED'
+                   WHERE user_id=%s AND instance_id=%s AND reflection_id=%s
+                   RETURNING review_version""",(uid,iid,change.target_id))
+    version=cur.fetchone()["review_version"]
+    event=_event(cur,user_id=uid,instance_id=iid,conversation_id=row["conversation_id"],
+        event_type="cognition.reflection.admin.rejected.v1",source_id=identity.actor.source_id,
+        trust_level="AUTHENTICATED_USER",correlation_id=request_id,
+        detail={**audit,"reflection_id":str(change.target_id),"review_version":version})
+    cur.execute("""INSERT INTO cognitive_admin_rejections(user_id,instance_id,reflection_id,
+                   review_version,request_id,event_id) VALUES(%s,%s,%s,%s,%s,%s)""",
+                (uid,iid,change.target_id,version,request_id,event))
+    return "REJECTED",event,version
+
+
 def list_cognitive_proposals(
     connection:Connection,actor,instance_id:UUID,*,limit:int=20,
 ) -> tuple[dict,...]:
@@ -683,7 +708,7 @@ def list_cognitive_proposals(
                       r.processed_through_sequence,
                       r.created_at
                FROM cognitive_reflections r
-               WHERE r.user_id=%s AND r.instance_id=%s
+               WHERE r.user_id=%s AND r.instance_id=%s AND r.review_status='PROPOSED'
                  AND {reflection_lineage_current_sql()}
                ORDER BY r.created_at DESC,r.reflection_id LIMIT %s""",
             (actor.user_id,instance_id,limit),

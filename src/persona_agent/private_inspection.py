@@ -66,7 +66,7 @@ _SPECS={
         ("label",),"FALSE"),
     "thoughts":PrivateSpec(C.COGNITION,"cognitive_reflections","r","reflection_id","created_at",
         ("reflection_id","operation_id","conversation_id","evidence_turn_id","kind",
-         "review_status","processed_through_sequence","created_at"),
+         "review_status","review_version","processed_through_sequence","created_at"),
         ("subject","content","confidence","temporal_scope","epistemic_status"),
         "r.review_status='PROPOSED' AND "+reflection_lineage_current_sql()),
     "tasks":PrivateSpec(C.WORKFLOW,"goal_tasks","t","task_id","updated_at",
@@ -272,6 +272,7 @@ def _emotion(cur,identity,fence,now):
             "expression_semantics":"eligible acknowledged delivery; no validated affect label or playback measurement",
             "tentative_user_affect":({"label":cue["user_affect_label"],"confidence":float(cue["confidence"]),
                 "expires_at":cue["expires_at"],"source_turn_id":cue["source_turn_id"],
+                "appraisal_id":cue["appraisal_id"],"review_version":1,
                 "epistemic_status":"TENTATIVE_UNCALIBRATED"} if cue else None),
             "semantics":"simulated persona mood; user affect is a tentative owner estimate, not verified emotion"}
 

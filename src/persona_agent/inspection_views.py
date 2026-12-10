@@ -54,7 +54,7 @@ _VIEWS={
     "episodes":ViewSpec("memory_episodes","episode_id","created_at",
         "episode_id,summary_id,conversation_id,source_turn_id,source_sequence,created_at"),
     "thoughts":ViewSpec("cognitive_reflections","reflection_id","created_at",
-        "reflection_id,operation_id,conversation_id,evidence_turn_id,related_reflection_id,kind,review_status,processed_through_sequence,created_at"),
+        "reflection_id,operation_id,conversation_id,evidence_turn_id,related_reflection_id,kind,review_status,review_version,processed_through_sequence,created_at"),
     "intentions":ViewSpec("cognitive_intentions","intention_id","created_at",
         "intention_id,reflection_id,status,already_asked,expires_at,created_at"),
     "predictions":ViewSpec("cognitive_predictions","prediction_id","created_at",
