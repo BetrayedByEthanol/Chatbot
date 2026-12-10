@@ -185,6 +185,10 @@ class AuthenticatedTextApplication:
                                       "goal_admin_list","goal_admin_read","goal_admin_arbitrations"):
                     from .goal_admin import handle_goal_admin
                     return handle_goal_admin(conn,envelope.token.get_secret_value(),request)
+                if request.action in ("operational_admin_preview","operational_admin_approve",
+                                      "operational_admin_receipt","operational_admin_health","operational_admin_read"):
+                    from .operational_admin import handle_operational_admin
+                    return handle_operational_admin(conn,envelope.token.get_secret_value(),request)
                 identity=authenticate_application(conn,envelope.token.get_secret_value())
                 observe(DiagnosticCode.SESSION_AUTHENTICATED,severity=Severity.DEBUG)
                 actor=identity.actor

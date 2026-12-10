@@ -1,0 +1,300 @@
+"""Authenticated, exact cancellation and scoped operational metadata.
+
+No general worker or scheduler authority. The session is server-resolved;
+the Task and Operation owners alone perform their established transitions.
+"""
+import hashlib
+import hmac
+import json
+from datetime import datetime
+from uuid import UUID,uuid4
+
+from psycopg.errors import LockNotAvailable,DeadlockDetected
+from psycopg.rows import dict_row
+
+from .application_auth import authenticate_application
+from .conversation import _selection
+from .lifecycle import TrustedPlatformActor
+from .operational_admin_contracts import (
+    CHANGE,REQUEST,PreviewOperationalChange,ApproveOperationalChange,
+    ReadOperationalReceipt,ReadOperationalHealth,ReadOperationalTarget,
+)
+from .operation_contracts import require_idle,InvalidOperation,StaleOperation
+from .operation_control import _cancel_operation_in_transaction
+from .runtime import PermissionDenied,StaleSelection,VersionConflict,IdempotencyConflict
+from .task_state import _cancel_task_in_transaction
+from .tool_contracts import CAPABILITIES
+
+_OPERATION_COLUMNS="""operation_id,task_id,operation_type,status,version,origin,execution_policy,
+    priority_class,selection_generation,background_epoch,claim_generation,attempt_count,max_attempts,
+    eligible_at,deadline,claimed_at,lease_until,effect_class,effect_status,
+    checkpoint_ref IS NOT NULL AS has_checkpoint,result_ref IS NOT NULL AS has_result,
+    last_error IS NOT NULL AS has_error,created_at,updated_at"""
+_TASK_COLUMNS="""task_id,goal_id,status,version,executor,suspended,exclusive_only,deadline,updated_at"""
+
+
+def _public(row):
+    return {k:str(v) if isinstance(v,UUID) else v.isoformat() if isinstance(v,datetime) else v
+            for k,v in row.items()}
+
+
+def _scope(identity):
+    return identity.user_id,identity.instance_id
+
+
+def _fence(cur,identity):
+    _selection(cur,identity.actor,identity.instance_id,identity.generation,identity.conversation_id)
+
+
+def _digest(identity,request_id,change):
+    envelope={"domain":"operational-admin.v1","user_id":str(identity.user_id),
+              "instance_id":str(identity.instance_id),"session_id":str(identity.session_id),
+              "generation":identity.generation,"request_id":str(request_id),
+              "change":change.model_dump(mode="json")}
+    return hashlib.sha256(json.dumps(envelope,sort_keys=True,separators=(",",":"),
+                                     allow_nan=False).encode()).hexdigest()
+
+
+def _target(cur,identity,kind,target_id):
+    # Fixed projections; never serialize private action descriptions, input,
+    # worker identity, result/error/checkpoint content, or authorization secrets.
+    table,columns,key=(("goal_tasks",_TASK_COLUMNS,"task_id") if kind=="TASK"
+                       else ("operations",_OPERATION_COLUMNS,"operation_id"))
+    cur.execute(f"""SELECT {columns} FROM {table}
+                    WHERE user_id=%s AND instance_id=%s AND {key}=%s""",
+                (*_scope(identity),target_id))
+    row=cur.fetchone()
+    if row is None:
+        raise PermissionDenied("operational target unavailable")
+    return row
+
+
+def _kind(action):
+    return "TASK" if action=="CANCEL_TASK" else "OPERATION"
+
+
+def _pending(cur,identity,request_id,*,lock=False):
+    cur.execute("""SELECT * FROM operational_admin_approvals
+                   WHERE user_id=%s AND instance_id=%s AND request_id=%s"""
+                + (" FOR UPDATE" if lock else ""),(*_scope(identity),request_id))
+    row=cur.fetchone()
+    if row is None or row["session_id"]!=identity.session_id or row["selection_generation"]!=identity.generation:
+        raise PermissionDenied("operational approval unavailable")
+    return row
+
+
+def _receipt(cur,identity,row,*,replayed=False):
+    target=_target(cur,identity,_kind(row["action"]),row["target_id"])
+    _fence(cur,identity)
+    return {"type":"operational_admin_receipt","request_id":str(row["request_id"]),
+            "action":row["action"],"target_id":str(row["target_id"]),
+            "result_version":row["result_version"],"result_status":row["result_status"],
+            "current_version":target["version"],"current_status":target["status"],
+            "event_id":str(row["event_id"]),"approved_at":row["approved_at"].isoformat(),
+            "approval_source":"AUTHENTICATED_APPLICATION","replayed":replayed,
+            "execution_authorized":False,
+            "operation_stop_confirmed":row["action"]=="CANCEL_OPERATION" and target["status"]=="CANCELLED"}
+
+
+def _preview(cur,identity,request):
+    change=request.change
+    target=_target(cur,identity,_kind(change.action),change.target_id)
+    digest=_digest(identity,request.request_id,change)
+    cur.execute("""INSERT INTO operational_admin_approvals(user_id,instance_id,request_id,session_id,
+                   session_conversation_id,selection_generation,action,target_id,expected_version,
+                   approval_sha256,expires_at)
+                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+interval '15 minutes')
+                   ON CONFLICT(user_id,instance_id,request_id) DO NOTHING""",
+                (*_scope(identity),request.request_id,identity.session_id,identity.conversation_id,
+                 identity.generation,change.action,change.target_id,change.expected_version,digest))
+    row=_pending(cur,identity,request.request_id,lock=True)
+    if row["approval_sha256"]!=digest:
+        raise IdempotencyConflict("operational preview request reused")
+    if row["approved_at"] is not None:
+        return _receipt(cur,identity,row,replayed=True)
+    cur.execute("SELECT clock_timestamp() AS now")
+    if cur.fetchone()["now"]>=row["expires_at"]:
+        raise PermissionDenied("operational preview expired")
+    _fence(cur,identity)
+    return {"type":"operational_admin_preview","request_id":str(request.request_id),
+            "change":change.model_dump(mode="json"),"target":_public(target),
+            "approval_sha256":digest,"expires_at":row["expires_at"].isoformat(),
+            "status":"PENDING","expected_version_matches":target["version"]==change.expected_version,
+            "owner_validation":"PENDING_APPROVAL","execution_authorized":False,
+            "semantics":("TASK_STATE_ONLY; linked operations require separate cancellation"
+                         if change.action=="CANCEL_TASK" else
+                         "STOP_REQUEST; dispatched external effect requires reconciliation")}
+
+
+def _approve(cur,identity,request):
+    row=_pending(cur,identity,request.request_id,lock=True)
+    if not hmac.compare_digest(row["approval_sha256"],request.approval_sha256):
+        raise PermissionDenied("exact operational approval required")
+    if row["approved_at"] is not None:
+        return _receipt(cur,identity,row,replayed=True)
+    change=CHANGE.validate_python({k:row[k] for k in ("action","target_id","expected_version")})
+    if _digest(identity,request.request_id,change)!=row["approval_sha256"]:
+        raise PermissionDenied("operational approval content mismatch")
+    cur.execute("SELECT clock_timestamp() AS now")
+    if cur.fetchone()["now"]>=row["expires_at"]:
+        raise PermissionDenied("operational preview expired")
+    audit={"admin_approval_id":str(request.request_id),"approval_sha256":row["approval_sha256"],
+           "approval_source":"AUTHENTICATED_APPLICATION","expected_version":change.expected_version,
+           "execution_authorized":False}
+    if change.action=="CANCEL_TASK":
+        result=_cancel_task_in_transaction(cur,identity.actor,identity.instance_id,
+            change.target_id,change.expected_version,request.request_id,
+            source_detail=audit,administrative=True)
+        status,event,version="CANCELLED",result.event_id,result.version
+    else:
+        status,event,version=_cancel_operation_in_transaction(cur,identity.actor,identity.instance_id,
+            change.target_id,change.expected_version,audit=audit)
+        status=status.value
+    # Revalidate live session and clock after every potentially blocking owner lock.
+    _fence(cur,identity)
+    cur.execute("""UPDATE operational_admin_approvals SET approved_at=clock_timestamp(),
+                   result_version=%s,result_status=%s,event_id=%s
+                   WHERE user_id=%s AND instance_id=%s AND request_id=%s
+                     AND approved_at IS NULL AND expires_at>clock_timestamp() RETURNING *""",
+                (version,status,event,*_scope(identity),request.request_id))
+    committed=cur.fetchone()
+    if committed is None:
+        raise PermissionDenied("operational preview expired")
+    return _receipt(cur,identity,committed)
+
+
+def _health(cur,identity,limit):
+    scope=_scope(identity)
+    cur.execute("""SELECT status,count(*) AS count FROM operations
+                   WHERE user_id=%s AND instance_id=%s GROUP BY status ORDER BY status""",scope)
+    counts={r["status"]:r["count"] for r in cur.fetchall()}
+    cur.execute(f"""SELECT {_OPERATION_COLUMNS} FROM operations
+                    WHERE user_id=%s AND instance_id=%s ORDER BY updated_at DESC,operation_id LIMIT %s""",
+                (*scope,limit+1))
+    rows=cur.fetchall()
+    cur.execute("""SELECT resource_key,count(*) AS reservations,sum(units)::bigint AS reserved_units
+                   FROM operation_resource_reservations r JOIN operations o USING(operation_id)
+                   WHERE o.user_id=%s AND o.instance_id=%s GROUP BY resource_key
+                   ORDER BY resource_key LIMIT 101""",scope)
+    resources=cur.fetchall()
+    cur.execute("""SELECT count(*) FILTER(WHERE lease_until>clock_timestamp()) AS live_leases,
+                          count(*) FILTER(WHERE lease_until<=clock_timestamp()) AS expired_leases
+                   FROM operations WHERE user_id=%s AND instance_id=%s
+                     AND status IN ('RUNNING','CANCEL_REQUESTED','SUSPEND_REQUESTED')""",scope)
+    leases=cur.fetchone()
+    cur.execute("""SELECT p.background_epoch,p.selection_generation,p.status,p.preparation_stage,
+                   p.preparation_updated_at,c.checked_tasks,c.eligible_tasks,c.blocked_tasks,c.review_tasks
+                   FROM background_preparation_epochs p LEFT JOIN background_alignment_certificates c
+                     ON c.user_id=p.user_id AND c.instance_id=p.instance_id AND c.background_epoch=p.background_epoch
+                   WHERE p.user_id=%s AND p.instance_id=%s ORDER BY p.background_epoch DESC LIMIT 1""",scope)
+    preparation=cur.fetchone()
+    return {"type":"operational_admin_health","instance_id":str(identity.instance_id),
+            "mode":"FOREGROUND","generation":identity.generation,"operation_counts":counts,
+            "operations":{"records":[_public(r) for r in rows[:limit]],"truncated":len(rows)>limit},
+            "leases":dict(leases),"worker_liveness":"NOT_PROBED",
+            "instance_resource_reservations":{"records":[dict(r) for r in resources[:100]],
+                                              "truncated":len(resources)>100},
+            "latest_background_preparation":_public(preparation) if preparation else None,
+            "registered_conversation_tools":[{"capability":v.name,"mode":v.mode.value,
+                "effect_class":v.effect_class,"resource_key":v.resource_key,
+                "requires_authenticated_user":v.requires_authenticated_user,
+                "dispatch_authorized":False} for v in CAPABILITIES.values()],
+            "semantics":"Scoped stored metadata; no worker probe, global pool usage or admission grant."}
+
+
+def _read(cur,identity,request):
+    result={"type":"operational_admin_target","kind":request.kind,
+            "target":_public(_target(cur,identity,request.kind,request.target_id)),
+            "execution_authorized":False}
+    if request.kind=="TASK":
+        cur.execute(f"""SELECT {_OPERATION_COLUMNS} FROM operations WHERE user_id=%s
+                       AND instance_id=%s AND task_id=%s ORDER BY updated_at DESC,operation_id LIMIT 51""",
+                    (*_scope(identity),request.target_id))
+        rows=cur.fetchall()
+        result["linked_operations"]={"records":[_public(r) for r in rows[:50]],"truncated":len(rows)>50}
+    else:
+        cur.execute("""SELECT d.depends_on_id,o.status,o.version FROM operation_dependencies d
+                       JOIN operations o ON o.operation_id=d.depends_on_id
+                       WHERE d.operation_id=%s AND o.user_id=%s AND o.instance_id=%s
+                       ORDER BY d.depends_on_id LIMIT 101""",(request.target_id,*_scope(identity)))
+        rows=cur.fetchall()
+        result["dependencies"]={"records":[_public(r) for r in rows[:100]],"truncated":len(rows)>100}
+    return result
+
+
+def _handle(connection,identity,request):
+    with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
+        # Contain administrative lock contention; never hold across I/O.
+        cur.execute("SET LOCAL lock_timeout='2s'")
+        cur.execute("SET LOCAL statement_timeout='5s'")
+        _fence(cur,identity)
+        if request.action=="operational_admin_preview":
+            return _preview(cur,identity,request)
+        if request.action=="operational_admin_approve":
+            return _approve(cur,identity,request)
+        if request.action=="operational_admin_receipt":
+            row=_pending(cur,identity,request.request_id)
+            if row["approved_at"] is not None:
+                return _receipt(cur,identity,row)
+            cur.execute("SELECT clock_timestamp() AS now")
+            result={"type":"operational_admin_receipt","request_id":str(request.request_id),
+                    "status":"EXPIRED" if cur.fetchone()["now"]>=row["expires_at"] else "PENDING",
+                    "execution_authorized":False}
+        elif request.action=="operational_admin_health":
+            result=_health(cur,identity,request.limit)
+        elif request.action=="operational_admin_read":
+            result=_read(cur,identity,request)
+        else:
+            raise PermissionDenied("unsupported operational administration request")
+        _fence(cur,identity)
+        return result
+
+
+def handle_operational_admin(connection,token,request):
+    require_idle(connection)
+    if type(request) not in (PreviewOperationalChange,ApproveOperationalChange,ReadOperationalReceipt,
+                             ReadOperationalHealth,ReadOperationalTarget):
+        raise PermissionDenied("unsupported operational administration request")
+    request=REQUEST.validate_json(request.model_dump_json())
+    identity=authenticate_application(connection,token)
+    try:
+        return _handle(connection,identity,request)
+    except (PermissionDenied,StaleSelection,VersionConflict,IdempotencyConflict,
+            InvalidOperation,StaleOperation,LockNotAvailable,DeadlockDetected) as exc:
+        # No partial owner mutation survives. Attribute only an authenticated session.
+        reason=("NOT_AUTHORIZED" if isinstance(exc,(PermissionDenied,StaleSelection))
+                else "INELIGIBLE" if isinstance(exc,InvalidOperation) else "CONFLICT")
+        with connection.transaction(),connection.cursor() as cur:
+            cur.execute("SET LOCAL lock_timeout='2s'")
+            cur.execute("SET LOCAL statement_timeout='5s'")
+            cur.execute("""INSERT INTO operational_admin_denials(denial_id,user_id,instance_id,
+                           session_id,session_conversation_id,selection_generation,action,request_id,reason)
+                           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                        (uuid4(),*_scope(identity),identity.session_id,identity.conversation_id,
+                         identity.generation,request.action,getattr(request,"request_id",None),reason))
+        if reason=="NOT_AUTHORIZED":
+            raise PermissionDenied("operational action unavailable") from exc
+        raise VersionConflict("operational action ineligible or changed") from exc
+
+
+def purge_expired_operational_previews(connection,actor,instance_id,*,limit=100):
+    require_idle(connection)
+    if type(actor) is not TrustedPlatformActor or actor.source_id!="operational.admin.maintenance":
+        raise PermissionDenied("trusted operational maintenance required")
+    if type(instance_id) is not UUID or type(limit) is not int or not 1<=limit<=100:
+        raise ValueError("invalid operational maintenance bound")
+    with connection.transaction(),connection.cursor() as cur:
+        cur.execute("SELECT 1 FROM persona_instances WHERE user_id=%s AND id=%s",(actor.user_id,instance_id))
+        if cur.fetchone() is None:
+            raise PermissionDenied("operational maintenance scope unavailable")
+        cur.execute("""WITH expired AS (
+                         SELECT a.user_id,a.instance_id,a.request_id
+                         FROM operational_admin_approvals a JOIN application_sessions s USING(session_id)
+                         WHERE a.user_id=%s AND a.instance_id=%s AND a.approved_at IS NULL
+                           AND a.expires_at<=clock_timestamp()
+                           AND (s.revoked_at IS NOT NULL OR s.expires_at<=clock_timestamp())
+                         ORDER BY a.expires_at,a.request_id LIMIT %s FOR UPDATE OF a SKIP LOCKED
+                       ) DELETE FROM operational_admin_approvals a USING expired e
+                         WHERE (a.user_id,a.instance_id,a.request_id)=(e.user_id,e.instance_id,e.request_id)
+                         RETURNING a.request_id""",(actor.user_id,instance_id,limit))
+        return len(cur.fetchall())
