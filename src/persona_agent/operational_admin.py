@@ -27,7 +27,7 @@ from .task_state import _cancel_task_in_transaction
 from .tool_contracts import CAPABILITIES
 
 _OPERATION_COLUMNS="""operation_id,task_id,operation_type,status,version,origin,execution_policy,
-    priority_class,selection_generation,background_epoch,claim_generation,attempt_count,max_attempts,capability_policy_revision,
+    priority_class,selection_generation,background_epoch,claim_generation,attempt_count,max_attempts,capability_policy_revision,underlying_capability_revision,
     eligible_at,deadline,claimed_at,lease_until,effect_class,effect_status,
     checkpoint_ref IS NOT NULL AS has_checkpoint,result_ref IS NOT NULL AS has_result,
     last_error IS NOT NULL AS has_error,created_at,updated_at"""

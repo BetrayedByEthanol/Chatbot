@@ -321,10 +321,6 @@ def fail_operation(
                 return Status.OUTCOME_UNKNOWN
             status=("FAILED" if row["attempt_count"]>=row["max_attempts"]
                     else "RETRY_WAIT")
-            try:
-                require_operation_capability(cursor,row)
-            except PermissionDenied:
-                status="BLOCKED"
             # GOAL/P2 read-only AGENT recovery is P0-owned; caller-provided
             # zero/short delays cannot cause unbounded hot-loop retries.
             if (status=="RETRY_WAIT"
@@ -332,6 +328,10 @@ def fail_operation(
                 and row["origin"]=="GOAL" and row["priority_class"]=="P2"):
                 delay_seconds=_background_readonly_retry_seconds(row["attempt_count"])
             release_resources(cursor,row)
+            try:
+                require_operation_capability(cursor,row)
+            except PermissionDenied:
+                status="BLOCKED"
             # Pool locks may have blocked past lease, timeout or deadline.
             # Rejecting the worker rolls back the resource release entirely;
             # recovery then decides whether the work is retryable or failed.
@@ -603,8 +603,13 @@ def resume_suspended(
 
 def _resume_suspended_in_transaction(cursor,actor,operation_id,*,instance_id=None,
                                      expected_version=None,audit=None):
-    row=lock_operation(cursor,operation_id)
-    if row["user_id"]!=actor.user_id or (instance_id is not None and row["instance_id"]!=instance_id):
+    if instance_id is None:
+        row=lock_operation(cursor,operation_id)
+    else:
+        cursor.execute("""SELECT * FROM operations WHERE operation_id=%s AND user_id=%s
+                          AND instance_id=%s FOR UPDATE""",(operation_id,actor.user_id,instance_id))
+        row=cursor.fetchone()
+    if row is None or row["user_id"]!=actor.user_id:
         raise PermissionDenied("operation outside authenticated user scope")
     if expected_version is not None and row["version"]!=expected_version:
         raise StaleOperation("operation version changed")
@@ -987,6 +992,11 @@ def reap_stale_operations(connection: Connection, *, limit: int=100) -> int:
                                WHERE cp.user_id=o.user_id AND cp.instance_id=o.instance_id
                                  AND cp.capability=o.operation_type
                                  AND (NOT cp.enabled OR cp.revision<>o.capability_policy_revision))
+                    OR (o.operation_type='procedure.agent.text.statistics.v1'
+                        AND EXISTS (SELECT 1 FROM operational_capability_policy cp
+                                    WHERE cp.user_id=o.user_id AND cp.instance_id=o.instance_id
+                                      AND cp.capability='text.statistics.v1'
+                                      AND (NOT cp.enabled OR cp.revision<>o.underlying_capability_revision)))
                     OR (o.deadline IS NOT NULL AND o.deadline <= clock_timestamp())
                     OR s.instance_id IS DISTINCT FROM o.instance_id
                     OR s.generation IS DISTINCT FROM o.selection_generation

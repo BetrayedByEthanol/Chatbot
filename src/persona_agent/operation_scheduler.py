@@ -26,7 +26,7 @@ from .runtime import (
     _fingerprint,
 )
 from .tool_contracts import PROCEDURE_AGENT_OPERATION, SLOW_TOOL, RESOURCE_KEY
-from .capability_policy import admission_revision,require_operation_capability
+from .capability_policy import admission_revisions,require_operation_capability
 from .external_research_contracts import RESEARCH_OPERATION,RESEARCH_OPERATIONS
 from .procedure_agent_gate import (
     require_procedure_agent_gate,require_execution_goal_dependencies,
@@ -422,7 +422,8 @@ def enqueue_operation(
                 from .external_research_gate import require_external_evidence
                 require_external_evidence(cur,external_stage)
 
-            capability_revision=admission_revision(cur,actor.user_id,command.instance_id,command.operation_type)
+            capability_revision,underlying_revision=admission_revisions(
+                cur,actor.user_id,command.instance_id,command.operation_type)
             cur.execute(
                 """
                 INSERT INTO operations (
@@ -430,10 +431,10 @@ def enqueue_operation(
                     execution_policy,priority_class,eligible_at,deadline,
                     timeout_seconds,max_attempts,selection_generation,
                     background_epoch,effect_class,request_fingerprint,source_id,
-                    idempotency_key,input_versions,concurrency_group,task_id,capability_policy_revision
+                    idempotency_key,input_versions,concurrency_group,task_id,capability_policy_revision,underlying_capability_revision
                 ) VALUES (
                     %s,%s,%s,%s,%s,%s,%s,coalesce(%s,clock_timestamp()),%s,
-                    %s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s
+                    %s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s
                 )
                 RETURNING *
                 """,
@@ -446,7 +447,7 @@ def enqueue_operation(
                     admitted_background_epoch,command.effect_class.value,
                     fingerprint,actor.source_id,
                     command.idempotency_key,json.dumps(command.input_versions),
-                    command.concurrency_group,command.task_id,capability_revision,
+                    command.concurrency_group,command.task_id,capability_revision,underlying_revision,
                 ),
             )
             operation=cur.fetchone()

@@ -43,3 +43,6 @@ CREATE TABLE operational_capability_policy (
 );
 ALTER TABLE operations ADD COLUMN capability_policy_revision bigint NOT NULL DEFAULT 0
     CHECK(capability_policy_revision>=0);
+-- The Procedure route also depends on the underlying registered text tool.
+ALTER TABLE operations ADD COLUMN underlying_capability_revision bigint NOT NULL DEFAULT 0
+    CHECK(underlying_capability_revision>=0);

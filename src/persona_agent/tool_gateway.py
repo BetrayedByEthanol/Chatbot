@@ -29,7 +29,7 @@ from .operation_contracts import (
 )
 from .operation_scheduler import claim_operation, enqueue_operation
 from .operation_control import complete_operation, fail_operation,acknowledge_cancel
-from .capability_policy import require_enabled,require_operation_capability
+from .capability_policy import require_enabled,require_operation_capability,CapabilityRestricted
 from .runtime import IdempotencyConflict, PermissionDenied, StaleSelection
 from .response_decisions import explicit_analysis_payload
 from .workflow_evidence import lock_scope,source_current
@@ -368,7 +368,7 @@ def run_one_text_tool(
             connection,lease,
             result_ref=_result_ref(lease.operation_id,lease.claim_generation),
         )
-    except (PermissionDenied,StaleOperation):
+    except CapabilityRestricted:
         _settle_text_tool_failure(connection,lease,"tool authorization changed during execution")
     return lease
 
@@ -408,6 +408,8 @@ def _read_outcome(cur, row) -> _ToolOutcome | None:
         return _ToolOutcome("FAILED","The text analysis failed; I don't have a result.")
     if op["status"]=="CANCELLED":
         return _ToolOutcome("CANCELLED","The text analysis was cancelled.")
+    if op["status"]=="BLOCKED":
+        return _ToolOutcome("UNAVAILABLE","The text analysis is blocked; I don't have a verified result.")
     if op["status"]!="COMPLETED":
         return None
     text=op["result_text"]

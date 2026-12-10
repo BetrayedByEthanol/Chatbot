@@ -13,6 +13,10 @@ OPERATION_CAPABILITIES=(SLOW_TOOL,PROCEDURE_AGENT_OPERATION,*RESEARCH_OPERATIONS
 MANAGED_CAPABILITIES=(TIME_TOOL,*OPERATION_CAPABILITIES)
 
 
+class CapabilityRestricted(PermissionDenied):
+    """Registered tool disabled or its admitted revision has been retired."""
+
+
 def capability_id(name):
     if name not in MANAGED_CAPABILITIES:
         raise ValueError("unregistered managed capability")
@@ -48,22 +52,26 @@ def require_enabled(cur,uid,iid,name):
     _lock(cur,uid,iid,name)
     row=policy(cur,uid,iid,name)
     if row["status"]!="ENABLED":
-        raise PermissionDenied("registered capability disabled")
+        raise CapabilityRestricted("registered capability disabled")
     return row["version"]
 
 
-def admission_revision(cur,uid,iid,operation_type):
+def admission_revisions(cur,uid,iid,operation_type):
     if operation_type not in OPERATION_CAPABILITIES:
-        return 0
-    return require_enabled(cur,uid,iid,operation_type)
+        return 0,0
+    # Fixed order across every gate: Procedure route then shared tool.
+    revision=require_enabled(cur,uid,iid,operation_type)
+    underlying=(require_enabled(cur,uid,iid,SLOW_TOOL)
+                if operation_type==PROCEDURE_AGENT_OPERATION else 0)
+    return revision,underlying
 
 
 def require_operation_capability(cur,row):
     name=row["operation_type"]
     if name in OPERATION_CAPABILITIES:
-        revision=require_enabled(cur,row["user_id"],row["instance_id"],name)
-        if revision!=row["capability_policy_revision"]:
-            raise PermissionDenied("operation capability approval revision retired")
+        revisions=admission_revisions(cur,row["user_id"],row["instance_id"],name)
+        if revisions!=(row["capability_policy_revision"],row["underlying_capability_revision"]):
+            raise CapabilityRestricted("operation capability approval revision retired")
 
 
 def set_capability_in_transaction(cur,actor,iid,target_id,expected_version,enabled,request_id,audit):
