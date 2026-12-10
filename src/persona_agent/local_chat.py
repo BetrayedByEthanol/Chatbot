@@ -40,7 +40,7 @@ class ChatClient:
         if line in ("/quit","/exit"):
             return False
         if line=="/help":
-            self.write("/status, /presence, /resume TURN_UUID, /ack RESPONSE_UUID, /retry, /quit\n")
+            self.write("/status, /presence, /resume TURN_UUID, /ack RESPONSE_UUID, /retry, /forget-pending, /quit\n")
             return True
         if line=="/status":
             request={"action":"status"}
@@ -58,6 +58,11 @@ class ChatClient:
             request={"action":"resume","turn_id":target} if cmd=="/resume" else {"action":"ack","response_id":target}
             if cmd=="/ack" and not self.confirm("Acknowledge this response as delivered? [y/N] "):
                 return True
+        elif line=="/forget-pending":
+            if self.pending_message is not None and self.confirm(
+                    "Forget the local retry key? This does not cancel or erase a committed message. [y/N] "):
+                self.pending_message=None
+            return True
         elif line=="/retry":
             if self.pending_message is None:
                 self.write("No uncertain message submission in this client. Use /status or /resume.\n")

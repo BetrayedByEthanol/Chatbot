@@ -255,3 +255,38 @@ def test_schema_feature_probe_without_model_dispatch(dsn):
     assert report["database"]=="REACHABLE"
     assert report["schema"]=="FEATURE_SENTINELS_PRESENT"
     assert report["provider"]=="REGISTRY_OWNER_PROBE_REQUIRED"
+
+
+def test_worker_inherited_lock_prevents_replacement_until_exit(local_dir):
+    import subprocess
+    import sys
+    fd=_lock(local_dir)
+    child=None
+    try:
+        # Use a real child and pass exactly the same inherited descriptor
+        # as the production worker launcher; no database or provider.
+        child=subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"],
+                               pass_fds=(fd,),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        os.close(fd)
+        fd=None
+        with pytest.raises(BlockingIOError):
+            _lock(local_dir)
+        child.terminate()
+        child.wait(timeout=5)
+        new=_lock(local_dir)
+        os.close(new)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+
+
+def test_service_environment_does_not_inherit_client_bearers():
+    from persona_agent.local_runtime import service_environment
+    source={"PERSONA_APPLICATION_TOKEN":"private-user-token",
+            "PERSONA_INSPECTION_TOKEN":"private-inspection-token",
+            "PERSONA_APPLICATION_DSN":"operator-db"}
+    assert service_environment(source)=={"PERSONA_APPLICATION_DSN":"operator-db"}
+    assert len(source)==3

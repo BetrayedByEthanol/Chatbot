@@ -95,6 +95,13 @@ def check_dependencies(settings,*,probe=True):
     return result
 
 
+def service_environment(env):
+    # Application and inspection bearers belong only to clients, not the
+    # runtime and child processes. Keep operator DB/provider configuration.
+    return {k:v for k,v in env.items() if k not in (
+        "PERSONA_APPLICATION_TOKEN","PERSONA_INSPECTION_TOKEN")}
+
+
 def _ready(report):
     return (report["database"]=="REACHABLE" and report["schema"]=="FEATURE_SENTINELS_PRESENT"
             and report["provider"] in ("MODELS_LISTED","REGISTRY_OWNER_PROBE_REQUIRED"))
@@ -165,7 +172,7 @@ class Supervisor:
     def _spawn(self,role):
         return subprocess.Popen([sys.executable,"-m","persona_agent.local_worker",role,str(os.getpid())],
             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-            pass_fds=(self.lock_fd,),close_fds=True)
+            pass_fds=(self.lock_fd,),close_fds=True,env=service_environment(os.environ))
 
     def maintain(self):
         if self.draining:
@@ -240,6 +247,10 @@ class Supervisor:
                 with peer:
                     peer.settimeout(.1)
                     try:
+                        # Consume one bounded request before closing so a
+                        # normal client receives the rejection, not EPIPE.
+                        with peer.makefile("rb") as reader:
+                            reader.readline(MAX_REQUEST+1)
                         _send(peer,{"type":"error","code":"DRAINING" if self.draining else "BUSY"})
                     except OSError:
                         pass
@@ -384,7 +395,18 @@ def main(argv=None):
             print(json.dumps(control(directory,"status"),indent=2))
             return 0
         if args.action in ("stop","restart"):
-            print(json.dumps(control(directory,"force-stop" if args.force else "stop"),indent=2))
+            try:
+                stopping=control(directory,"force-stop" if args.force else "stop")
+            except (OSError,LocalUnavailable):
+                if args.action!="restart":
+                    raise
+                # A stopped deployment can be restarted; an orphaned child
+                # retaining the ownership lock must finish before replacement.
+                fd=_lock(directory)
+                os.close(fd)
+                stopping=None
+            if stopping is not None:
+                print(json.dumps(stopping,indent=2))
             deadline=time.monotonic()+10
             while time.monotonic()<deadline:
                 try:
@@ -418,7 +440,8 @@ def main(argv=None):
             return 4
         child=subprocess.Popen([sys.executable,"-m","persona_agent.local_runtime",
             "--runtime-dir",str(directory),"_serve"],start_new_session=True,
-            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,close_fds=True)
+            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+            close_fds=True,env=service_environment(os.environ))
         deadline=time.monotonic()+12
         while time.monotonic()<deadline:
             try:

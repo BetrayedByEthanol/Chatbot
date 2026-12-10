@@ -18,23 +18,23 @@ class LocalUnavailable(Exception):
 def runtime_directory(value=None,*,create=False):
     if not hasattr(os,"getuid") or not hasattr(socket,"AF_UNIX") or not hasattr(socket,"SO_PEERCRED"):
         raise LocalUnavailable("Linux local transport required")
-    path=Path(value or os.environ.get("PERSONA_RUNTIME_DIR") or
-              (Path(os.environ.get("XDG_RUNTIME_DIR",f"/tmp/persona-{os.getuid()}"))/"persona-local"
-               if os.environ.get("XDG_RUNTIME_DIR") else f"/tmp/persona-local-{os.getuid()}"))
-    if not path.is_absolute() or len(os.fsencode(path/APP_SOCKET))>=104:
+    xdg=os.environ.get("XDG_RUNTIME_DIR")
+    default=Path(xdg)/"persona-local" if xdg else Path(f"/tmp/persona-local-{os.getuid()}")
+    path=Path(value or os.environ.get("PERSONA_RUNTIME_DIR") or default)
+    if not path.is_absolute() or ".." in path.parts or len(os.fsencode(path/APP_SOCKET))>=104:
         raise LocalUnavailable("runtime directory must be a short absolute path")
-    if create:
-        path.mkdir(mode=0o700,exist_ok=True)
-    s=path.lstat()
-    if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode&0o077:
-        raise LocalUnavailable("runtime directory must be a private owned directory")
-    # Reject symlinked ancestors and group/world-writable non-sticky ancestors.
-    # Sticky /tmp is allowed; the runtime directory itself is private.
+    # Validate ancestry before even creating a directory. Sticky /tmp is
+    # allowed; the runtime directory itself must be private and owned.
     for parent in path.parents:
         p=parent.lstat()
         if not stat.S_ISDIR(p.st_mode) or p.st_uid not in (0,os.getuid()) or (
                 p.st_mode&0o022 and not p.st_mode&stat.S_ISVTX):
             raise LocalUnavailable("unsafe runtime directory ancestry")
+    if create:
+        path.mkdir(mode=0o700,exist_ok=True)
+    s=path.lstat()
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode&0o077:
+        raise LocalUnavailable("runtime directory must be a private owned directory")
     return path
 
 
