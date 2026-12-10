@@ -331,6 +331,16 @@ def test_live_registered_conversation(dsn):
     uid,iid=seed(dsn)
     model=os.environ["P35_F3A_MODEL"]
     install_models(dsn,uid,iid,{"CONVERSATION":(model,)})
+    # F4d: exercise configured admission against the real provider, not
+    # only a synthetic transport. This is a request limit, not a measured
+    # token or hardware capacity claim.
+    from persona_agent.budget_contracts import BudgetRule,BudgetSpec,ReplaceBudgets
+    from persona_agent.execution_budgets import replace_budgets,BUDGET_OPERATOR
+    from persona_agent.lifecycle import TrustedPlatformActor
+    call(dsn,replace_budgets,TrustedPlatformActor(user_id=uid,source_id=BUDGET_OPERATOR),
+         ReplaceBudgets(instance_id=iid,request_id=uuid4(),expected_revision=0,
+           spec=BudgetSpec(rules=(BudgetRule(scope="INSTANCE",target_id=iid,
+               metric="REQUESTS",window_seconds=2678400,hard_limit=1,p0_reserved=1),))))
     turn=call(dsn,ingest_text,actor(uid),command(iid,text="Reply with one short greeting."))
     reply=call(dsn,respond_to_text,actor(uid),turn.turn_id,RegistryRuntime())
     assert reply.model_id==model and reply.text
@@ -340,6 +350,20 @@ def test_live_registered_conversation(dsn):
     # The real nonstreaming Ollama response should report generated tokens.
     assert rows[0]["usage_version"]==1 and rows[0]["invocation_duration_ms"]>=0
     assert rows[0]["output_tokens_reported"] is not None and rows[0]["output_tokens_reported"]>0
+    allocation=rows[0]["context_allocation"]
+    assert sum(allocation["categories"].values())==rows[0]["context_chars"]
+    assert rows[0]["priority_class"]=="P0" and rows[0]["budget_policy_revision"]==1
+    token=credential(dsn,uid,iid)
+    from persona_agent.execution_budgets import inspect_budgets
+    budgets=call(dsn,inspect_budgets,token.token,iid)
+    assert budgets["rules"][0]["hard_remaining"]==0
+    assert budgets["rules"][0]["instance_totals"]["output_tokens_reported"]==rows[0]["output_tokens_reported"]
+    denied=call(dsn,ingest_text,actor(uid),command(iid,text="Explain oak trees."))
+    with pytest.raises(ModelUnavailable,match="budget"):
+        call(dsn,respond_to_text,actor(uid),denied.turn_id,RegistryRuntime())
+    rows=dispatch_rows(dsn,uid,iid)
+    assert [r["status"] for r in rows]==["SUCCEEDED","REJECTED"]
+    assert rows[1]["reason"]=="BUDGET" and rows[1]["usage_version"] is None
 
 
 @pytest.mark.parametrize("propose",[False,True])
