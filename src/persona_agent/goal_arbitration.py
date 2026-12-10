@@ -77,17 +77,22 @@ def set_goal_arbitration(connection:Connection,actor:TrustedActor,
     if type(command) is not SetGoalArbitrationCommand:
         raise TypeError("expected validated Goal arbitration command")
 
-    def apply(cur,who,cmd,receipt):
-        uid,iid=who.user_id,cmd.instance_id
-        _graph_lock(cur,who,iid)
-        left,right=sorted((cmd.goal_id,cmd.other_goal_id))
-        goals={gid:_goal(cur,who,iid,gid) for gid in (left,right)}
-        _version(goals[cmd.goal_id],cmd.expected_goal_version)
-        _version(goals[cmd.other_goal_id],cmd.expected_other_goal_version)
-        if not all(_root(g) for g in goals.values()):
-            raise VersionConflict("arbitration requires independently approved root Goals")
-        if cmd.decision!="RESOLVED" and any(g["status"] not in ("ACTIVE","PAUSED") for g in goals.values()):
-            raise VersionConflict("arbitration requires ongoing Goals")
+    return _command(connection,actor,command,"goal.arbitration.set.v1",_apply_arbitration)
+
+
+def _apply_arbitration(cur,who,cmd,receipt,*,admin_approval=None):
+    """Shared Goal owner transaction; admin caller has already fenced exact approval."""
+    uid,iid=who.user_id,cmd.instance_id
+    _graph_lock(cur,who,iid)
+    left,right=sorted((cmd.goal_id,cmd.other_goal_id))
+    goals={gid:_goal(cur,who,iid,gid) for gid in (left,right)}
+    _version(goals[cmd.goal_id],cmd.expected_goal_version)
+    _version(goals[cmd.other_goal_id],cmd.expected_other_goal_version)
+    if not all(_root(g) for g in goals.values()):
+        raise VersionConflict("arbitration requires independently approved root Goals")
+    if cmd.decision!="RESOLVED" and any(g["status"] not in ("ACTIVE","PAUSED") for g in goals.values()):
+        raise VersionConflict("arbitration requires ongoing Goals")
+    if admin_approval is None:
         cur.execute(
             """SELECT count(*) AS n FROM conversation_turns
                WHERE user_id=%s AND instance_id=%s AND conversation_id=%s
@@ -96,74 +101,83 @@ def set_goal_arbitration(connection:Connection,actor:TrustedActor,
              cmd.expected_generation))
         if cur.fetchone()["n"]!=2:
             raise PermissionDenied("arbitration approval generation changed")
-        aid=uuid5(NAMESPACE_URL,f"persona-agent/goal-arbitration/{uid}/{iid}/{left}/{right}/{cmd.conflict_kind}")
-        cur.execute(
-            """SELECT * FROM goal_arbitrations WHERE arbitration_id=%s
-               AND user_id=%s AND instance_id=%s FOR UPDATE""",(aid,uid,iid))
-        prior=cur.fetchone()
-        revision=prior["revision"] if prior else 0
-        if revision!=cmd.expected_revision:
-            raise VersionConflict("Goal arbitration revision changed")
-        cur.execute("SELECT clock_timestamp() AS now")
-        now=cur.fetchone()["now"]
-        if cmd.expires_at is not None and cmd.expires_at<=now:
-            raise VersionConflict("preference expiry must be in the future")
-        if cmd.decision!="RESOLVED":
-            rows=_open_rows(cur,uid,iid)
-            remaining=[r for r in rows if r["arbitration_id"]!=aid]
-            if len(remaining)>=MAX_OPEN:
-                raise VersionConflict("open Goal arbitration budget exhausted")
-            # Structural cycles remain invalid even if a preference source
-            # has been withdrawn; explicitly resolve/revise an old edge.
-            edges=[_edge(r) for r in remaining if r["decision"]=="PREFER"]
-            if cmd.decision=="PREFER":
-                edges.append((cmd.preferred_goal_id,
-                              right if cmd.preferred_goal_id==left else left))
-            if not dependency_graph_valid(edges):
-                raise VersionConflict("Goal resource preference cycle")
-        payload=dict(arbitration_id=str(aid),goal_id=str(left),other_goal_id=str(right),
-            conflict_kind=cmd.conflict_kind,decision=cmd.decision,
-            preferred_goal_id=str(cmd.preferred_goal_id) if cmd.preferred_goal_id else None,
-            expires_at=cmd.expires_at.isoformat() if cmd.expires_at else None,
-            revision=revision+1,goal_version=goals[left]["version"],other_goal_version=goals[right]["version"],
-            source_conversation_id=str(cmd.conversation_id),source_turn_id=str(cmd.evidence_turn_id),
-            approval_turn_id=str(cmd.approval_turn_id),
-            previous_event_id=str(prior["event_id"]) if prior else None,
-            exclusive=False,dispatch_authorized=False)
-        event=_publish(cur,who,iid,"goal.arbitration.recorded.v1",payload,receipt)
-        cur.execute(
-            """INSERT INTO goal_arbitrations(arbitration_id,user_id,instance_id,goal_id,other_goal_id,
-                   conflict_kind,decision,preferred_goal_id,expires_at,revision,goal_version,other_goal_version,
-                   source_conversation_id,source_turn_id,approval_turn_id,event_id)
-               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-               ON CONFLICT(arbitration_id) DO UPDATE SET
-                   decision=excluded.decision,preferred_goal_id=excluded.preferred_goal_id,
-                   expires_at=excluded.expires_at,revision=excluded.revision,
-                   goal_version=excluded.goal_version,other_goal_version=excluded.other_goal_version,
-                   source_conversation_id=excluded.source_conversation_id,
-                   source_turn_id=excluded.source_turn_id,approval_turn_id=excluded.approval_turn_id,
-                   event_id=excluded.event_id,updated_at=clock_timestamp()""",
-            (aid,uid,iid,left,right,cmd.conflict_kind,cmd.decision,cmd.preferred_goal_id,cmd.expires_at,
-             revision+1,goals[left]["version"],goals[right]["version"],cmd.conversation_id,
-             cmd.evidence_turn_id,cmd.approval_turn_id,event))
-        lock_scope(cur,uid,iid)
+    aid=uuid5(NAMESPACE_URL,f"persona-agent/goal-arbitration/{uid}/{iid}/{left}/{right}/{cmd.conflict_kind}")
+    cur.execute(
+        """SELECT * FROM goal_arbitrations WHERE arbitration_id=%s
+           AND user_id=%s AND instance_id=%s FOR UPDATE""",(aid,uid,iid))
+    prior=cur.fetchone()
+    revision=prior["revision"] if prior else 0
+    if revision!=cmd.expected_revision:
+        raise VersionConflict("Goal arbitration revision changed")
+    cur.execute("SELECT clock_timestamp() AS now")
+    now=cur.fetchone()["now"]
+    if cmd.expires_at is not None and cmd.expires_at<=now:
+        raise VersionConflict("preference expiry must be in the future")
+    if cmd.decision!="RESOLVED":
+        rows=_open_rows(cur,uid,iid)
+        remaining=[r for r in rows if r["arbitration_id"]!=aid]
+        if len(remaining)>=MAX_OPEN:
+            raise VersionConflict("open Goal arbitration budget exhausted")
+        # Structural cycles remain invalid even if a preference source
+        # has been withdrawn; explicitly resolve/revise an old edge.
+        edges=[_edge(r) for r in remaining if r["decision"]=="PREFER"]
+        if cmd.decision=="PREFER":
+            edges.append((cmd.preferred_goal_id,
+                          right if cmd.preferred_goal_id==left else left))
+        if not dependency_graph_valid(edges):
+            raise VersionConflict("Goal resource preference cycle")
+    payload=dict(arbitration_id=str(aid),goal_id=str(left),other_goal_id=str(right),
+        conflict_kind=cmd.conflict_kind,decision=cmd.decision,
+        preferred_goal_id=str(cmd.preferred_goal_id) if cmd.preferred_goal_id else None,
+        expires_at=cmd.expires_at.isoformat() if cmd.expires_at else None,
+        revision=revision+1,goal_version=goals[left]["version"],other_goal_version=goals[right]["version"],
+        **(dict(source_conversation_id=str(cmd.conversation_id),source_turn_id=str(cmd.evidence_turn_id),
+                approval_turn_id=str(cmd.approval_turn_id)) if admin_approval is None else
+           dict(admin_approval_id=str(receipt),approval_sha256=admin_approval["approval_sha256"],
+                approval_source="AUTHENTICATED_APPLICATION")),
+        previous_event_id=str(prior["event_id"]) if prior else None,
+        exclusive=False,dispatch_authorized=False)
+    event=_publish(cur,who,iid,"goal.arbitration.recorded.v1",payload,receipt)
+    cur.execute(
+        """INSERT INTO goal_arbitrations(arbitration_id,user_id,instance_id,goal_id,other_goal_id,
+               conflict_kind,decision,preferred_goal_id,expires_at,revision,goal_version,other_goal_version,
+               source_conversation_id,source_turn_id,approval_turn_id,event_id,admin_approval_id)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+           ON CONFLICT(arbitration_id) DO UPDATE SET
+               decision=excluded.decision,preferred_goal_id=excluded.preferred_goal_id,
+               expires_at=excluded.expires_at,revision=excluded.revision,
+               goal_version=excluded.goal_version,other_goal_version=excluded.other_goal_version,
+               source_conversation_id=excluded.source_conversation_id,
+               source_turn_id=excluded.source_turn_id,approval_turn_id=excluded.approval_turn_id,
+               event_id=excluded.event_id,admin_approval_id=excluded.admin_approval_id,
+               updated_at=clock_timestamp()""",
+        (aid,uid,iid,left,right,cmd.conflict_kind,cmd.decision,cmd.preferred_goal_id,cmd.expires_at,
+         revision+1,goals[left]["version"],goals[right]["version"],
+         cmd.conversation_id if admin_approval is None else None,
+         cmd.evidence_turn_id if admin_approval is None else None,
+         cmd.approval_turn_id if admin_approval is None else None,event,
+         receipt if admin_approval is not None else None))
+    lock_scope(cur,uid,iid)
+    if admin_approval is None:
         require_command_source(cur,who,cmd)
-        if cmd.decision!="RESOLVED" and not all(_goal_source_current(cur,g) for g in goals.values()):
-            raise VersionConflict("Goal origin requires reassessment")
-        return GoalCommandResult(goal_id=cmd.goal_id,goal_version=goals[cmd.goal_id]["version"],
-            event_id=event,entity_id=aid,action="GOAL_ARBITRATION_RECORDED")
-    return _command(connection,actor,command,"goal.arbitration.set.v1",apply)
+    if cmd.decision!="RESOLVED" and not all(_goal_source_current(cur,g) for g in goals.values()):
+        raise VersionConflict("Goal origin requires reassessment")
+    return GoalCommandResult(goal_id=cmd.goal_id,goal_version=goals[cmd.goal_id]["version"],
+        event_id=event,entity_id=aid,action="GOAL_ARBITRATION_RECORDED")
 
 
 def _proof_current(cur,row):
     cur.execute(
-        """SELECT event_type,trust_level,payload FROM events
+        """SELECT event_type,trust_level,source_id,payload FROM events
            WHERE event_id=%s AND user_id=%s AND instance_id=%s""",
         (row["event_id"],row["user_id"],row["instance_id"]))
     ev=cur.fetchone()
     if not ev or ev["event_type"]!="goal.arbitration.recorded.v1" or ev["trust_level"]!="AUTHENTICATED_USER":
         return False
     p=ev["payload"]
+    if row.get("admin_approval_id") is not None:
+        from .goal_admin import admin_arbitration_current
+        return admin_arbitration_current(cur,row,ev)
     if not isinstance(p,dict):
         return False
     expected={k:str(row[k]) for k in ("arbitration_id","goal_id","other_goal_id",
@@ -282,23 +296,27 @@ def read_goal_arbitrations(connection:Connection,actor:TrustedActor,instance_id:
         raise ValueError("invalid resolved history bound")
     with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
         _read_selected(cur,actor,instance_id)
-        _graph_read_lock(cur,actor,instance_id)
-        _graph_lock(cur,actor,instance_id,read=True)
-        rows=_open_rows(cur,actor.user_id,instance_id)
-        cur.execute(
-            """SELECT * FROM goal_arbitrations WHERE user_id=%s AND instance_id=%s
-               AND decision='RESOLVED' ORDER BY updated_at DESC,arbitration_id LIMIT %s""",
-            (actor.user_id,instance_id,resolved_limit+1))
-        resolved=cur.fetchall()
-        # History pagination controls display, never effective ordering.
-        visible=list(rows)+resolved[:resolved_limit]
-        effective={row["arbitration_id"]:row for row in
-            _ordering_rows(cur,actor.user_id,instance_id,rows)+visible}
-        views={v.arbitration_id:v for v in
-            _project_rows(cur,actor,instance_id,list(effective.values()))}
-        return GoalArbitrationList(
-            entries=tuple(views[row["arbitration_id"]] for row in visible),
-            truncated=len(resolved)>resolved_limit)
+        return _read_arbitrations(cur,actor,instance_id,resolved_limit=resolved_limit)
+
+
+def _read_arbitrations(cur,actor,instance_id,*,resolved_limit):
+    _graph_read_lock(cur,actor,instance_id)
+    _graph_lock(cur,actor,instance_id,read=True)
+    rows=_open_rows(cur,actor.user_id,instance_id)
+    cur.execute(
+        """SELECT * FROM goal_arbitrations WHERE user_id=%s AND instance_id=%s
+           AND decision='RESOLVED' ORDER BY updated_at DESC,arbitration_id LIMIT %s""",
+        (actor.user_id,instance_id,resolved_limit+1))
+    resolved=cur.fetchall()
+    # History pagination controls display, never effective ordering.
+    visible=list(rows)+resolved[:resolved_limit]
+    effective={row["arbitration_id"]:row for row in
+        _ordering_rows(cur,actor.user_id,instance_id,rows)+visible}
+    views={v.arbitration_id:v for v in
+        _project_rows(cur,actor,instance_id,list(effective.values()))}
+    return GoalArbitrationList(
+        entries=tuple(views[row["arbitration_id"]] for row in visible),
+        truncated=len(resolved)>resolved_limit)
 
 
 def background_resource_preferences(cur,user_id,instance_id):

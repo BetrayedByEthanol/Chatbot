@@ -173,7 +173,7 @@ As an administrator, I want resource and token limits applied before dispatch, s
 
 ### PPA-US-157 — Create and manage goals through an authorized administrative workflow
 
-**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Goal / Task / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F5b candidate: authenticated direct creation/status preview and exact approval, durable provenance, bounded readback; direct arbitration and full producer parity outstanding
+**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Goal / Task / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F5b2 candidate: direct creation/status/arbitration, exact approval, source-aware delegated producers and session review, scoped readback and preview maintenance; integrated acceptance pending
 
 As an authorized user or administrator, I want to enter goals directly and review priorities and outcomes, so that I can manage the persona without awkward conversational commands.
 
@@ -304,3 +304,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F5b continuation
 
 [F5b authenticated user goal administration](p35-f5b-authenticated-goal-administration.md) records bounded US-157 coverage, direct approval provenance, and follow-up priority/legacy compatibility gaps.
+
+### F5b2 continuation
+
+[F5b2 Goal arbitration and provenance integration](p35-f5b2-goal-arbitration-provenance.md) records the remaining US-157 implementation candidate and limitations before F5c. No formal F5 closure.

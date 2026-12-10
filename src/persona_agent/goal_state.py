@@ -18,6 +18,7 @@ from psycopg.rows import dict_row
 
 from .contracts import TrustedActor
 from .lifecycle import TrustedPlatformActor
+from .goal_provenance import inherited_approval,delegated_source_payload
 from .goal_delegation_contracts import (
     DeriveWeeklyWalkingMilestoneCommand, weekly_walk_target, milestone_fields,
 )
@@ -486,9 +487,12 @@ def derive_weekly_walking_milestone(
                 (parent["created_event_id"],actor.user_id,command.instance_id),
             )
             origin = cur.fetchone()
-            if origin is None or origin["event_type"] != "goal.created.v1":
+            if parent.get("admin_approval_id") is not None:
+                from .goal_outcome import _goal_source_current
+                valid = _goal_source_current(cur,parent)
+            elif origin is None or origin["event_type"] != "goal.created.v1":
                 raise PermissionDenied("parent has no authenticated goal provenance")
-            if parent["creation_authority"] == "USER_APPROVED":
+            elif parent["creation_authority"] == "USER_APPROVED":
                 valid = (origin["trust_level"] == "AUTHENTICATED_USER"
                          and origin["payload"].get("user_approved") is True
                          and origin["payload"].get("approval_turn_id") is not None)
@@ -536,7 +540,7 @@ def derive_weekly_walking_milestone(
                     "parent_goal_id":str(command.parent_goal_id),
                     "parent_created_event_id":str(parent["created_event_id"]),
                     "parent_version":parent["version"],
-                    "source_turn_id":str(parent["source_turn_id"]),
+                    **delegated_source_payload(parent),
                     "source_goal_id":str(command.parent_goal_id),
                     "authority":"DELEGATED_PARENT",
                     "user_approved":False,
@@ -552,13 +556,13 @@ def derive_weekly_walking_milestone(
                      goal_id,user_id,instance_id,parent_goal_id,depth,
                      title,desired_outcome,success_criterion,horizon,
                      source_conversation_id,source_turn_id,source_quote,
-                     created_event_id,creation_authority
+                     created_event_id,creation_authority,inherited_admin_approval_id
                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'SHORT',%s,%s,%s,%s,
-                             'DELEGATED_MILESTONE')""",
+                             'DELEGATED_MILESTONE',%s)""",
                 (command.goal_id,actor.user_id,command.instance_id,
                  command.parent_goal_id,parent["depth"]+1,title,outcome,
                  criterion,parent["source_conversation_id"],
-                 parent["source_turn_id"],parent["source_quote"],event_id),
+                 parent["source_turn_id"],parent["source_quote"],event_id,inherited_approval(parent)),
             )
             cur.execute(
                 """UPDATE goal_records SET version=version+1,

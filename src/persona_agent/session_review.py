@@ -233,7 +233,24 @@ def review_session_range(connection,actor,instance_id,conversation_id,*,
                              AND report.payload->>'goal_id'=g.goal_id::text
                            ORDER BY array_position(%s::uuid[],e.source_turn_id),e.evidence_id
                            LIMIT %s""",(*scope,ids,ids,limit+1))
-            findings.extend(ReviewFinding(kind="GOAL_REPORT",**row) for row in cur.fetchall())
+            reports=cur.fetchall()
+            # Administrative origin is an exact alternate source, verified by
+            # the same Goal owner predicate within this read-only snapshot.
+            from .goal_admin import admin_origin_current
+            direct={}
+            for report in reports:
+                if report["state"]!="APPROVED_GOAL_REPORT":
+                    gid=report["related_id"]
+                    if gid not in direct:
+                        cur.execute("""SELECT * FROM goal_records WHERE user_id=%s AND instance_id=%s
+                                       AND goal_id=%s AND admin_approval_id IS NOT NULL
+                                       AND status='ACTIVE' AND parent_goal_id IS NULL""",
+                                    (uid,instance_id,gid))
+                        goal=cur.fetchone()
+                        direct[gid]=goal is not None and admin_origin_current(cur,goal)
+                    if direct[gid]:
+                        report["state"]="APPROVED_GOAL_REPORT"
+                findings.append(ReviewFinding(kind="GOAL_REPORT",**report))
         # Deterministic bounded result, no quality/ranking inference from
         # count or confidence. Owner feedback state includes all eligible
         # feedback even when individual findings are truncated.

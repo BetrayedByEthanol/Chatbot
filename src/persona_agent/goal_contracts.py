@@ -705,7 +705,8 @@ GoalArbitrationState=Literal["REVIEW_REQUIRED","PREFERENCE_CURRENT","RESOLVED",
     "REASSESSMENT_REQUIRED","INACTIVE","EXPIRED","DEADLINE_REVIEW","CONFLICT_REVIEW"]
 
 
-class SetGoalArbitrationCommand(GoalUserCommand):
+class GoalArbitrationDefinition(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
     """Explicit pairwise assessment; preference is nonexclusive and not authority."""
     goal_id:UUID
     other_goal_id:UUID
@@ -735,6 +736,10 @@ class SetGoalArbitrationCommand(GoalUserCommand):
         ):
             raise ValueError("preference expiry requires explicit timezone")
         return self
+
+
+class SetGoalArbitrationCommand(GoalUserCommand,GoalArbitrationDefinition):
+    pass
 
 
 class GoalArbitrationView(BaseModel):
