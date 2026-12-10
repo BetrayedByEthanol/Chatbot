@@ -15,6 +15,7 @@ from .goal_decomposition_contracts import (
     DerivedSubgoalProposalResult,DerivedSubgoalProposalView,ProposeDerivedSubgoalCommand,
     proven_count_milestone,verified_count_measure,proposal_digest,
 )
+from .goal_provenance import inherited_approval,delegated_source_payload
 from .goal_state import (
     _MAX_CHILDREN,_MAX_SUBGOAL_DEPTH,
     _read_selected,
@@ -42,12 +43,12 @@ def _authorized_lineage(cur,actor,instance_id,parent):
     cur.execute(
         """WITH RECURSIVE chain AS (
              SELECT goal_id,parent_goal_id,created_event_id,
-                    creation_authority,0 AS distance
+                    creation_authority,admin_approval_id,0 AS distance
              FROM goal_records WHERE user_id=%s AND instance_id=%s
                 AND goal_id=%s
              UNION ALL
              SELECT g.goal_id,g.parent_goal_id,g.created_event_id,
-                    g.creation_authority,c.distance+1
+                    g.creation_authority,g.admin_approval_id,c.distance+1
              FROM goal_records g JOIN chain c ON g.goal_id=c.parent_goal_id
              WHERE g.user_id=%s AND g.instance_id=%s AND c.distance<%s
            )
@@ -63,6 +64,14 @@ def _authorized_lineage(cur,actor,instance_id,parent):
     if len(rows)>_MAX_SUBGOAL_DEPTH+1:
         raise PermissionDenied("unbounded goal ancestry")
     for i,row in enumerate(rows):
+        if row["admin_approval_id"] is not None:
+            from .goal_outcome import _goal_source_current
+            cur.execute("SELECT * FROM goal_records WHERE user_id=%s AND instance_id=%s AND goal_id=%s",
+                        (actor.user_id,instance_id,row["goal_id"]))
+            direct=cur.fetchone()
+            if direct is None or not _goal_source_current(cur,direct):
+                raise PermissionDenied("administrative Goal origin is not authoritative")
+            continue
         if row["event_type"]!="goal.created.v1":
             raise PermissionDenied("goal origin is not authoritative")
         payload=row["payload"] or {}
@@ -317,7 +326,7 @@ def propose_derived_subgoal(
                         "parent_goal_id":str(command.parent_goal_id),
                         "parent_created_event_id":str(parent["created_event_id"]),
                         "parent_version":parent["version"],
-                        "source_turn_id":str(parent["source_turn_id"]),
+                        **delegated_source_payload(parent),
                         "authority":"DELEGATED_PARENT",
                         "user_approved":False,
                         "contribution_kind":"DETERMINISTIC_COUNT_MILESTONE",
@@ -331,15 +340,15 @@ def propose_derived_subgoal(
                          goal_id,user_id,instance_id,parent_goal_id,depth,
                          title,desired_outcome,success_criterion,horizon,
                          source_conversation_id,source_turn_id,source_quote,
-                         created_event_id,creation_authority)
+                         created_event_id,creation_authority,inherited_admin_approval_id)
                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
-                              'DELEGATED_VERIFIED')""",
+                              'DELEGATED_VERIFIED',%s)""",
                     (command.proposed_goal_id,actor.user_id,command.instance_id,
                      command.parent_goal_id,parent["depth"]+1,
                      command.desired_outcome.strip(),command.desired_outcome.strip(),
                      command.success_criterion.strip(),command.horizon,
                      parent["source_conversation_id"],parent["source_turn_id"],
-                     parent["source_quote"],goal_event),
+                     parent["source_quote"],goal_event,inherited_approval(parent)),
                 )
                 cur.execute(
                     """UPDATE goal_records SET version=version+1,

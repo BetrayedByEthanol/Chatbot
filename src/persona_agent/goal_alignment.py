@@ -14,6 +14,7 @@ from .goal_decomposition_contracts import (
 from .goal_delegation_contracts import milestone_fields,weekly_walk_target
 from .goal_semantic_review_contracts import SemanticSubgoalFinding
 from .workflow_evidence import source_current
+from .goal_provenance import inherited_approval,delegated_payload_matches
 
 
 _MAX_DEPTH=5
@@ -188,6 +189,8 @@ def _edge_valid(cur,uid,iid,child,parent):
         or p.get("parent_created_event_id")!=str(parent["created_event_id"])
         or child["source_conversation_id"]!=parent["source_conversation_id"]
         or child["source_turn_id"]!=parent["source_turn_id"]
+        or child.get("inherited_admin_approval_id")!=inherited_approval(parent)
+        or not delegated_payload_matches(child,p)
         or type(p.get("parent_version")) is not int
         or not 1<=p["parent_version"]<parent["version"]):
         return "GOAL_LINEAGE_INVALID"
@@ -236,7 +239,7 @@ def delegated_original_issue(cur,child,parent):
         return "GOAL_LINEAGE_INVALID"
     p=event["payload"]
     if (p.get("goal_id")!=str(child["goal_id"])
-        or p.get("source_turn_id")!=str(child["source_turn_id"])
+        or not delegated_payload_matches(child,p)
         or p.get("depth")!=child["depth"]
         or child["parent_goal_id"]!=parent["goal_id"]):
         return "GOAL_LINEAGE_INVALID"
@@ -292,7 +295,7 @@ def goal_alignment(cur,user_id:UUID,instance_id:UUID,goal_id:UUID):
         p=goal["payload"]
         parent=goals[i+1] if i+1<len(goals) else None
         if (p.get("goal_id")!=str(goal["goal_id"])
-            or p.get("source_turn_id")!=str(goal["source_turn_id"])
+            or not delegated_payload_matches(goal,p)
             or p.get("parent_goal_id")!=(str(parent["goal_id"]) if parent else None)
             or p.get("depth")!=goal["depth"]):
             return "BLOCKED","GOAL_LINEAGE_INVALID",versions

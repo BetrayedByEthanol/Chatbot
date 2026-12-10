@@ -275,7 +275,8 @@ def _public_goal(cur,identity,row):
     else:
         from .goal_alignment import goal_alignment
         current=goal_alignment(cur,identity.user_id,identity.instance_id,row["goal_id"])[0]=="ELIGIBLE"
-    data.update(origin="AUTHENTICATED_APPLICATION" if row.get("admin_approval_id") else "CONVERSATION_OR_DELEGATED",
+    data.update(origin="AUTHENTICATED_APPLICATION" if row.get("admin_approval_id") else
+                "DELEGATED_FROM_APPLICATION" if row.get("inherited_admin_approval_id") else "CONVERSATION_OR_DELEGATED",
                 origin_current=current,execution_authorized=False)
     if not current:
         for key in ("title","desired_outcome","success_criterion"):

@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from .conversation_contracts import ModelMessage,TextModelGateway
 from .contracts import TrustedActor
 from .goal_decomposition import _authorized_lineage
+from .goal_provenance import inherited_approval,delegated_source_payload
 from .goal_decomposition_contracts import verified_count_measure
 from .goal_semantic_review_contracts import (
     ReviewSubgoalCommand,SemanticSubgoalFinding,SemanticSubgoalReviewResult,
@@ -75,6 +76,7 @@ def _preview_locked(cur,actor:TrustedPlatformActor,command:ReviewSubgoalCommand)
         """SELECT p.*,g.desired_outcome AS parent_outcome,
                   g.success_criterion AS parent_criterion,
                   g.source_quote AS parent_source_quote,
+                  a.command AS parent_admin_command,
                   g.created_event_id AS current_parent_event,
                   g.version AS current_parent_version,
                   g.status AS current_parent_status,
@@ -83,6 +85,9 @@ def _preview_locked(cur,actor:TrustedPlatformActor,command:ReviewSubgoalCommand)
            FROM goal_subgoal_proposals p
            JOIN goal_records g ON g.goal_id=p.parent_goal_id
               AND g.user_id=p.user_id AND g.instance_id=p.instance_id
+           LEFT JOIN goal_admin_approvals a ON a.user_id=g.user_id AND a.instance_id=g.instance_id
+              AND a.request_id=coalesce(g.admin_approval_id,g.inherited_admin_approval_id)
+              AND a.action='CREATE_GOAL' AND a.approved_at IS NOT NULL
            WHERE p.proposal_id=%s AND p.user_id=%s
              AND p.instance_id=%s""",
         (command.proposal_id,actor.user_id,command.instance_id),
@@ -138,6 +143,10 @@ def _messages(proposal:dict)->tuple[ModelMessage,...]:
             "proposed_contribution":proposal["contribution_note"],
         },
     }
+    if proposal.get("parent_admin_command") is not None:
+        approved=proposal["parent_admin_command"]
+        source["original_user_evidence"]={"source":"AUTHENTICATED_APPLICATION",
+            "desired_outcome":approved["desired_outcome"],"success_criterion":approved["success_criterion"]}
     gap_instruction=""
     if proposal.get("reviewed_gap") is not None:
         source["reviewed_gap"]=proposal["reviewed_gap"]
@@ -597,7 +606,7 @@ def review_pending_subgoal(
                         "parent_goal_id":str(current["parent_goal_id"]),
                         "parent_created_event_id":str(parent["created_event_id"]),
                         "parent_version":parent["version"],
-                        "source_turn_id":str(parent["source_turn_id"]),
+                        **delegated_source_payload(parent),
                         "authority":"DELEGATED_PARENT",
                         "user_approved":False,
                         "contribution_kind":"SEMANTIC_REVIEWED",
@@ -612,16 +621,16 @@ def review_pending_subgoal(
                          goal_id,user_id,instance_id,parent_goal_id,depth,
                          title,desired_outcome,success_criterion,horizon,
                          source_conversation_id,source_turn_id,source_quote,
-                         created_event_id,creation_authority)
+                         created_event_id,creation_authority,inherited_admin_approval_id)
                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
-                               'DELEGATED_REVIEWED')""",
+                               'DELEGATED_REVIEWED',%s)""",
                     (current["proposed_goal_id"],actor.user_id,
                      command.instance_id,current["parent_goal_id"],
                      parent["depth"]+1,current["desired_outcome"].strip(),
                      current["desired_outcome"].strip(),
                      current["success_criterion"].strip(),current["horizon"],
                      parent["source_conversation_id"],parent["source_turn_id"],
-                     parent["source_quote"],accepted_event),
+                     parent["source_quote"],accepted_event,inherited_approval(parent)),
                 )
                 cur.execute(
                     """UPDATE goal_records SET version=version+1,
