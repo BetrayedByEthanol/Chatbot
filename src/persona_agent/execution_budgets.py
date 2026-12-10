@@ -317,7 +317,13 @@ def inspect_budgets(connection, token, instance_id):
                             (uid,iid,rule.target_id))
                 if cur.fetchone() is None:
                     continue
-            totals=dict(_totals(cur,uid,{"dispatch_id":None,"created_at":now},rule,instance_id=iid))
+            # All projected aggregates are integer counts/sums. PostgreSQL
+            # SUM(bigint) returns numeric (Psycopg Decimal); normalize here
+            # rather than widening the CLI's strict serialization contract
+            # or casting to a potentially overflowing SQL bigint.
+            totals={key:None if value is None else int(value)
+                    for key,value in _totals(cur,uid,{"dispatch_id":None,"created_at":now},
+                                             rule,instance_id=iid).items()}
             start=datetime.fromtimestamp(int(now.timestamp())//rule.window_seconds*rule.window_seconds,timezone.utc)
             local=rule.scope in (BudgetScope.INSTANCE,BudgetScope.OPERATION)
             unknown=rule.metric is BudgetMetric.TOKENS and totals["unknown"]>0

@@ -17,3 +17,7 @@ US-156: versioned configured budgets (F4b), registered inference enforcement/P0 
 Candidate tests not executed locally: repository DNS and PostgreSQL/Psycopg unavailable. Exact-head CI and review required. F4 implementation slice can be reviewed independently; formal E5 closure is NOT claimed. Target-host measured p50/p95/queue/memory overhead, physical multi-profile GPU contention, deployment-global/non-model quotas, legacy bypass, cross-profile budget fallback, explicit reset-time retry, rate configuration and exact category tokenization remain unresolved. Real OpenAI smoke remains independently blocked; no local-only scope waiver. P4 expansion remains gated by F7 and explicit deployment acceptance.
 
 Decisions: character allocation, not token estimates; use owner observations only when consistent with actual admitted content. Shared rule totals are instance-only in inspection. No deployment quota or pricing values chosen. Migration additive; preserve accounting evidence on rollback.
+
+## CI repair
+
+Initial candidate bf60dd0a16ea513a76dd3c592de3e8c8094e1a9f: Phase 1 passed; Phase 0 had 1 failure, 4146 passes, 14 skips. The integrated budget read passed but CLI JSON serialization failed (exit 4). SQL SUM(bigint) yields numeric/Decimal; normalize integer counts at the budget inspection boundary, preserving NULL and arbitrary-precision integers. Extend regression for empty/populated windows and both output formats. Exact repaired-head CI remains required.
