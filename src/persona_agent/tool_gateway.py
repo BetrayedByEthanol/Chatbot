@@ -25,10 +25,11 @@ from .conversation import (
 from .conversation_contracts import ModelReply, StaleConversation, TextResponseResult
 from .operation_contracts import (
     EffectClass, EnqueueOperation, OperationLease, Policy, Priority,
-    StaleOperation, require_idle,
+    StaleOperation, require_idle,require_claim,require_current_authority,
 )
 from .operation_scheduler import claim_operation, enqueue_operation
-from .operation_control import complete_operation, fail_operation
+from .operation_control import complete_operation, fail_operation,acknowledge_cancel
+from .capability_policy import require_enabled,require_operation_capability,CapabilityRestricted
 from .runtime import IdempotencyConflict, PermissionDenied, StaleSelection
 from .response_decisions import explicit_analysis_payload
 from .workflow_evidence import lock_scope,source_current
@@ -68,6 +69,9 @@ def respond_with_time(
     if now is not None and (now.tzinfo is None or now.utcoffset() is None):
         raise ValueError("clock instant must be timezone-aware")
     context = prepare_direct_tool_context(connection, actor, turn_id)
+    with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
+        _selection(cur,actor,context.instance_id,context.selection_generation,context.conversation_id)
+        require_enabled(cur,actor.user_id,context.instance_id,TIME_TOOL)
     # Sample the trusted clock after the minimal scoped context read.
     instant = now or datetime.now(timezone.utc)
     value = instant.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S %Z")
@@ -177,6 +181,7 @@ def schedule_text_analysis(
             existing=cur.fetchone()
             if existing is None:
                 _selection(cur,actor,turn["instance_id"],turn["selection_generation"])
+                require_enabled(cur,actor.user_id,turn["instance_id"],SLOW_TOOL)
                 if turn["status"]!="PENDING" or turn["last_input_turn_id"]!=command.turn_id:
                     raise StaleConversation("only the latest pending turn may schedule tools")
                 if not source_current(cur,actor.user_id,turn["instance_id"],
@@ -273,6 +278,16 @@ def read_tool_call(
         return _typed(_read_call(cur,actor.user_id,tool_call_id))
 
 
+def _settle_text_tool_failure(connection,lease,reason):
+    try:
+        fail_operation(connection,lease,reason=reason)
+    except StaleOperation:
+        try:
+            acknowledge_cancel(connection,lease)
+        except StaleOperation:
+            pass
+
+
 def run_one_text_tool(
     connection: Connection, *,
     worker_id: str,
@@ -309,6 +324,15 @@ def run_one_text_tool(
         fail_operation(connection,lease,reason="tool request evidence no longer eligible")
         return lease
     try:
+        with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
+            row=require_claim(cur,lease)
+            require_current_authority(cur,row)
+            require_operation_capability(cur,row)
+            require_claim(cur,lease)
+    except (PermissionDenied,StaleOperation):
+        _settle_text_tool_failure(connection,lease,"tool authorization no longer current")
+        return lease
+    try:
         # External dependency injection MUST happen without database locks.
         # Auto-routed natural requests have an explicit, delimited payload.
         # Legacy operator-selected analysis of unprefixed text is unchanged.
@@ -339,10 +363,13 @@ def run_one_text_tool(
         return lease
     # The P0 completion fence rejects expired/revoked claims. Orphaned
     # attempt results cannot be used unless COMPLETED references this attempt.
-    complete_operation(
-        connection,lease,
-        result_ref=_result_ref(lease.operation_id,lease.claim_generation),
-    )
+    try:
+        complete_operation(
+            connection,lease,
+            result_ref=_result_ref(lease.operation_id,lease.claim_generation),
+        )
+    except CapabilityRestricted:
+        _settle_text_tool_failure(connection,lease,"tool authorization changed during execution")
     return lease
 
 
@@ -381,6 +408,8 @@ def _read_outcome(cur, row) -> _ToolOutcome | None:
         return _ToolOutcome("FAILED","The text analysis failed; I don't have a result.")
     if op["status"]=="CANCELLED":
         return _ToolOutcome("CANCELLED","The text analysis was cancelled.")
+    if op["status"]=="BLOCKED":
+        return _ToolOutcome("UNAVAILABLE","The text analysis is blocked; I don't have a verified result.")
     if op["status"]!="COMPLETED":
         return None
     text=op["result_text"]

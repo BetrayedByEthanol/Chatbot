@@ -308,6 +308,9 @@ def _read_authorized_execution(cur, lease):
     deadline=cur.fetchone()
     if deadline is None or not deadline["eligible"]:
         raise VersionConflict("task deadline expired before AGENT dispatch")
+    from .capability_policy import require_operation_capability
+    require_operation_capability(cur,row)
+    require_claim(cur,lease)
     # No LLM/tool runs while these locks are held.
     return item["instruction"],stage["max_words"]
 
@@ -392,7 +395,13 @@ def _run_claimed_agent_step(connection,lease,executor,observation):
     except (VersionConflict,PermissionDenied,StaleOperation) as exc:
         # No invocation happened. Preserve the existing preemption settlement.
         deferred(DiagnosticReason.NOT_AUTHORIZED if isinstance(exc,PermissionDenied) else DiagnosticReason.STALE)
-        _settle_preempted_background_attempt(connection,lease)
+        stopped=_settle_preempted_background_attempt(connection,lease)
+        from .capability_policy import CapabilityRestricted
+        if not stopped and isinstance(exc,CapabilityRestricted):
+            try:
+                fail_operation(connection,lease,reason="registered capability restricted")
+            except (VersionConflict,PermissionDenied,StaleOperation):
+                _settle_preempted_background_attempt(connection,lease)
         return lease
     if _settle_preempted_background_attempt(connection,lease):
         deferred()
@@ -405,7 +414,13 @@ def _run_claimed_agent_step(connection,lease,executor,observation):
                     instruction,max_words=_read_authorized_execution(cur,lease)
         except (VersionConflict,PermissionDenied,StaleOperation) as exc:
             deferred(DiagnosticReason.NOT_AUTHORIZED if isinstance(exc,PermissionDenied) else DiagnosticReason.STALE)
-            _settle_preempted_background_attempt(connection,lease)
+            stopped=_settle_preempted_background_attempt(connection,lease)
+            from .capability_policy import CapabilityRestricted
+            if not stopped and isinstance(exc,CapabilityRestricted):
+                try:
+                    fail_operation(connection,lease,reason="registered capability restricted")
+                except (VersionConflict,PermissionDenied,StaleOperation):
+                    _settle_preempted_background_attempt(connection,lease)
             return lease
     observe(DiagnosticCode.EXECUTION_GATE_DECISION,domain=DiagnosticDomain.EXECUTION,
             processing_decision=ProcessingDecision.AUTHORIZED)
@@ -448,9 +463,15 @@ def _run_claimed_agent_step(connection,lease,executor,observation):
         complete_operation(connection,lease,
                            result_ref=_result_ref(lease.operation_id,
                                                   lease.claim_generation))
-    except (VersionConflict,PermissionDenied,StaleOperation):
+    except (VersionConflict,PermissionDenied,StaleOperation) as exc:
         deferred()
-        _settle_preempted_background_attempt(connection,lease)
+        stopped=_settle_preempted_background_attempt(connection,lease)
+        from .capability_policy import CapabilityRestricted
+        if not stopped and isinstance(exc,CapabilityRestricted):
+            try:
+                fail_operation(connection,lease,reason="registered capability restricted")
+            except (VersionConflict,PermissionDenied,StaleOperation):
+                _settle_preempted_background_attempt(connection,lease)
     else:
         if observation is not None:
             observation.finished()

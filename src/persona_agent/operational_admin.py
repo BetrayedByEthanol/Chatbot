@@ -20,13 +20,14 @@ from .operational_admin_contracts import (
     ReadOperationalReceipt,ReadOperationalHealth,ReadOperationalTarget,
 )
 from .operation_contracts import require_idle,InvalidOperation,StaleOperation
-from .operation_control import _cancel_operation_in_transaction
+from .operation_control import _cancel_operation_in_transaction,_resume_suspended_in_transaction
+from .capability_policy import MANAGED_CAPABILITIES,capability_name,policy_view,set_capability_in_transaction
 from .runtime import PermissionDenied,StaleSelection,VersionConflict,IdempotencyConflict
 from .task_state import _cancel_task_in_transaction
 from .tool_contracts import CAPABILITIES
 
 _OPERATION_COLUMNS="""operation_id,task_id,operation_type,status,version,origin,execution_policy,
-    priority_class,selection_generation,background_epoch,claim_generation,attempt_count,max_attempts,
+    priority_class,selection_generation,background_epoch,claim_generation,attempt_count,max_attempts,capability_policy_revision,underlying_capability_revision,
     eligible_at,deadline,claimed_at,lease_until,effect_class,effect_status,
     checkpoint_ref IS NOT NULL AS has_checkpoint,result_ref IS NOT NULL AS has_result,
     last_error IS NOT NULL AS has_error,created_at,updated_at"""
@@ -58,6 +59,8 @@ def _digest(identity,request_id,change):
 def _target(cur,identity,kind,target_id):
     # Fixed projections; never serialize private action descriptions, input,
     # worker identity, result/error/checkpoint content, or authorization secrets.
+    if kind=="CAPABILITY":
+        return policy_view(cur,*_scope(identity),capability_name(target_id))
     table,columns,key=(("goal_tasks",_TASK_COLUMNS,"task_id") if kind=="TASK"
                        else ("operations",_OPERATION_COLUMNS,"operation_id"))
     cur.execute(f"""SELECT {columns} FROM {table}
@@ -70,7 +73,8 @@ def _target(cur,identity,kind,target_id):
 
 
 def _kind(action):
-    return "TASK" if action=="CANCEL_TASK" else "OPERATION"
+    return ("TASK" if action=="CANCEL_TASK" else "CAPABILITY"
+            if action in ("ENABLE_CAPABILITY","DISABLE_CAPABILITY") else "OPERATION")
 
 
 def _pending(cur,identity,request_id,*,lock=False):
@@ -123,6 +127,10 @@ def _preview(cur,identity,request):
             "owner_validation":"PENDING_APPROVAL","execution_authorized":False,
             "semantics":("TASK_STATE_ONLY; linked operations require separate cancellation"
                          if change.action=="CANCEL_TASK" else
+                         "RE_ADMISSION_ONLY; owner checks and attempt budget remain"
+                         if change.action=="RESUME_OPERATION" else
+                         "RESTRICTION_ONLY; enabling does not grant execution or revive old work"
+                         if _kind(change.action)=="CAPABILITY" else
                          "STOP_REQUEST; dispatched external effect requires reconciliation")}
 
 
@@ -146,6 +154,12 @@ def _approve(cur,identity,request):
             change.target_id,change.expected_version,request.request_id,
             source_detail=audit,administrative=True)
         status,event,version="CANCELLED",result.event_id,result.version
+    elif change.action=="RESUME_OPERATION":
+        status,event,version=_resume_suspended_in_transaction(cur,identity.actor,change.target_id,
+            instance_id=identity.instance_id,expected_version=change.expected_version,audit=audit)
+    elif _kind(change.action)=="CAPABILITY":
+        status,event,version=set_capability_in_transaction(cur,identity.actor,identity.instance_id,
+            change.target_id,change.expected_version,change.action=="ENABLE_CAPABILITY",request.request_id,audit)
     else:
         status,event,version=_cancel_operation_in_transaction(cur,identity.actor,identity.instance_id,
             change.target_id,change.expected_version,audit=audit)
@@ -199,6 +213,7 @@ def _health(cur,identity,limit):
                 "effect_class":v.effect_class,"resource_key":v.resource_key,
                 "requires_authenticated_user":v.requires_authenticated_user,
                 "dispatch_authorized":False} for v in CAPABILITIES.values()],
+            "managed_capability_policy":[_public(policy_view(cur,*scope,name)) for name in MANAGED_CAPABILITIES],
             "semantics":"Scoped stored metadata; no worker probe, global pool usage or admission grant."}
 
 
@@ -212,7 +227,7 @@ def _read(cur,identity,request):
                     (*_scope(identity),request.target_id))
         rows=cur.fetchall()
         result["linked_operations"]={"records":[_public(r) for r in rows[:50]],"truncated":len(rows)>50}
-    else:
+    elif request.kind=="OPERATION":
         cur.execute("""SELECT d.depends_on_id,o.status,o.version FROM operation_dependencies d
                        JOIN operations o ON o.operation_id=d.depends_on_id
                        WHERE d.operation_id=%s AND o.user_id=%s AND o.instance_id=%s

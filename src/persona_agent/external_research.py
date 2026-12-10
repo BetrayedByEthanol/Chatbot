@@ -28,6 +28,7 @@ from .operation_contracts import (
 )
 from .operation_scheduler import enqueue_operation,claim_operation
 from .operation_control import complete_operation,fail_operation,acknowledge_cancel
+from .capability_policy import require_operation_capability
 from .runtime import PermissionDenied,VersionConflict
 from .workflow_evidence import lock_scope
 
@@ -139,6 +140,7 @@ def run_one_external_research(connection,*,worker_id,provider=search_crossref,le
                 require_current_authority(cur,row)
                 stage=require_external_stage(cur,row)
                 require_external_evidence(cur,stage)
+                require_operation_capability(cur,row)
                 require_claim(cur,lease)
                 query=stage[0]["query"]
     except (PermissionDenied,VersionConflict,StaleOperation):
@@ -158,6 +160,7 @@ def run_one_external_research(connection,*,worker_id,provider=search_crossref,le
                 require_current_authority(cur,row)
                 stage=require_external_stage(cur,row)
                 require_external_evidence(cur,stage)
+                require_operation_capability(cur,row)
                 require_claim(cur,lease)
                 cur.execute(
                     """WITH stamp AS (SELECT clock_timestamp() AS ts)

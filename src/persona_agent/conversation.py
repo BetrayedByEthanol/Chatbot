@@ -1394,6 +1394,10 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             if scoped["instance_id"]!=context.instance_id:
                 raise PermissionDenied("response instance mismatch")
             _selection(cursor,actor,context.instance_id,context.selection_generation,context.conversation_id)
+            from .tool_contracts import TIME_TOOL
+            if generated.model_id==TIME_TOOL and not model_generated:
+                from .capability_policy import require_enabled
+                require_enabled(cursor,actor.user_id,context.instance_id,TIME_TOOL)
             from .entity_reference import entity_report as parse_entity_report
             report=parse_entity_report(scoped["input_text"])
             if entity_report and report is None:
