@@ -264,7 +264,7 @@ def _command(
             return _command_in_transaction(cur,actor,command,command_type,apply,result_model=result_model)
 
 
-def _create_goal_apply(cur,who,cmd,receipt):
+def _prepare_goal_creation(cur,who,cmd):
     cur.execute("SELECT 1 FROM goal_records WHERE goal_id=%s",(cmd.goal_id,))
     if cur.fetchone() is not None:
         raise VersionConflict("goal identifier already used")
@@ -290,6 +290,11 @@ def _create_goal_apply(cur,who,cmd,receipt):
                  AND user_id=%s AND instance_id=%s""",
             (cmd.parent_goal_id,who.user_id,cmd.instance_id),
         )
+    return depth
+
+
+def _create_goal_apply(cur,who,cmd,receipt):
+    depth=_prepare_goal_creation(cur,who,cmd)
     evt=_publish(
         cur,who,cmd.instance_id,"goal.created.v1",{
             "goal_id":str(cmd.goal_id),
@@ -576,6 +581,19 @@ def derive_weekly_walking_milestone(
             return result
 
 
+def _prepare_goal_status(cur,who,cmd):
+    goal=_goal(cur,who,cmd.instance_id,cmd.goal_id)
+    _version(goal,cmd.expected_goal_version)
+    old=goal["status"]
+    if (old in ("ABANDONED","ACHIEVED") or cmd.new_status not in ("ACTIVE","PAUSED","ABANDONED")
+        or old==cmd.new_status
+        or (old=="ACTIVE" and cmd.new_status=="ACTIVE")
+        or (old=="PAUSED" and cmd.new_status=="PAUSED")):
+        raise VersionConflict("goal status transition is not actionable")
+    version=goal["version"]+1
+    return old,version
+
+
 def set_goal_status(
     connection:Connection,actor:TrustedActor,command:SetGoalStatusCommand,
 )->GoalCommandResult:
@@ -584,15 +602,7 @@ def set_goal_status(
     ACHIEVED has a distinct evidence-bound closure/reopening contract.
     """
     def apply(cur,who,cmd,receipt):
-        goal=_goal(cur,who,cmd.instance_id,cmd.goal_id)
-        _version(goal,cmd.expected_goal_version)
-        old=goal["status"]
-        if (old in ("ABANDONED","ACHIEVED") or cmd.new_status not in ("ACTIVE","PAUSED","ABANDONED")
-            or old==cmd.new_status
-            or (old=="ACTIVE" and cmd.new_status=="ACTIVE")
-            or (old=="PAUSED" and cmd.new_status=="PAUSED")):
-            raise VersionConflict("goal status transition is not actionable")
-        version=goal["version"]+1
+        old,version=_prepare_goal_status(cur,who,cmd)
         evt=_publish(cur,who,cmd.instance_id,"goal.status.changed.v1",{
             "goal_id":str(cmd.goal_id),"old_status":old,
             "new_status":cmd.new_status,

@@ -275,6 +275,16 @@ def goal_alignment(cur,user_id:UUID,instance_id:UUID,goal_id:UUID):
         return "BLOCKED","GOAL_INACTIVE",versions
     unresolved=False
     for i,goal in enumerate(goals):
+        if goal.get("admin_approval_id") is not None:
+            from .goal_admin import admin_origin_current
+            if not admin_origin_current(cur,goal):
+                return "REVIEW","SOURCE_UNVERIFIED",versions
+            if i+1<len(goals):
+                from .goal_contribution import contribution_review_state
+                state,_=contribution_review_state(cur,goal,goals[i+1])
+                if state!="CURRENT":
+                    unresolved=True
+            continue
         if not _is_event(goal,"goal.created.v1",
                          "AUTHENTICATED_USER" if goal["creation_authority"]=="USER_APPROVED"
                          else "TRUSTED_PLATFORM"):

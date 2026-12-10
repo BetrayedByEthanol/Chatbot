@@ -54,7 +54,8 @@ class PlanningInputResult(BaseModel):
     dispatch_authorized:Literal[False]=False
 
 
-class CreateGoalCommand(GoalUserCommand):
+class GoalDefinition(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
     goal_id:UUID
     parent_goal_id:UUID|None=None
     expected_parent_version:int|None=Field(default=None,ge=1)
@@ -84,6 +85,10 @@ class CreateGoalCommand(GoalUserCommand):
         )):
             raise ValueError("goal title/outcome/success criterion cannot be blank")
         return self
+
+
+class CreateGoalCommand(GoalUserCommand,GoalDefinition):
+    pass
 
 
 class SetGoalStatusCommand(GoalUserCommand):

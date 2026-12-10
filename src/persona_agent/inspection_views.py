@@ -60,7 +60,7 @@ _VIEWS={
     "predictions":ViewSpec("cognitive_predictions","prediction_id","created_at",
         "prediction_id,operation_id,commitment_turn_id,expectation_revision_id,expectation_version,control_version,reset_generation,created_at,expires_at"),
     "goals":ViewSpec("goal_records","goal_id","updated_at",
-        "goal_id,parent_goal_id,depth,status,version,horizon,target_at,evaluation_start_at,evaluation_end_at,created_at,updated_at"),
+        "goal_id,parent_goal_id,depth,status,version,horizon,target_at,evaluation_start_at,evaluation_end_at,created_at,updated_at,admin_approval_id"),
     "goal-relationships":ViewSpec("goal_relationships","relationship_id","updated_at",
         "relationship_id,goal_id,other_goal_id,relationship_kind,status,version,event_id,updated_at"),
     "strategies":ViewSpec("goal_strategies","strategy_id","created_at",
