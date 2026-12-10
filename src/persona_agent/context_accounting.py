@@ -44,7 +44,9 @@ def context_allocation(messages, *, wire_messages=None, observations=(), schema_
         limits = {}
         basis = "MESSAGE_ROLES"
     if wire != base:
-        if total >= base_total and len(wire)==len(base) and all(
+        if len(wire)==len(base)+1 and wire[0].role=="system" and wire[1:]==base:
+            components["GATEWAY_ENRICHMENT"] += len(wire[0].content)
+        elif total >= base_total and len(wire)==len(base) and all(
                 a.role==b.role and a.content in b.content for a,b in zip(base,wire)):
             components["GATEWAY_ENRICHMENT"] += total-base_total
         else:

@@ -325,8 +325,13 @@ def inspect_budgets(connection, token, instance_id):
             rules.append({"rule":rule.model_dump(mode="json"),"window_start":start,
                 "window_end":start+timedelta(seconds=rule.window_seconds),
                 "instance_totals":totals,"scope_complete":local,
+                "accounted_unit":rule.metric.value,
                 "hard_remaining":max(0,rule.hard_limit-int(used)) if local and not unknown
                     and rule.hard_limit is not None else None,
+                "non_p0_remaining":max(0,min(rule.hard_limit-int(used),
+                    rule.hard_limit-rule.p0_reserved-int(totals["non_p0_requests"]
+                    if rule.metric is BudgetMetric.REQUESTS else totals["non_p0_tokens"])))
+                    if local and not unknown and rule.hard_limit is not None else None,
                 "soft_exceeded":used>rule.soft_limit if local and not unknown
                     and rule.soft_limit is not None else None})
         cur.execute("""SELECT d.profile_id,count(*) AS active_requests,

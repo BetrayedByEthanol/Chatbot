@@ -166,7 +166,17 @@ def dispatch_metadata(cur,user_id,instance_id,*,source_kind=None,source_id=None,
                    ORDER BY created_at DESC,dispatch_id DESC LIMIT %s""",
                 (user_id,instance_id,source_kind,source_kind,source_id,source_id,limit+1))
     rows=cur.fetchall()
-    return {"records":[dict(r) for r in rows[:limit]],"truncated":len(rows)>limit,
+    records=[]
+    for row in rows[:limit]:
+        record=dict(row)
+        # Shared-rule findings indicate a crossing but must not disclose
+        # exact consumption by sibling persona instances.
+        record["budget_findings"]=[
+            finding if finding["rule"]["scope"] in ("INSTANCE","OPERATION")
+            else {**finding,"projected":None,"unknown":None,"shared_scope":True}
+            for finding in record["budget_findings"]]
+        records.append(record)
+    return {"records":records,"truncated":len(rows)>limit,
             "semantics":"local admission and recorded result; reported token counts are provider metadata, NULL is unknown",
             "usage_semantics":"context_chars and output_tokens are admission size and configured limit, not consumed tokens; duration is local invocation time, not first-token latency"}
 
