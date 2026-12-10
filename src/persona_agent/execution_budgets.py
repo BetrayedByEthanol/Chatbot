@@ -141,7 +141,7 @@ def _matches(rule: BudgetRule, row):
     }[rule.scope]
 
 
-def _totals(cur, uid, candidate, rule):
+def _totals(cur, uid, candidate, rule, *, instance_id=None):
     # Fixed UTC epoch-aligned windows; attribute actuals to admission time,
     # including work finishing later. Historical unreserved unknowns are not free.
     predicates = {
@@ -166,14 +166,24 @@ def _totals(cur, uid, candidate, rule):
                    FILTER (WHERE d.priority_class IS DISTINCT FROM 'P0'),0) AS non_p0_tokens,
         count(*) FILTER (WHERE d.priority_class IS DISTINCT FROM 'P0' AND
             (COALESCE(d.input_tokens_reported,r.input_tokens_reserved) IS NULL OR
-             COALESCE(d.output_tokens_reported,r.output_tokens_reserved) IS NULL)) AS non_p0_unknown
+             COALESCE(d.output_tokens_reported,r.output_tokens_reserved) IS NULL
+             OR (d.input_bound_kind='ESTIMATED' AND d.input_tokens_reported IS NULL))) AS non_p0_unknown,
+        count(*) FILTER (WHERE d.status='ACTIVE') AS active_requests,
+        count(*) FILTER (WHERE d.status='STOPPED') AS stopped_requests,
+        sum(d.input_tokens_reported) AS input_tokens_reported,
+        sum(d.output_tokens_reported) AS output_tokens_reported,
+        sum(r.input_tokens_reserved) FILTER (WHERE d.status='ACTIVE') AS active_input_reserved,
+        sum(r.output_tokens_reserved) FILTER (WHERE d.status='ACTIVE') AS active_output_reserved,
+        count(*) FILTER (WHERE d.input_tokens_reported IS NULL OR d.output_tokens_reported IS NULL)
+            AS incomplete_reported_requests
         FROM model_dispatches d LEFT JOIN model_budget_reservations r
              ON r.dispatch_id=d.dispatch_id
-        WHERE d.user_id=%s AND d.status<>'REJECTED' AND d.dispatch_id<>%s
+        WHERE d.user_id=%s AND d.status<>'REJECTED' AND d.dispatch_id IS DISTINCT FROM %s::uuid
+          AND (%s::uuid IS NULL OR d.instance_id=%s)
           AND d.created_at >= to_timestamp(floor(extract(epoch FROM %s::timestamptz)/%s)*%s)
           AND d.created_at < to_timestamp((floor(extract(epoch FROM %s::timestamptz)/%s)+1)*%s)
           AND {predicate}""",
-        (uid, candidate["dispatch_id"], candidate["created_at"], rule.window_seconds, rule.window_seconds,
+        (uid, candidate["dispatch_id"], instance_id, instance_id, candidate["created_at"], rule.window_seconds, rule.window_seconds,
          candidate["created_at"], rule.window_seconds, rule.window_seconds, *params))
     return cur.fetchone()
 
@@ -283,3 +293,52 @@ def reserve_live_dispatch(cur, snapshot, *, user_id, instance_id, dispatch_id,
                    budget_findings=%s::jsonb, input_bound_kind=%s WHERE dispatch_id=%s""",
                 (snapshot.revision, json.dumps(result["soft_limits"]),
                  "CONFIGURED" if bound is not None else "ESTIMATED", dispatch_id))
+
+
+def inspect_budgets(connection, token, instance_id):
+    """F1 metadata read, never a user-global cross-persona consumption report."""
+    from .inspection import _authorized_read, InspectionAction
+    from .model_admission import dispatch_metadata
+    from datetime import datetime, timedelta, timezone
+
+    def query(cur, identity):
+        uid,iid=identity.user_id,identity.instance_id
+        snapshot=current_budget(cur,uid)
+        if not snapshot.revision:
+            return {"view":"budgets","available":False,"reason":"no configured budget policy"}
+        cur.execute("SELECT clock_timestamp() AS now")
+        now=cur.fetchone()["now"]
+        rules=[]
+        for rule in snapshot.spec.rules:
+            if rule.scope is BudgetScope.INSTANCE and rule.target_id!=iid:
+                continue
+            if rule.scope is BudgetScope.OPERATION:
+                cur.execute("SELECT 1 FROM operations WHERE user_id=%s AND instance_id=%s AND operation_id=%s",
+                            (uid,iid,rule.target_id))
+                if cur.fetchone() is None:
+                    continue
+            totals=dict(_totals(cur,uid,{"dispatch_id":None,"created_at":now},rule,instance_id=iid))
+            start=datetime.fromtimestamp(int(now.timestamp())//rule.window_seconds*rule.window_seconds,timezone.utc)
+            local=rule.scope in (BudgetScope.INSTANCE,BudgetScope.OPERATION)
+            unknown=rule.metric is BudgetMetric.TOKENS and totals["unknown"]>0
+            used=totals["requests"] if rule.metric is BudgetMetric.REQUESTS else totals["tokens"]
+            rules.append({"rule":rule.model_dump(mode="json"),"window_start":start,
+                "window_end":start+timedelta(seconds=rule.window_seconds),
+                "instance_totals":totals,"scope_complete":local,
+                "hard_remaining":max(0,rule.hard_limit-int(used)) if local and not unknown
+                    and rule.hard_limit is not None else None,
+                "soft_exceeded":used>rule.soft_limit if local and not unknown
+                    and rule.soft_limit is not None else None})
+        cur.execute("""SELECT d.profile_id,count(*) AS active_requests,
+                       count(*) FILTER (WHERE d.priority_class IS DISTINCT FROM 'P0') AS active_non_p0
+                       FROM model_dispatches d WHERE user_id=%s AND instance_id=%s AND status='ACTIVE'
+                       GROUP BY d.profile_id ORDER BY d.profile_id LIMIT 129""",(uid,iid))
+        active=cur.fetchall()
+        return {"view":"budgets","available":True,"budget_revision":snapshot.revision,
+                "as_of":now,"rules":rules,
+                "profile_configuration":[p.model_dump(mode="json") for p in snapshot.spec.profiles],
+                "instance_active_profiles":{"records":[dict(r) for r in active[:128]],"truncated":len(active)>128},
+                "dispatches":dispatch_metadata(cur,uid,iid),
+                "monetary_cost":None,"currency":None,"rate_revision":None,
+                "semantics":"instance-only consumption; shared rule remaining is withheld; tokens combine known reports and reservation bounds, unknown is explicit; not physical GPU usage"}
+    return _authorized_read(connection,token,instance_id,InspectionAction.READ_METADATA,query)
