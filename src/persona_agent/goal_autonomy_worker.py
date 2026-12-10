@@ -8,6 +8,7 @@ import psycopg
 from .conversation_contracts import ModelUnavailable
 from .goal_autonomy import run_goal_evaluation_scan,run_one_goal_evaluation
 from .model_gateway import OllamaChatGateway
+from .runtime_model_routing import configured_gateway,registry_mode_enabled
 from .worker_diagnostics import configured_worker_diagnostics
 from .operation_contracts import StaleOperation
 from .operation_control import reap_stale_operations,reap_invalid_background_queue
@@ -69,7 +70,8 @@ def main(argv=None)->int:
         parser.error("--dsn or DATABASE_URL required")
     logging.basicConfig(level=logging.INFO)
     run_goal_evaluation_worker(
-        opts.dsn,OllamaChatGateway(model=opts.model),
+        opts.dsn,configured_gateway(opts.model,registry=True) if registry_mode_enabled()
+                 else OllamaChatGateway(model=opts.model),
         poll_seconds=opts.poll_seconds,
     )
     return 0

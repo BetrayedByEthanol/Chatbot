@@ -1748,6 +1748,10 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                 entity_changed=(text!=entity_answer.text)
                 text=entity_answer.text
             response_id=uuid4()
+            if generated.dispatch_id is not None:
+                from .model_admission import record_owner_commit
+                record_owner_commit(cursor,generated.dispatch_id,actor.user_id,context.instance_id,
+                    "TURN",context.turn_id,generated.model_id,response_id)
             goal_raw_fence=None
             if writes_goal and goal_action.kind in (
                     "REPORT_PROGRESS","REPORT_OBSTACLE","REPORT_SUCCESS","LEARNING_RECALL",
@@ -2378,10 +2382,10 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                     severity=Severity.ERROR,outcome=DiagnosticOutcome.FAILED,
                     reason=DiagnosticReason.MODEL_UNAVAILABLE if isinstance(exc,ModelUnavailable)
                            else DiagnosticReason.INTERNAL_ERROR,
-                    duration_ms=(monotonic_ns()-started)//1_000_000,attempt=attempt+1,**observed_counts(messages))
+                    duration_ms=(monotonic_ns()-started)//1_000_000,attempt=attempt+1,**observed_counts(context.messages))
                 raise
             span.observe(DiagnosticDomain.MODEL,DiagnosticCode.INFERENCE_FINISHED,
-                duration_ms=(monotonic_ns()-started)//1_000_000,attempt=attempt+1,**observed_counts(messages))
+                duration_ms=(monotonic_ns()-started)//1_000_000,attempt=attempt+1,**observed_counts(context.messages))
             return reply
 
         def skipped(route):
@@ -2392,6 +2396,10 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
         direct=adaptive_meaning_change and context.meaning_change_action is not None
         goal_direct=adaptive_goal_dialogue and context.goal_dialogue_action
         guidance_direct=adaptive_procedure_guidance and context.procedure_guidance_action
+        active_gateway=gateway
+        if not (guidance_direct or direct or (goal_direct and context.cognitive_goal_source is None)):
+            from .runtime_model_routing import bind_conversation
+            active_gateway=bind_conversation(connection,gateway,actor,context,context_getter=lambda:context)
         if guidance_direct:
             from .procedure_guidance_contracts import ROUTE_ID
             skipped(DiagnosticRoute.PROCEDURE_GUIDANCE)
@@ -2400,12 +2408,12 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
             from .goal_conversation_contracts import ROUTE_ID
             if context.cognitive_goal_source is not None:
                 from .cognitive_goal_contracts import CognitiveGoalDraft
-                structured=getattr(gateway,"generate_structured",None)
+                structured=getattr(active_gateway,"generate_structured",None)
                 if callable(structured):
                     generated=invoke_model(structured,context.messages,schema=CognitiveGoalDraft.model_json_schema(),
                                          max_tokens=256)
                 else:
-                    generated=invoke_model(gateway.generate,context.messages)
+                    generated=invoke_model(active_gateway.generate,context.messages)
             else:
                 skipped(DiagnosticRoute.GOAL_DIALOGUE)
                 generated=ModelReply(model_id=ROUTE_ID,text="Goal dialogue response.")
@@ -2416,10 +2424,11 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
         else:
             # MVP-01B: optional enrichment in the same primary response pass.
             from .intent_interpretation import should_interpret_with_model
-            enriched=getattr(gateway,"generate_interpreted",None)
+            enriched=getattr(active_gateway,"generate_interpreted",None)
             from .goal_suggestion_contracts import suggestion_context_eligible
-            suggest=getattr(gateway,"generate_with_goal_suggestion",None)
-            proactive=getattr(gateway,"generate_with_cognitive_goal_suggestion",None)
+            suggest=getattr(active_gateway,"generate_with_goal_suggestion",None)
+            proactive=getattr(active_gateway,"generate_with_cognitive_goal_suggestion",None)
+            ordinary_context=context
             if adaptive_goal_dialogue and callable(proactive):
                 from .cognitive_goal_discovery import prepare_proactive_context
                 before_chars=sum(len(m.content) for m in context.messages) if span is not None else 0
@@ -2431,7 +2440,15 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                         delta,max(0,max_context_chars-before_chars)).emit(span,attempt+1)
             if (context.cognitive_goal_source is not None and context.cognitive_goal_source.proactive
                     and callable(proactive)):
-                generated=invoke_model(proactive,context.messages)
+                from .runtime_model_routing import RegistryRuntime
+                if type(gateway) is RegistryRuntime:
+                    def restore_ordinary():
+                        nonlocal context
+                        context=ordinary_context
+                    generated=invoke_model(proactive,context.messages,
+                        _plain_messages=ordinary_context.messages,_on_plain=restore_ordinary)
+                else:
+                    generated=invoke_model(proactive,context.messages)
             elif (adaptive_goal_dialogue and callable(suggest)
                     and suggestion_context_eligible(context)):
                 generated=invoke_model(suggest,context.messages)
@@ -2439,7 +2456,7 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                     and should_interpret_with_model(context.messages[-1].content)):
                 generated=invoke_model(enriched,context.messages)
             else:
-                generated=invoke_model(gateway.generate,context.messages)
+                generated=invoke_model(active_gateway.generate,context.messages)
         try:
             committed=commit_text_response(connection,actor,context,generated,
                                         model_generated=not (direct or goal_direct or guidance_direct),meaning_change_direct=direct,

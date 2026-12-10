@@ -398,7 +398,7 @@ def _checked(work:CognitiveWork,draft:CognitiveDraft) -> tuple:
 
 def commit_cognition(
     connection:Connection,lease:OperationLease,work:CognitiveWork,
-    draft:CognitiveDraft,model_id:str,
+    draft:CognitiveDraft,model_id:str,*,dispatch_id=None,
 ) -> CognitiveCommitted:
     """Commit source-fenced, model-interpreted candidates in a short transaction."""
     require_idle(connection)
@@ -463,6 +463,11 @@ def commit_cognition(
             if _digest(rows)!=work.source_digest:
                 raise StaleCognition("cognitive source digest changed")
             require_current_pattern_candidates(cur,work)
+            if dispatch_id is not None:
+                from .model_admission import record_owner_commit
+                record_owner_commit(cur,dispatch_id,lease.user_id,lease.instance_id,
+                    "OPERATION",lease.operation_id,model_id,lease.operation_id,
+                    claim_generation=lease.claim_generation)
             count=intentions=0
             for item in proposals:
                 reflection_id=uuid4()
@@ -607,7 +612,22 @@ def run_cognition(
         )
     else:
         try:
-            structured=getattr(gateway,"generate_structured",None)
+            from .runtime_model_routing import bind_operation
+            from .model_registry_contracts import Workload
+            def guard(cur):
+                cur.execute("""SELECT * FROM cognitive_jobs WHERE operation_id=%s
+                               AND user_id=%s AND instance_id=%s""",
+                            (lease.operation_id,lease.user_id,lease.instance_id))
+                job=cur.fetchone()
+                if job is None or job["committed_at"] is not None:
+                    raise StaleCognition("cognitive source changed before registered dispatch")
+                require_current_pattern_candidates(cur,work)
+                from .workflow_evidence import lock_scope
+                lock_scope(cur,lease.user_id,lease.instance_id)
+                if _digest(_range(cur,job))!=work.source_digest:
+                    raise StaleCognition("cognitive source changed before registered dispatch")
+            active_gateway=bind_operation(connection,gateway,lease,Workload.COGNITIVE_REFLECTION,owner_guard=guard)
+            structured=getattr(active_gateway,"generate_structured",None)
             if callable(structured):
                 request=structured_request(work,_messages(work,span_wire=True))
                 generated=invoke_observed(observation,structured,request.messages,schema=request.schema,
@@ -616,10 +636,11 @@ def run_cognition(
             else:
                 # Legacy deterministic/custom gateways keep their UUID
                 # contract. Never fall back after a structured call fails.
-                generated=invoke_observed(observation,gateway.generate,_messages(work))
+                generated=invoke_observed(observation,active_gateway.generate,_messages(work))
                 draft=_parse(generated.text)
             result=commit_cognition(
                 connection,lease,work,draft,generated.model_id,
+                **({"dispatch_id":generated.dispatch_id} if generated.dispatch_id is not None else {}),
             )
         except (InvalidCognitiveProposal,ModelUnavailable,ExpectationVersionConflict) as exc:
             # P0 owns retry/backoff and max attempts, not this model worker.

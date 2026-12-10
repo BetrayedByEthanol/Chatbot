@@ -217,33 +217,37 @@ def _context(cur,actor,command,snapshot,captured,goals,arbitration_rows,workload
 
 def _read(connection,actor,command):
     with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
-        _selected(cur,actor,command)
-        if actor.application_session_id is not None:
-            from .application_auth import check_application_actor
-            check_application_actor(cur,actor,command.instance_id,command.expected_generation)
-        cur.execute("SELECT presence_revision FROM persona_selection WHERE user_id=%s",(actor.user_id,))
-        presence=cur.fetchone()["presence_revision"]
-        arbitration_rows=[]
-        workload_inventory={}
-        prepared=_prepare(cur,actor,command.instance_id,command.goal_id,write=False,
-                          arbitration_rows=arbitration_rows,workload_inventory=workload_inventory)
-        lock_scope(cur,actor.user_id,command.instance_id)
-        from .goal_planning_inputs import _now
-        now=_now(cur)
-        captured={"tasks":{},"plans":{},"procedures":{}}
-        snapshot=_snapshot(cur,actor,*prepared,context=captured,now=now)
-        digest=_digest(_encode(snapshot))
-        row=_latest(cur,prepared[0][0])
-        latest=row["review_id"] if row else None
-        if digest!=command.snapshot_sha256 or latest!=command.expected_previous_review_id:
-            raise VersionConflict("semantic planning snapshot or review head changed")
-        base=dict(goal_id=snapshot.goal_id,goal_version=snapshot.goal_version,
-                  snapshot_sha256=digest,latest_review_id=latest,maturity=maturity(snapshot))
-        if not snapshot.reviewable:
-            return base,None,"OWNER_STOP",presence
-        context,reason=_context(cur,actor,command,snapshot,captured,prepared[1],arbitration_rows,
-                                workload_inventory,now=now)
-        return base,context,reason,presence
+        return _read_locked(cur,actor,command)
+
+
+def _read_locked(cur,actor,command):
+    _selected(cur,actor,command)
+    if actor.application_session_id is not None:
+        from .application_auth import check_application_actor
+        check_application_actor(cur,actor,command.instance_id,command.expected_generation)
+    cur.execute("SELECT presence_revision FROM persona_selection WHERE user_id=%s",(actor.user_id,))
+    presence=cur.fetchone()["presence_revision"]
+    arbitration_rows=[]
+    workload_inventory={}
+    prepared=_prepare(cur,actor,command.instance_id,command.goal_id,write=False,
+                      arbitration_rows=arbitration_rows,workload_inventory=workload_inventory)
+    lock_scope(cur,actor.user_id,command.instance_id)
+    from .goal_planning_inputs import _now
+    now=_now(cur)
+    captured={"tasks":{},"plans":{},"procedures":{}}
+    snapshot=_snapshot(cur,actor,*prepared,context=captured,now=now)
+    digest=_digest(_encode(snapshot))
+    row=_latest(cur,prepared[0][0])
+    latest=row["review_id"] if row else None
+    if digest!=command.snapshot_sha256 or latest!=command.expected_previous_review_id:
+        raise VersionConflict("semantic planning snapshot or review head changed")
+    base=dict(goal_id=snapshot.goal_id,goal_version=snapshot.goal_version,
+              snapshot_sha256=digest,latest_review_id=latest,maturity=maturity(snapshot))
+    if not snapshot.reviewable:
+        return base,None,"OWNER_STOP",presence
+    context,reason=_context(cur,actor,command,snapshot,captured,prepared[1],arbitration_rows,
+                            workload_inventory,now=now)
+    return base,context,reason,presence
 
 
 def assess_goal_plan(connection,actor,command:AssessGoalPlanCommand,gateway):
@@ -264,7 +268,16 @@ def assess_goal_plan(connection,actor,command:AssessGoalPlanCommand,gateway):
             workload=context.workload,recursive_workload=context.recursive_workload,
             local_assessment=context.local_assessment)
     require_idle(connection)
-    model_id,finding,recommendation=evaluate_context(context,gateway)
+    from .runtime_model_routing import bind_review
+    from .model_registry_contracts import Workload
+    def guard(cur):
+        fresh_base,fresh,fresh_reason,fresh_presence=_read_locked(cur,actor,command)
+        if (fresh_base!=base or fresh is None or fresh_reason!=reason or fresh_presence!=presence
+            or context_digest(fresh)!=context_digest(context)):
+            raise VersionConflict("advice input changed before registered dispatch")
+    active_gateway=bind_review(connection,gateway,actor,command,guard,
+                               workload=Workload.STRATEGY_REVIEW,source_id=command.goal_id)
+    model_id,finding,recommendation=evaluate_context(context,active_gateway)
     require_idle(connection)
     after,current,current_reason,current_presence=_read(connection,actor,command)
     if (after!=base or current is None or current_reason!=reason or current_presence!=presence

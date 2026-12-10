@@ -564,3 +564,88 @@ def test_wrong_article_identity_denies_model_disclosure(dsn,postgres,model_pool)
          provider=lambda *_:source().model_copy(update={"doi":"10.1234/other"}))
     assert gateway.calls==0
     assert read(dsn,user,instance,cmd.synthesis_id).status=="FAILED"
+
+
+@pytest.mark.parametrize("route",["approved","wrong_model","disabled","narrowed","output_limit"])
+def test_registered_required_schema_routes_only_to_eligible_approved_model(
+    dsn,postgres,model_pool,monkeypatch,route,
+):
+    from test_phase3_goals import call,actor
+    from test_p35_f3a_model_registry import operator,replace_command
+    from persona_agent.model_registry import replace_registry
+    from persona_agent.model_registry_contracts import (
+        ProviderConfig,ModelProfile,RoutingPolicy,RegistrySpec,PersonaRestriction,
+    )
+    from persona_agent.runtime_model_routing import RegistryRuntime
+    from persona_agent.research_synthesis import (
+        request_research_synthesis,run_one_research_synthesis,
+    )
+    user,instance,conv,goal,parent,pin=prepared(dsn)
+    cmd=request(dsn,user,instance,conv,goal,pin)
+    local=ProviderConfig(provider_id=uuid4(),kind="OLLAMA",endpoint="http://127.0.0.1:11434")
+    text_only=ModelProfile(profile_id=uuid4(),provider_id=local.provider_id,model=MODEL,
+        capabilities=("TEXT",),allowed_workloads=("RESEARCH",))
+    # A different structured model is never a substitute for the approved
+    # model, even when it appears earlier in the policy than the valid one.
+    other=ModelProfile(profile_id=uuid4(),provider_id=local.provider_id,model="different-model",
+        capabilities=("TEXT","STRUCTURED"),allowed_workloads=("RESEARCH",),
+        max_output_tokens=SYNTHESIS_MAX_TOKENS)
+    approved=ModelProfile(profile_id=uuid4(),provider_id=local.provider_id,
+        model="another-model" if route=="wrong_model" else MODEL,
+        capabilities=("TEXT","STRUCTURED"),allowed_workloads=("RESEARCH",),
+        enabled=route!="disabled",
+        max_output_tokens=SYNTHESIS_MAX_TOKENS-1 if route=="output_limit" else SYNTHESIS_MAX_TOKENS)
+    spec=RegistrySpec(providers=(local,),profiles=(text_only,other,approved),
+        policies=(RoutingPolicy(workload="RESEARCH",mode="FALLBACK",
+            profile_ids=(text_only.profile_id,other.profile_id,approved.profile_id)),),
+        restrictions=(PersonaRestriction(instance_id=instance,workload="RESEARCH",
+            profile_ids=(text_only.profile_id,other.profile_id)),) if route=="narrowed" else ())
+    call(dsn,replace_registry,operator(user),replace_command(instance,spec))
+    call(dsn,request_research_synthesis,actor(user),cmd)
+    fetched=[]
+    constructed=[]
+    with postgres.connect(dsn,autocommit=True) as conn:
+        gateway=Gateway(connection=conn)
+        def factory(uid,provider,profile,**kwargs):
+            constructed.append(profile.profile_id)
+            assert route=="approved" and profile.profile_id==approved.profile_id
+            return gateway
+        def provider(doi,pmcid):
+            fetched.append((doi,pmcid))
+            return source()
+        monkeypatch.setattr("persona_agent.runtime_model_routing._build_gateway",factory)
+        lease=run_one_research_synthesis(conn,worker_id="registered-schema",
+            gateway=RegistryRuntime(),provider=provider)
+    assert lease.operation_id==cmd.synthesis_id
+    view=read(dsn,user,instance,cmd.synthesis_id)
+    with postgres.connect(dsn,autocommit=True) as conn:
+        from psycopg.rows import dict_row
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute("""SELECT * FROM model_dispatches WHERE user_id=%s AND instance_id=%s
+                           AND source_kind='OPERATION' AND source_id=%s""",
+                        (user,instance,cmd.synthesis_id))
+            rows=cur.fetchall()
+    if route=="approved":
+        assert view.status=="DRAFT_AVAILABLE" and view.result.model_id==MODEL
+        assert view.result.synthesis==SynthesisDraft.model_validate(draft_data())
+        assert fetched==[(DOI,PMC)] and constructed==[approved.profile_id] and gateway.calls==1
+        row,=rows
+        assert row["capability"]=="STRUCTURED" and row["status"]=="SUCCEEDED"
+        assert row["profile_id"]==approved.profile_id and row["registry_revision"]==1
+        assert row["owner_result_id"]==cmd.synthesis_id
+        assert row["output_tokens"]==SYNTHESIS_MAX_TOKENS
+        assert [d["reason"] for d in row["decisions"]]==[
+            "CAPABILITY_MISSING","APPROVED_MODEL_MISMATCH","SELECTED"]
+    else:
+        assert view.status=="FAILED" and view.result is None
+        assert not constructed and gateway.calls==0
+        if route=="output_limit":
+            # Advisory capability detection cannot reserve the actual request.
+            # The full schema budget must be enforced at final admission.
+            assert fetched==[(DOI,PMC)]
+            row,=rows
+            assert row["status"]=="REJECTED" and row["profile_id"] is None
+            assert row["capability"]=="STRUCTURED"
+            assert row["decisions"][-1]["reason"]=="OUTPUT_LIMIT"
+        else:
+            assert not fetched and not rows

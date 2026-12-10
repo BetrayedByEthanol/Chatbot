@@ -1,0 +1,300 @@
+"""F3b owner-bound private runtime inference using the F3a registry.
+
+RegistryRuntime is a trusted host injection marker, not a gateway callable
+by arbitrary clients. Owners bind it at their actual inference boundary.
+Workload and scope come from committed turn/claim/owner evidence, never
+model output or request routing parameters. All live persona data is
+PRIVATE: no cloud dispatch or automatic legacy fallback.
+"""
+from dataclasses import dataclass,replace
+from uuid import uuid4
+
+from psycopg.rows import dict_row
+
+from .conversation_contracts import ModelMessage,ModelReply,ModelUnavailable,StaleConversation
+from .model_registry import _current
+from .model_registry_contracts import Workload,ModelCapability,DataClass,RouteRequest,plan_route
+from .model_admission import lock_registry,profile_available,source_busy,insert_dispatch,finish_dispatch
+from .registered_model_gateway import _build_gateway
+from .operation_contracts import require_idle,require_claim,require_current_authority,StaleOperation
+
+
+@dataclass(frozen=True,slots=True)
+class RegistryRuntime:
+    """Explicit local operator selection; no arbitrary route or credential."""
+    pass
+
+
+def registry_mode_enabled(env=None):
+    import os
+    value=(os.environ if env is None else env).get("PERSONA_MODEL_ROUTING","legacy")
+    if value not in ("legacy","registry"):
+        raise ValueError("invalid model routing mode")
+    return value=="registry"
+
+
+def configured_gateway(model,*,registry=None,**settings):
+    """Legacy constructor remains identical unless explicitly opted in."""
+    if registry is None:
+        registry=registry_mode_enabled()
+    if type(registry) is not bool:
+        raise ValueError("invalid model routing mode")
+    if registry:
+        return RegistryRuntime()
+    from .model_gateway import OllamaChatGateway
+    return OllamaChatGateway(model=model,**settings)
+
+
+class _BoundGateway:
+    """Internal one-owner binding, with a short guarded admission per call."""
+    _OPTIONAL_METHODS=frozenset(("generate_interpreted",
+                    "generate_with_goal_suggestion","generate_with_cognitive_goal_suggestion"))
+    _STRUCTURED_METHODS=_OPTIONAL_METHODS|{"generate_structured"}
+
+    def __init__(self,connection,user_id,instance_id,workload,source_kind,source_id,
+                 guard,*,claim_generation=None,expected_model=None,context_chars=1):
+        self._connection=connection
+        self._uid=user_id
+        self._iid=instance_id
+        self._workload=workload
+        self._kind=source_kind
+        self._source=source_id
+        self._claim=claim_generation
+        self._guard=guard
+        self._expected_model=expected_model
+        self._context_chars=max(1,context_chars)
+        require_idle(connection)
+        with connection.cursor(row_factory=dict_row) as cur:
+            self._snapshot=_current(cur,user_id)
+
+    def _plan(self,capability,chars,tokens):
+        return plan_route(self._snapshot,RouteRequest(instance_id=self._iid,
+            workload=self._workload,capability=capability,data_class=DataClass.PRIVATE,
+            context_chars=chars,output_tokens=tokens))
+
+    def _profile(self,pid):
+        return next(p for p in self._snapshot.spec.profiles if p.profile_id==pid)
+
+    @property
+    def model(self):
+        # Only the existing exact-model research approval may read this.
+        return self._expected_model
+
+    def __getattr__(self,name):
+        if name not in self._STRUCTURED_METHODS:
+            raise AttributeError(name)
+        # Advisory method availability, not a reservation. Required schema
+        # generation must not be hidden by a preceding TEXT-only candidate.
+        # STRUCTURED profiles also require TEXT, so this is equivalent to
+        # the previous optional capability check. Final admission still
+        # checks the actual prompt, output budget, capacity and owner fences.
+        # Optional conversation enrichment may downgrade at that boundary;
+        # explicit generate_structured never does.
+        plan=self._plan(ModelCapability.STRUCTURED,min(self._context_chars,1_000_000),1)
+        if not any(self._expected_model is None or self._profile(pid).model==self._expected_model
+                   for pid in plan.eligible):
+            raise AttributeError(name)
+        def invoke(messages,**kwargs):
+            return self._invoke(name,messages,**kwargs)
+        return invoke
+
+    def generate(self,messages):
+        return self._invoke("generate",messages)
+
+    def _invoke(self,method,messages,**kwargs):
+        require_idle(self._connection)
+        if (not messages or len(messages)>256 or any(type(m) is not ModelMessage
+                or m.role not in ("system","user","assistant") or type(m.content) is not str
+                for m in messages)):
+            raise ModelUnavailable("invalid registered inference input")
+        optional=method in self._OPTIONAL_METHODS
+        plain=kwargs.pop("_plain_messages",messages) if optional else messages
+        on_plain=kwargs.pop("_on_plain",None) if optional else None
+        if not plain or len(plain)>256 or any(type(m) is not ModelMessage
+                or m.role not in ("system","user","assistant") or type(m.content) is not str
+                for m in plain):
+            raise ModelUnavailable("invalid registered plain inference input")
+        chars=sum(len(m.content) for m in plain)
+        enriched_chars=None
+        enriched_plan=None
+        if optional:
+            from .model_gateway import interpreted_messages
+            enriched=interpreted_messages(messages,
+                suggest_goal=method=="generate_with_goal_suggestion" or kwargs.get("suggest_goal",False),
+                suggest_cognitive_goal=method=="generate_with_cognitive_goal_suggestion" or kwargs.get("suggest_cognitive_goal",False))
+            enriched_chars=sum(len(m.content) for m in enriched)
+            if len(enriched)<=256 and 1<=enriched_chars<=1_000_000:
+                enriched_plan=self._plan(ModelCapability.STRUCTURED,enriched_chars,1)
+        tokens=kwargs.get("max_tokens",1)
+        if not 1<=chars<=1_000_000 or type(tokens) is not int or not 1<=tokens<=8192:
+            raise ModelUnavailable("registered inference input exceeds bounds")
+        capability=ModelCapability.TEXT if optional or method=="generate" else ModelCapability.STRUCTURED
+        dispatch_id=uuid4()
+        profile=None
+        reason="NO_POLICY"
+        decisions=[]
+        plan=self._plan(capability,chars,tokens)
+        with self._connection.transaction(),self._connection.cursor(row_factory=dict_row) as cur:
+            # This per-user registry lock is only used by model admission
+            # and provisioning. Ordinary owner writes do not acquire it.
+            # Take it before owner reads, then revalidate the source and
+            # authority after any wait, in the existing owner lock order.
+            current=lock_registry(cur,self._uid)
+            if current.revision!=self._snapshot.revision:
+                reason="STALE_REGISTRY"
+            elif source_busy(cur,self._uid,self._iid,self._kind,self._source):
+                reason="SOURCE_BUSY"
+            else:
+                reason=plan.reason.value
+                for candidate in plan.candidates:
+                    entry=candidate.model_dump(mode="json")
+                    if candidate.profile_id in plan.eligible:
+                        p=self._profile(candidate.profile_id)
+                        if self._expected_model is not None and p.model!=self._expected_model:
+                            entry["reason"]="APPROVED_MODEL_MISMATCH"
+                        elif not profile_available(cur,self._uid,p):
+                            entry["reason"]="CAPACITY"
+                            reason="CAPACITY"
+                        elif profile is None:
+                            profile=p
+                            entry["reason"]="SELECTED"
+                        else:
+                            entry["reason"]="LOWER_PREFERENCE"
+                    decisions.append(entry)
+                if profile is None and reason=="ELIGIBLE":
+                    reason="UNSUPPORTED"
+            if profile is not None and optional:
+                # Preserve policy order: first capacity-eligible plain profile,
+                # then enrich only if the complete wire prompt fits that same
+                # profile. Never switch profiles just to obtain metadata.
+                if enriched_plan is not None and profile.profile_id in enriched_plan.eligible:
+                    chars=enriched_chars
+                    capability=ModelCapability.STRUCTURED
+                    enrichment="SELECTED"
+                else:
+                    if ModelCapability.STRUCTURED not in profile.capabilities:
+                        enrichment="CAPABILITY_MISSING"
+                    elif enriched_plan is None:
+                        enrichment="CONTEXT_LIMIT"
+                    else:
+                        enrichment=next(c.reason.value for c in enriched_plan.candidates
+                                        if c.profile_id==profile.profile_id)
+                    method="generate"
+                    messages=plain
+                    kwargs={}
+                    if on_plain is not None:
+                        # Restore owner context/lineage before its authority
+                        # guard and subsequent result commit.
+                        on_plain()
+                for entry in decisions:
+                    if entry["profile_id"]==str(profile.profile_id):
+                        entry["optional_enrichment"]=enrichment
+            # Check live lease/session/current source after the registry
+            # lock wait. This is the short dispatch linearization boundary.
+            self._guard(cur)
+            insert_dispatch(cur,dispatch_id=dispatch_id,user_id=self._uid,instance_id=self._iid,
+                revision=self._snapshot.revision,source_kind=self._kind,source_id=self._source,
+                claim_generation=self._claim,workload=self._workload,capability=capability,
+                data_class=DataClass.PRIVATE,context_chars=chars,
+                output_tokens=(kwargs.get("max_tokens") if method=="generate_structured"
+                               else profile.max_output_tokens if profile else None),
+                mode=plan.mode,decisions=decisions,profile=profile,
+                status="ACTIVE" if profile else "REJECTED",reason="ADMITTED" if profile else reason)
+        if profile is None:
+            raise ModelUnavailable("registered model route unavailable")
+        provider=next(p for p in self._snapshot.spec.providers if p.provider_id==profile.provider_id)
+        try:
+            gateway=_build_gateway(self._uid,provider,profile)
+            result=getattr(gateway,method)(messages,**kwargs)
+            if type(result) is not ModelReply or result.model_id!=profile.model:
+                raise ModelUnavailable("registered model identity mismatch")
+        except Exception as exc:
+            finish_dispatch(self._connection,self._uid,self._iid,dispatch_id,success=False,
+                            reason="MODEL_UNAVAILABLE" if isinstance(exc,ModelUnavailable) else "INTERNAL_ERROR")
+            if isinstance(exc,ModelUnavailable):
+                raise
+            raise ModelUnavailable("registered model invocation failed") from None
+        finish_dispatch(self._connection,self._uid,self._iid,dispatch_id,success=True,reason="COMPLETED")
+        return replace(result,dispatch_id=dispatch_id)
+
+
+def bind_conversation(connection,gateway,actor,context,*,context_getter=None):
+    if type(gateway) is not RegistryRuntime:
+        return gateway
+    from .conversation import _pending_response_anchor
+    from .memory_read_policy import require_historical_read_fence
+    from .raw_context import require_raw_context_fence
+    from .response_lineage import require_preference_fence
+    initial=context
+    def guard(cur):
+        context=initial if context_getter is None else context_getter()
+        if (context.turn_id,context.instance_id)!=(initial.turn_id,initial.instance_id):
+            raise StaleConversation("registered response scope changed")
+        item=_pending_response_anchor(cur,actor,context.turn_id)
+        if (item["instance_id"]!=context.instance_id or item["conversation_id"]!=context.conversation_id
+            or item["selection_generation"]!=context.selection_generation
+            or item["revision"]!=context.conversation_revision):
+            raise StaleConversation("registered response context changed")
+        cur.execute("""SELECT revision FROM conversations
+                       WHERE conversation_id=%s AND user_id=%s AND instance_id=%s FOR SHARE""",
+                    (context.conversation_id,actor.user_id,context.instance_id))
+        current=cur.fetchone()
+        if current is None or current["revision"]!=context.conversation_revision:
+            raise StaleConversation("registered response context changed during admission")
+        if context.preference_fence is not None:
+            require_preference_fence(cur,actor.user_id,context.instance_id,context.preference_fence)
+        for fence in (context.historical_fence,context.presentation_fence,context.cognitive_goal_fence):
+            if fence is not None:
+                require_historical_read_fence(cur,actor.user_id,context.instance_id,fence)
+        if context.raw_context_fence is not None:
+            require_raw_context_fence(cur,actor.user_id,context.instance_id,
+                                      context.conversation_id,context.raw_context_fence)
+    return _BoundGateway(connection,actor.user_id,context.instance_id,Workload.CONVERSATION,
+        "TURN",context.turn_id,guard,context_chars=sum(len(m.content) for m in context.messages))
+
+
+def bind_operation(connection,gateway,lease,workload,*,owner_guard=None,expected_model=None):
+    if type(gateway) is not RegistryRuntime:
+        return gateway
+    # Fixed workload mapping; no model-provided operation name or scope.
+    from .summary_contracts import SUMMARY_OPERATION
+    from .cognitive_contracts import COGNITIVE_OPERATION
+    from .goal_autonomy_contracts import GOAL_EVALUATION_OPERATION
+    from .external_research_contracts import SYNTHESIS_OPERATION
+    types={Workload.SHORT_SUMMARY:SUMMARY_OPERATION,Workload.LONG_SUMMARY:SUMMARY_OPERATION,
+           Workload.COGNITIVE_REFLECTION:COGNITIVE_OPERATION,Workload.GOAL_EVALUATION:GOAL_EVALUATION_OPERATION,
+           Workload.RESEARCH:SYNTHESIS_OPERATION}
+    if workload not in types or not callable(owner_guard):
+        raise ModelUnavailable("unsupported registered operation workload or missing owner guard")
+    def guard(cur):
+        op=require_claim(cur,lease)
+        if op["operation_type"]!=types[workload]:
+            raise StaleOperation("registered workload does not match claimed operation")
+        require_current_authority(cur,op)
+        owner_guard(cur)
+        require_claim(cur,lease)
+    return _BoundGateway(connection,lease.user_id,lease.instance_id,workload,"OPERATION",
+        lease.operation_id,guard,claim_generation=lease.claim_generation,expected_model=expected_model)
+
+
+def bind_delivery(connection,gateway,lease,event,source,owner_guard):
+    if type(gateway) is not RegistryRuntime:
+        return gateway
+    from .event_delivery import _locked_claim
+    def guard(cur):
+        _locked_claim(cur,lease)
+        owner_guard(cur)
+        _locked_claim(cur,lease)
+    return _BoundGateway(connection,event["user_id"],event["instance_id"],Workload.MEMORY_EXTRACTION,
+        "DELIVERY",lease.delivery_id,guard,claim_generation=lease.claim_generation)
+
+
+def bind_review(connection,gateway,actor,command,owner_guard,*,workload=Workload.SEMANTIC_REVIEW,source_id=None):
+    if type(gateway) is not RegistryRuntime:
+        return gateway
+    from .goal_state import _selected
+    def guard(cur):
+        _selected(cur,actor,command)
+        owner_guard(cur)
+    return _BoundGateway(connection,actor.user_id,command.instance_id,workload,
+        "REVIEW",source_id or command.proposal_id,guard)

@@ -108,7 +108,7 @@ As a local operator, I want reproducible startup, dependency health and controll
 
 ### PPA-US-152 — Configure model providers and secure credentials
 
-**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F3a candidate: protected credential references, registered adapters and synthetic probes; live evidence pending
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F3a merged: protected credential references, registered adapters and synthetic probes; F3c live cloud evidence pending
 
 As an administrator, I want to register local Ollama and OpenAI API providers with secure credentials, so that provider integration does not require code edits.
 
@@ -121,7 +121,7 @@ As an administrator, I want to register local Ollama and OpenAI API providers wi
 
 ### PPA-US-153 — Register model profiles with explicit permitted workloads
 
-**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** F3a candidate: versioned profiles and workload/data/capability eligibility; runtime integration pending
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** F3a merged; F3b candidate: owner-bound workload/data/capability enforcement and per-profile admission
 
 As an administrator, I want model capabilities, limits and allowed workloads configurable, so that an expensive cloud model can be restricted to tool creation.
 
@@ -134,7 +134,7 @@ As an administrator, I want model capabilities, limits and allowed workloads con
 
 ### PPA-US-154 — Route inference with versioned workload policies
 
-**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** F3a candidate: policy planner, persona narrowing and synthetic dispatch; owner-bound runtime and capacity admission pending
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** F3a merged; F3b candidate: revision-bound dispatch, current owner checks, capacity and historical attribution
 
 As an administrator, I want fixed, fallback, adaptive and disabled policies per workload, so that the best eligible model can be selected without hidden cloud use.
 
@@ -272,3 +272,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F3a continuation
 
 [F3a model registry and routing foundation](p35-f3a-model-registry.md) records bounded implementation and remaining runtime integration for US-152–154. No formal exit or TDEV authority is promoted.
+
+### F3b continuation evidence
+
+[F3b runtime routing](p35-f3b-runtime-routing.md) binds existing owners to registered profiles, with explicit opt-in and fail-closed routing. US-152–154 remain open for reviewed executable evidence and F3c closure; no formal E4/E7 promotion.

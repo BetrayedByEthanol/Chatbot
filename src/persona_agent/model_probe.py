@@ -12,7 +12,8 @@ from .conversation_contracts import ModelMessage,ModelUnavailable
 from .model_registry_contracts import (
     Contract,Workload,ModelCapability,DataClass,RouteRequest,plan_route,
 )
-from .model_registry import read_registry,_scope,_current,_event,REGISTRY_OPERATOR
+from .model_registry import read_registry,_scope,_event,REGISTRY_OPERATOR
+from .model_admission import lock_registry,profile_available,insert_dispatch,finish_dispatch
 from .registered_model_gateway import _build_gateway
 from .lifecycle import TrustedPlatformActor
 from .operation_contracts import require_idle
@@ -35,15 +36,25 @@ class ProbeResult(Contract):
     duration_ms: int | None = None
 
 
-def _audit(connection,actor,instance_id,result,*,started=False):
+def _audit(connection,actor,instance_id,result,*,started=False,profile=None,plan=None):
     require_idle(connection)
     with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
         _scope(cur,actor.user_id,instance_id)
         # Admission is a short snapshot check, not a held network lock.
         if started:
-            cur.execute("SELECT id FROM users WHERE id=%s FOR SHARE",(actor.user_id,))
-            if cur.fetchone() is None or _current(cur,actor.user_id).revision!=result.registry_revision:
-                return False
+            snapshot=lock_registry(cur,actor.user_id)
+            if snapshot.revision!=result.registry_revision:
+                return "STALE"
+            if not profile_available(cur,actor.user_id,profile):
+                return "CAPACITY"
+            messages=STRUCTURED_MESSAGES if result.capability is ModelCapability.STRUCTURED else PROBE_MESSAGES
+            insert_dispatch(cur,dispatch_id=result.probe_id,user_id=actor.user_id,instance_id=instance_id,
+                revision=result.registry_revision,source_kind="PROBE",source_id=result.probe_id,
+                claim_generation=None,workload=result.workload,capability=result.capability,data_class=DataClass.SYNTHETIC,
+                context_chars=sum(len(m.content) for m in messages),output_tokens=min(profile.max_output_tokens,128),
+                mode=plan.mode if plan else None,
+                decisions=[{"profile_id":str(profile.profile_id),"provider_id":str(profile.provider_id),"reason":"SELECTED"}],
+                profile=profile,status="ACTIVE",reason="ADMITTED")
         _event(cur,actor.user_id,instance_id,result.probe_id,result.registry_revision,
                kind="model.probe.started.v1" if started else "model.probe.finished.v1",
                detail={"probe_id":str(result.probe_id),"profile_id":str(result.profile_id) if result.profile_id else None,
@@ -51,7 +62,7 @@ def _audit(connection,actor,instance_id,result,*,started=False):
                        "capability":result.capability.value,
                        "outcome":"ADMITTED" if started else result.outcome,
                        "duration_ms":None if started else result.duration_ms})
-        return True
+        return "ADMITTED" if started else "RECORDED"
 
 
 def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,structured=False,env=None):
@@ -75,6 +86,7 @@ def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,str
     messages=STRUCTURED_MESSAGES if structured else PROBE_MESSAGES
     snapshot=read_registry(connection,actor,instance_id)
     probe_id=uuid4()
+    plan=None
     if workload is not None:
         plan=plan_route(snapshot,RouteRequest(instance_id=instance_id,workload=workload,
             capability=capability,data_class=DataClass.SYNTHETIC,
@@ -107,8 +119,9 @@ def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,str
         _audit(connection,actor,instance_id,result)
         return result
     provisional=ProbeResult(**base,outcome="UNAVAILABLE")
-    if not _audit(connection,actor,instance_id,provisional,started=True):
-        result=ProbeResult(**base,outcome="STALE")
+    admission=_audit(connection,actor,instance_id,provisional,started=True,profile=p,plan=plan)
+    if admission!="ADMITTED":
+        result=ProbeResult(**base,outcome="STALE" if admission=="STALE" else "UNAVAILABLE")
         _audit(connection,actor,instance_id,result)
         return result
     start=monotonic_ns()
@@ -126,6 +139,8 @@ def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,str
         outcome="SUCCESS"
     except (ModelUnavailable,ValueError,TypeError):
         outcome="FAILED"
+    finish_dispatch(connection,actor.user_id,instance_id,probe_id,success=outcome=="SUCCESS",
+                    reason="COMPLETED" if outcome=="SUCCESS" else "MODEL_UNAVAILABLE")
     result=ProbeResult(**base,outcome=outcome,duration_ms=(monotonic_ns()-start)//1_000_000)
     _audit(connection,actor,instance_id,result)
     return result

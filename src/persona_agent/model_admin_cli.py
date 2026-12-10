@@ -30,6 +30,10 @@ def build_parser():
     target.add_argument("--profile",type=_uuid)
     target.add_argument("--workload",choices=tuple(w.value for w in Workload))
     probe.add_argument("--structured",action="store_true")
+    release=sub.add_parser("release-stopped",help="reconcile an interrupted request after verifying it stopped")
+    release.add_argument("--dispatch",type=_uuid,required=True)
+    release.add_argument("--confirmed-stopped",action="store_true",required=True,
+                         help="explicitly confirm original host and provider request have stopped")
     return parser
 
 
@@ -49,6 +53,7 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
         from .lifecycle import TrustedPlatformActor
         from .model_registry import REGISTRY_OPERATOR,read_registry,replace_registry,plan_current_route
         from .model_probe import probe_model
+        from .model_admission import release_stopped_dispatch
         from .runtime import PermissionDenied,VersionConflict,IdempotencyConflict
         actor=TrustedPlatformActor(user_id=uid,source_id=REGISTRY_OPERATOR)
     except ImportError:
@@ -77,6 +82,10 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
                 result=plan_current_route(conn,actor,RouteRequest(
                     instance_id=iid,workload=Workload(args.workload),capability=ModelCapability(args.capability),
                     data_class=DataClass(args.data_class),context_chars=args.context_chars,output_tokens=args.output_tokens))
+            elif args.action=="release-stopped":
+                released=release_stopped_dispatch(conn,actor,iid,args.dispatch)
+                output.write(json.dumps({"dispatch_id":str(args.dispatch),"released":released})+"\n")
+                return 0 if released else 5
             else:
                 result=probe_model(conn,actor,iid,profile_id=args.profile,
                     workload=Workload(args.workload) if args.workload else None,

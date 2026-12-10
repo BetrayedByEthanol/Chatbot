@@ -27,6 +27,7 @@ from .event_delivery import (
 )
 from .lifecycle import TrustedPlatformActor
 from .model_gateway import OllamaChatGateway
+from .runtime_model_routing import configured_gateway,registry_mode_enabled
 from .worker_diagnostics import configured_worker_diagnostics
 from .operation_control import reap_stale_operations
 from .conversation_contracts import ModelUnavailable
@@ -338,7 +339,7 @@ def run_cognitive_worker(
     """Operator-owned service. At most one bounded P0 operation per tick."""
     if not 0.1<=poll_seconds<=30:
         raise ValueError("poll_seconds must be 0.1..30")
-    gateway=OllamaChatGateway(model=model)
+    gateway=configured_gateway(model,registry=True) if registry_mode_enabled() else OllamaChatGateway(model=model)
     stopping=stop or threading.Event()
     with psycopg.connect(dsn,autocommit=True) as connection:
         register_cognitive_consumer(connection)
@@ -385,8 +386,8 @@ def main(argv=None)->int:
             register_cognitive_consumer(connection)
             run_cognitive_scheduling_tick(connection,worker_id=args.worker_id)
         return 0
-    if not args.model:
-        parser.error("--model or COGNITIVE_MODEL required for the inference worker")
+    if not args.model and not registry_mode_enabled():
+        parser.error("--model or COGNITIVE_MODEL required for the legacy inference worker")
     run_cognitive_worker(
         args.dsn,model=args.model,worker_id=args.worker_id,
         poll_seconds=args.poll_seconds,

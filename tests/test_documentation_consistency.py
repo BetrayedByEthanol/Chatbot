@@ -236,11 +236,12 @@ def test_phase35_supplemental_stories_and_exit_gate_stay_separate():
     f2c=DOCS/"p35-f2c-processing-diagnostics.md"
     f2closure=DOCS/"p35-f2-closure.md"
     f3a=DOCS/"p35-f3a-model-registry.md"
+    f3b=DOCS/"p35-f3b-runtime-routing.md"
     ids=re.findall(r"^### PPA-US-(\d{3}) —",_text(stories),re.M)
     assert ids==[str(i) for i in range(145,163)]
     assert not set(ids)&set(_stories())
     assert re.findall(r"^\| E([1-7]) —",_text(plan),re.M)==list("1234567")
-    for path in (plan,stories,candidate,continuation,closure,f2,f2b,f2c,f2closure,f3a):
+    for path in (plan,stories,candidate,continuation,closure,f2,f2b,f2c,f2closure,f3a,f3b):
         for link in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)",_text(path)):
             if ":" not in link:
                 assert (path.parent/unquote(link)).resolve().exists(),(path.name,link)
@@ -254,3 +255,4 @@ def test_phase35_supplemental_stories_and_exit_gate_stay_separate():
         assert "(p35-f2c-processing-diagnostics.md)" in _text(path)
         assert "(p35-f2-closure.md)" in _text(path)
         assert "(p35-f3a-model-registry.md)" in _text(path)
+        assert "(p35-f3b-runtime-routing.md)" in _text(path)

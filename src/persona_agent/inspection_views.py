@@ -210,13 +210,19 @@ def trace_turn(connection,token,instance_id,turn_id):
                ORDER BY created_at DESC,operation_id DESC LIMIT 33""",
             (*_scope(identity),trace.conversation_id,trace.sequence,trace.sequence))
         jobs=cur.fetchall()
+        from .model_admission import dispatch_metadata
+        dispatches=dispatch_metadata(cur,*_scope(identity),source_kind="TURN",source_id=turn_id)
+        # Exact owner result linkage, never guess from the newest attempt.
+        profile=next((r for r in dispatches["records"] if r["owner_result_id"] is not None
+                      and r["owner_result_id"]==trace.response_id),None)
         return {"turn":result,"events":_event_metadata(cur,identity,ids=trace.event_ids),
                 "event_ids_owner_limit":32,
                 "context":_context(cur,identity,turn_id),
                 "cognitive_ranges":{"records":[dict(r) for r in jobs[:32]],"truncated":len(jobs)>32,
                     "semantics":"range overlap; not proof a specific turn caused a reflection"},
                 "diagnostics":_diagnostic_refs(cur,identity,turn_id=turn_id,operation_id=trace.operation_id),
-                "model_profile":None,"first_token_ms":None,"token_usage":None,
+                "model_profile":({k:profile[k] for k in ("dispatch_id","profile_id","provider_id","registry_revision","workload")} if profile else None),
+                "model_dispatches":dispatches,"first_token_ms":None,"token_usage":None,
                 "coverage":"durable recorded stages and available collected telemetry; current reads, not historical replay"}
     return _authorized_read(connection,token,instance_id,InspectionAction.READ_METADATA,query)
 
@@ -272,7 +278,9 @@ def trace_operation(connection,token,instance_id,operation_id):
                FROM procedure_agent_operation_authorizations WHERE user_id=%s AND instance_id=%s AND operation_id=%s""",
             (*_scope(identity),operation_id))
         procedure_stage=cur.fetchone()
+        from .model_admission import dispatch_metadata
         return {"operation":dict(row),
+                "model_dispatches":dispatch_metadata(cur,*_scope(identity),source_kind="OPERATION",source_id=operation_id),
                 "procedure_authorization":dict(procedure_stage) if procedure_stage else None,
                 "goal_evaluation_job":dict(goal_job) if goal_job else None,
                 "cognitive_job":dict(cognition) if cognition else None,
@@ -401,6 +409,7 @@ def inspect_doctor(connection,token,instance_id):
                    AND column_name='context_category'
                ) AS processing_diagnostics_schema,
                to_regclass('model_registry_revisions') IS NOT NULL AS model_registry_schema,
+               to_regclass('model_dispatches') IS NOT NULL AS model_dispatch_schema,
                to_regclass('inspection_consents') IS NOT NULL AS consent_schema""")
         schema=cur.fetchone()
         head=None
