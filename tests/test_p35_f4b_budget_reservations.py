@@ -112,3 +112,48 @@ def test_historical_unknown_is_not_free(dsn):
     call(dsn, replace_budgets, budget_operator(uid), command(iid, rule()))
     with pytest.raises(BudgetUnavailable):
         candidate(dsn, uid, iid, profile)
+
+
+def test_competing_transactions_do_not_oversubscribe(dsn):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    uid, iid = seed(dsn)
+    _, profiles = install_models(dsn, uid, iid, {"CONVERSATION": ("local-chat",)})
+    profile = profiles["local-chat"]
+    call(dsn, replace_budgets, budget_operator(uid), command(iid, rule()))
+    barrier = Barrier(2)
+
+    def contender():
+        barrier.wait(timeout=10)
+        try:
+            candidate(dsn, uid, iid, profile)
+            return "ADMITTED"
+        except BudgetUnavailable:
+            return "DENIED"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(contender) for _ in range(2)]
+        outcomes = [f.result(timeout=30) for f in futures]
+    assert sorted(outcomes) == ["ADMITTED", "DENIED"]
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM model_budget_reservations WHERE user_id=%s",
+                            (uid,)).fetchone() == (1,)
+
+
+def test_request_windows_and_instance_scope(dsn):
+    uid, iid, other = seed(dsn, two=True)
+    _, profiles = install_models(dsn, uid, iid, {"CONVERSATION": ("local-chat",)})
+    profile = profiles["local-chat"]
+    call(dsn, replace_budgets, budget_operator(uid), command(iid,
+         rule(scope="INSTANCE", target_id=iid, metric="REQUESTS", hard_limit=1)))
+    first, _ = candidate(dsn, uid, iid, profile)
+    with pytest.raises(BudgetUnavailable):
+        candidate(dsn, uid, iid, profile)
+    # A sibling instance is outside this rule, but still shares the owner.
+    candidate(dsn, uid, other, profile)
+    # Attribute usage to the original admission window, not completion time.
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("UPDATE model_dispatches SET created_at=created_at-interval '40 days' WHERE dispatch_id=%s",
+                     (first,))
+    candidate(dsn, uid, iid, profile)

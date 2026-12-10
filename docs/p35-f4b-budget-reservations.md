@@ -30,7 +30,7 @@ US-156 criterion 1 and reservation primitives for criterion 2; no formal accepta
 
 F4b does not activate the primitive in runtime routing or probes. F4c must
 wire admission, conservative bounds, rejected-attempt diagnostics, priority
-and P0 protection, and prove concurrent admission and reconciliation. Non-model
+and P0 protection, and prove integrated concurrent admission and reconciliation. Non-model
 operation quotas, deployment-global limits, monetary rates, context breakdown,
 read-only budget diagnostics and administrator UI remain outstanding. Legacy
 unregistered calls remain outside accounting. The budget policy is not a
@@ -43,5 +43,5 @@ historical usage backfill. Restore/rollback requires preserving policy and
 reservation history and reverting application use before schema removal.
 
 Validation: added pure contract tests and PostgreSQL owner/atomic admission/
-reconciliation/unknown-usage tests. Exact-head CI and runtime integration
+reconciliation/unknown-usage, concurrent transactions and window/scope tests. Exact-head CI and runtime integration
 acceptance outstanding; real OpenAI remains independently blocked.
