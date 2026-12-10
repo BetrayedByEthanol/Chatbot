@@ -23,7 +23,7 @@ from .conversation_contracts import TextInputCommand,StaleConversation,ModelUnav
 from .lifecycle import PrimaryActivityCommand,record_primary_activity
 from .response_decisions import decide_response
 from .response_orchestrator import respond_to_user_text
-from .runtime import PermissionDenied,StaleSelection,IdempotencyConflict
+from .runtime import PermissionDenied,StaleSelection,IdempotencyConflict,VersionConflict
 
 MAX_REQUEST_BYTES=65536
 
@@ -181,6 +181,10 @@ class AuthenticatedTextApplication:
                     revoked=revoke_user_inspection_grant(conn,envelope.token.get_secret_value(),request)
                     return {"type":"inspection_consent_revoked","grant_id":str(request.grant_id),
                             "replayed":not revoked}
+                if request.action in ("goal_admin_preview","goal_admin_approve","goal_admin_receipt",
+                                      "goal_admin_list","goal_admin_read"):
+                    from .goal_admin import handle_goal_admin
+                    return handle_goal_admin(conn,envelope.token.get_secret_value(),request)
                 identity=authenticate_application(conn,envelope.token.get_secret_value())
                 observe(DiagnosticCode.SESSION_AUTHENTICATED,severity=Severity.DEBUG)
                 actor=identity.actor
@@ -244,7 +248,7 @@ class AuthenticatedTextApplication:
             return fail(DiagnosticReason.STALE_EVIDENCE)
         except StaleConversation:
             return fail(DiagnosticReason.STALE)
-        except IdempotencyConflict:
+        except (IdempotencyConflict,VersionConflict):
             return fail(DiagnosticReason.CONFLICT)
         except ModelUnavailable:
             return fail(DiagnosticReason.MODEL_UNAVAILABLE,severity=Severity.ERROR,

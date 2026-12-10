@@ -5,26 +5,27 @@ Goal mutation, event/outbox and durable receipt commit together. No user
 turns, strategy selection, tool grants or operations are fabricated.
 """
 from dataclasses import dataclass
-from datetime import timedelta
 import hashlib
 import hmac
 import json
-from uuid import uuid4
+from uuid import UUID,uuid4
 
 from psycopg.rows import dict_row
 
-from .admin_goal_contracts import CHANGE
+from .admin_goal_contracts import (
+    CHANGE,ADMIN_REQUEST,PreviewGoalChange,ApproveGoalChange,ReadGoalReceipt,ListAdminGoals,ReadAdminGoal,
+)
 from .application_auth import authenticate_application
 from .conversation import _selection
 from .goal_state import _goal,_prepare_goal_creation,_prepare_goal_status,_publish
 from .operation_contracts import require_idle
 from .runtime import PermissionDenied,VersionConflict,IdempotencyConflict
-from .workflow_evidence import source_current
+from .workflow_evidence import lock_scope
 
 
 @dataclass(frozen=True)
 class _ScopedChange:
-    instance_id: object
+    instance_id: UUID
     change: object
 
     def __getattr__(self,name):
@@ -196,7 +197,11 @@ def _public_goal(cur,identity,row):
           "horizon","target_at","evaluation_start_at","evaluation_end_at","status","version","creation_authority")
     data={k:(str(row[k]) if k.endswith("_id") and row[k] is not None else
              row[k].isoformat() if k.endswith("_at") and row[k] is not None else row[k]) for k in keys}
-    current=_goal_source_current(cur,row)
+    if row["creation_authority"]=="USER_APPROVED":
+        current=_goal_source_current(cur,row)
+    else:
+        from .goal_alignment import goal_alignment
+        current=goal_alignment(cur,identity.user_id,identity.instance_id,row["goal_id"])[0]=="ELIGIBLE"
     data.update(origin="AUTHENTICATED_APPLICATION" if row.get("admin_approval_id") else "CONVERSATION_OR_DELEGATED",
                 origin_current=current,execution_authorized=False)
     if not current:
@@ -207,6 +212,9 @@ def _public_goal(cur,identity,row):
 
 def handle_goal_admin(connection,token,request):
     require_idle(connection)
+    if type(request) not in (PreviewGoalChange,ApproveGoalChange,ReadGoalReceipt,ListAdminGoals,ReadAdminGoal):
+        raise PermissionDenied("unsupported goal administration request")
+    request=ADMIN_REQUEST.validate_json(request.model_dump_json())
     identity=authenticate_application(connection,token)
     with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
         _selection(cur,identity.actor,identity.instance_id,identity.generation,identity.conversation_id)
@@ -224,6 +232,7 @@ def handle_goal_admin(connection,token,request):
             return _receipt(cur,identity,row)
         if request.action=="goal_admin_read":
             row=_goal(cur,identity.actor,identity.instance_id,request.goal_id,lock="SHARE")
+            lock_scope(cur,identity.user_id,identity.instance_id)
             result=_public_goal(cur,identity,row)
             cur.execute("""SELECT evidence_id,evidence_kind,epistemic_status,source_turn_id,
                            source_quote,goal_version,recorded_at,source_conversation_id
@@ -233,8 +242,9 @@ def handle_goal_admin(connection,token,request):
             rows=cur.fetchall()
             evidence=[]
             for e in rows[:50]:
-                current=source_current(cur,identity.user_id,identity.instance_id,
-                                       e["source_conversation_id"],e["source_turn_id"])
+                cur.execute("SELECT goal_evidence_current(%s,%s,%s,ARRAY[%s]::uuid[]) AS current",
+                            (identity.user_id,identity.instance_id,request.goal_id,e["evidence_id"]))
+                current=bool(cur.fetchone()["current"])
                 evidence.append({"evidence_id":str(e["evidence_id"]),"kind":e["evidence_kind"],
                     "epistemic_status":e["epistemic_status"],"source_turn_id":str(e["source_turn_id"]),
                     "source_quote":e["source_quote"] if current else None,"current":current,
@@ -245,6 +255,7 @@ def handle_goal_admin(connection,token,request):
                            ORDER BY depth,created_at,goal_id LIMIT %s""",
                         (identity.user_id,identity.instance_id,request.limit+1))
             rows=cur.fetchall()
+            lock_scope(cur,identity.user_id,identity.instance_id)
             return {"type":"goal_admin_list","records":[_public_goal(cur,identity,r) for r in rows[:request.limit]],
                     "truncated":len(rows)>request.limit,"execution_authorized":False}
         raise PermissionDenied("unsupported goal administration request")

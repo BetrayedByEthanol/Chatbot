@@ -108,6 +108,9 @@ def _goal_source_current(cur,goal)->bool:
     """Direct USER-approved goal provenance only; delegated review is later work."""
     if goal["creation_authority"]!="USER_APPROVED":
         return False
+    if goal.get("admin_approval_id") is not None:
+        from .goal_admin import admin_origin_current
+        return admin_origin_current(cur,goal)
     cur.execute(
         """SELECT event_type,trust_level,payload FROM events
            WHERE event_id=%s AND user_id=%s AND instance_id=%s""",

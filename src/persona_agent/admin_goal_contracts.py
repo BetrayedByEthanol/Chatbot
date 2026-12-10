@@ -2,7 +2,7 @@
 from typing import Annotated,Literal
 from uuid import UUID
 
-from pydantic import Field,TypeAdapter,field_validator
+from pydantic import Field,TypeAdapter
 from .goal_contracts import GoalDefinition
 from .model_registry_contracts import Contract
 
@@ -47,3 +47,7 @@ class ListAdminGoals(Contract):
 class ReadAdminGoal(Contract):
     action: Literal["goal_admin_read"]
     goal_id: UUID
+
+ADMIN_REQUEST=TypeAdapter(Annotated[
+    PreviewGoalChange|ApproveGoalChange|ReadGoalReceipt|ListAdminGoals|ReadAdminGoal,
+    Field(discriminator="action")])

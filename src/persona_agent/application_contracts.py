@@ -4,6 +4,9 @@ from typing import Annotated,Literal
 from uuid import UUID
 
 from pydantic import BaseModel,ConfigDict,Field,SecretStr,field_validator
+from .admin_goal_contracts import (
+    PreviewGoalChange,ApproveGoalChange,ReadGoalReceipt,ListAdminGoals,ReadAdminGoal,
+)
 
 
 class ApplicationRequest(BaseModel):
@@ -81,6 +84,7 @@ class ApplicationEnvelope(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
     token:SecretStr
     request:Annotated[
-        SubmitText|ResumeText|AcknowledgeText|ReadStatus|RecordPresence|ApproveInspection|RevokeInspection,
+        SubmitText|ResumeText|AcknowledgeText|ReadStatus|RecordPresence|ApproveInspection|RevokeInspection
+        |PreviewGoalChange|ApproveGoalChange|ReadGoalReceipt|ListAdminGoals|ReadAdminGoal,
         Field(discriminator="action"),
     ]
