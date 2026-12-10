@@ -337,6 +337,9 @@ def test_live_registered_conversation(dsn):
     rows=dispatch_rows(dsn,uid,iid)
     assert len(rows)==1 and rows[0]["owner_result_id"]==reply.response_id
     assert rows[0]["status"]=="SUCCEEDED"
+    # The real nonstreaming Ollama response should report generated tokens.
+    assert rows[0]["usage_version"]==1 and rows[0]["invocation_duration_ms"]>=0
+    assert rows[0]["output_tokens_reported"] is not None and rows[0]["output_tokens_reported"]>0
 
 
 @pytest.mark.parametrize("propose",[False,True])
