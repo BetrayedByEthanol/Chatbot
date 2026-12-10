@@ -9,6 +9,7 @@ PRIVATE: no cloud dispatch or automatic legacy fallback.
 from dataclasses import dataclass,replace
 from uuid import uuid4
 from time import monotonic_ns
+import json
 
 from psycopg.rows import dict_row
 
@@ -18,6 +19,8 @@ from .model_registry_contracts import Workload,ModelCapability,DataClass,RouteRe
 from .model_admission import lock_registry,profile_available,source_busy,insert_dispatch,finish_dispatch
 from .registered_model_gateway import _build_gateway,with_usage_observer
 from .inference_usage import InferenceUsage
+from .budget_contracts import BudgetUnavailable
+from .execution_budgets import current_budget,dispatch_priority,profile_budget,reserve_live_dispatch
 from .operation_contracts import require_idle,require_claim,require_current_authority,StaleOperation
 
 
@@ -142,6 +145,8 @@ class _BoundGateway:
             # Take it before owner reads, then revalidate the source and
             # authority after any wait, in the existing owner lock order.
             current=lock_registry(cur,self._uid)
+            budget=current_budget(cur,self._uid)
+            priority=dispatch_priority(cur,self._uid,self._iid,self._kind,self._source,self._claim)
             if current.revision!=self._snapshot.revision:
                 reason="STALE_REGISTRY"
             elif source_busy(cur,self._uid,self._iid,self._kind,self._source):
@@ -154,7 +159,9 @@ class _BoundGateway:
                         p=self._profile(candidate.profile_id)
                         if self._expected_model is not None and p.model!=self._expected_model:
                             entry["reason"]="APPROVED_MODEL_MISMATCH"
-                        elif not profile_available(cur,self._uid,p):
+                        elif not profile_available(cur,self._uid,p,priority=priority,
+                                reserved_slots=(profile_budget(budget,p.profile_id).p0_reserved_slots
+                                                if profile_budget(budget,p.profile_id) else 0)):
                             entry["reason"]="CAPACITY"
                             reason="CAPACITY"
                         elif profile is None:
@@ -194,16 +201,36 @@ class _BoundGateway:
             # Check live lease/session/current source after the registry
             # lock wait. This is the short dispatch linearization boundary.
             self._guard(cur)
-            insert_dispatch(cur,dispatch_id=dispatch_id,user_id=self._uid,instance_id=self._iid,
+            fields=dict(dispatch_id=dispatch_id,user_id=self._uid,instance_id=self._iid,
                 revision=self._snapshot.revision,source_kind=self._kind,source_id=self._source,
                 claim_generation=self._claim,workload=self._workload,capability=capability,
                 data_class=DataClass.PRIVATE,context_chars=chars,
                 output_tokens=(kwargs.get("max_tokens") if method=="generate_structured"
                                else profile.max_output_tokens if profile else None),
                 mode=plan.mode,decisions=decisions,profile=profile,
-                status="ACTIVE" if profile else "REJECTED",reason="ADMITTED" if profile else reason)
+                priority_class=priority,budget_policy_revision=budget.revision or None)
+            if profile is None:
+                insert_dispatch(cur,**fields,status="REJECTED",reason=reason)
+            else:
+                try:
+                    # Roll back only provisional admission; record denial in
+                    # the outer transaction. No locks span transport.
+                    with self._connection.transaction():
+                        insert_dispatch(cur,**fields,status="ACTIVE",reason="ADMITTED")
+                        reserve_live_dispatch(cur,budget,user_id=self._uid,instance_id=self._iid,
+                            dispatch_id=dispatch_id,profile=profile,context_chars=chars,
+                            output_tokens=fields["output_tokens"],
+                            schema_chars=len(json.dumps(kwargs.get("schema") or {})))
+                except BudgetUnavailable:
+                    for entry in decisions:
+                        if entry["profile_id"]==str(profile.profile_id):
+                            entry["reason"]="BUDGET"
+                    insert_dispatch(cur,**fields,status="REJECTED",reason="BUDGET")
+                    profile=None
+                    reason="BUDGET"
         if profile is None:
-            raise ModelUnavailable("registered model route unavailable")
+            raise ModelUnavailable("registered model budget unavailable" if reason=="BUDGET"
+                                   else "registered model route unavailable")
         provider=next(p for p in self._snapshot.spec.providers if p.provider_id==profile.provider_id)
         observed=[]
         start=monotonic_ns()
