@@ -53,6 +53,7 @@ def _pending(cur,identity,request_id,*,lock=False):
 
 def _receipt(cur,identity,row,*,replayed=False):
     goal=_goal(cur,identity.actor,identity.instance_id,row["goal_id"],lock="SHARE")
+    _selection(cur,identity.actor,identity.instance_id,identity.generation,identity.conversation_id)
     return {"type":"goal_admin_receipt","request_id":str(row["request_id"]),
             "goal_id":str(row["goal_id"]),"action":row["action"],
             "goal_version":row["result_version"],"current_version":goal["version"],
@@ -75,6 +76,7 @@ def _preview(cur,identity,request):
                 (request.request_id,uid,iid,sid,identity.conversation_id,identity.generation,
                  change.goal_id,change.action,CHANGE.dump_json(change).decode(),digest))
     row=_pending(cur,identity,request.request_id,lock=True)
+    _selection(cur,identity.actor,iid,identity.generation,identity.conversation_id)
     if row["approval_sha256"]!=digest:
         raise IdempotencyConflict("goal preview request reused")
     if row["approved_at"] is not None:
@@ -249,6 +251,7 @@ def handle_goal_admin(connection,token,request):
                     "epistemic_status":e["epistemic_status"],"source_turn_id":str(e["source_turn_id"]),
                     "source_quote":e["source_quote"] if current else None,"current":current,
                     "goal_version":e["goal_version"],"recorded_at":e["recorded_at"].isoformat()})
+            _selection(cur,identity.actor,identity.instance_id,identity.generation,identity.conversation_id)
             return {"type":"goal_admin_detail","goal":result,"evidence":evidence,"truncated":len(rows)>50}
         if request.action=="goal_admin_list":
             cur.execute("""SELECT * FROM goal_records WHERE user_id=%s AND instance_id=%s
@@ -256,6 +259,8 @@ def handle_goal_admin(connection,token,request):
                         (identity.user_id,identity.instance_id,request.limit+1))
             rows=cur.fetchall()
             lock_scope(cur,identity.user_id,identity.instance_id)
-            return {"type":"goal_admin_list","records":[_public_goal(cur,identity,r) for r in rows[:request.limit]],
+            records=[_public_goal(cur,identity,r) for r in rows[:request.limit]]
+            _selection(cur,identity.actor,identity.instance_id,identity.generation,identity.conversation_id)
+            return {"type":"goal_admin_list","records":records,
                     "truncated":len(rows)>request.limit,"execution_authorized":False}
         raise PermissionDenied("unsupported goal administration request")

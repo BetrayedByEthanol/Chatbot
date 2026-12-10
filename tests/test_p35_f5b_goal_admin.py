@@ -165,3 +165,34 @@ def test_untrusted_fields_rejected(dsn,extra):
     cred=provision(dsn,uid,iid)
     app=AuthenticatedTextApplication(dsn,FakeGateway())
     assert preview(app,cred,create(**extra))["code"]=="INVALID_REQUEST"
+
+
+def test_selection_generation_cannot_revive_pending_approval(dsn):
+    uid,iid,other=seed(dsn,two=True)
+    cred=provision(dsn,uid,iid)
+    app=AuthenticatedTextApplication(dsn,FakeGateway())
+    pending=preview(app,cred,create())
+    call(dsn,switch_persona,actor(uid),SwitchPersonaCommand(
+        expected_instance_id=iid,target_instance_id=other,
+        expected_generation=1,idempotency_key=str(uuid4())))
+    assert approve(app,cred,pending)["code"]=="NOT_AUTHORIZED"
+    call(dsn,switch_persona,actor(uid),SwitchPersonaCommand(
+        expected_instance_id=other,target_instance_id=iid,
+        expected_generation=2,idempotency_key=str(uuid4())))
+    renewed=provision(dsn,uid,iid,generation=3)
+    assert approve(app,cred,pending)["code"]=="NOT_AUTHORIZED"
+    assert approve(app,renewed,pending)["code"]=="NOT_AUTHORIZED"
+    assert invoke(app,renewed,"goal_admin_list")["records"]==[]
+
+
+def test_exact_approval_history_is_immutable(dsn):
+    uid,iid=seed(dsn)
+    cred=provision(dsn,uid,iid)
+    app=AuthenticatedTextApplication(dsn,FakeGateway())
+    p=preview(app,cred,create())
+    assert approve(app,cred,p)["goal_version"]==1
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with pytest.raises(psycopg.Error):
+            conn.execute("UPDATE goal_admin_approvals SET command='{}'::jsonb WHERE user_id=%s",(uid,))
+        with pytest.raises(psycopg.Error):
+            conn.execute("DELETE FROM goal_admin_approvals WHERE user_id=%s",(uid,))

@@ -18,6 +18,7 @@ CREATE TABLE goal_admin_approvals (
     event_id uuid,
     PRIMARY KEY(user_id,instance_id,request_id),
     UNIQUE(event_id),
+    UNIQUE(user_id,instance_id,request_id,goal_id,event_id),
     CHECK(expires_at>created_at),
     CHECK((approved_at IS NULL AND result_version IS NULL AND event_id IS NULL)
        OR (approved_at IS NOT NULL AND result_version IS NOT NULL AND event_id IS NOT NULL
@@ -36,8 +37,9 @@ ALTER TABLE goal_records
          AND source_turn_id IS NOT NULL AND source_quote IS NOT NULL)
         OR (admin_approval_id IS NOT NULL AND creation_authority='USER_APPROVED'
          AND source_conversation_id IS NULL AND source_turn_id IS NULL AND source_quote IS NULL)),
-    ADD FOREIGN KEY(user_id,instance_id,admin_approval_id)
-        REFERENCES goal_admin_approvals(user_id,instance_id,request_id);
+    ADD FOREIGN KEY(user_id,instance_id,admin_approval_id,goal_id,created_event_id)
+        REFERENCES goal_admin_approvals(user_id,instance_id,request_id,goal_id,event_id)
+        DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE goal_status_revisions
     ALTER COLUMN source_conversation_id DROP NOT NULL,
     ALTER COLUMN source_turn_id DROP NOT NULL,
@@ -48,8 +50,9 @@ ALTER TABLE goal_status_revisions
          AND source_turn_id IS NOT NULL AND source_quote IS NOT NULL)
         OR (admin_approval_id IS NOT NULL AND source_conversation_id IS NULL
          AND source_turn_id IS NULL AND source_quote IS NULL)),
-    ADD FOREIGN KEY(user_id,instance_id,admin_approval_id)
-        REFERENCES goal_admin_approvals(user_id,instance_id,request_id);
+    ADD FOREIGN KEY(user_id,instance_id,admin_approval_id,goal_id,event_id)
+        REFERENCES goal_admin_approvals(user_id,instance_id,request_id,goal_id,event_id)
+        DEFERRABLE INITIALLY DEFERRED;
 -- Approval content is append-only; only one pending -> committed transition.
 CREATE FUNCTION guard_goal_admin_approval() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
