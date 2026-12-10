@@ -95,7 +95,7 @@ As a developer, I want live logs, traces and state commands with text and JSON o
 
 ### PPA-US-151 — Launch and manage a persistent local application safely
 
-**Checkpoint:** P3.5-F6 · **Priority:** P0 · **Owner:** Runtime Infrastructure / Persona Runtime · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F6 · **Priority:** P0 · **Owner:** Runtime Infrastructure / Persona Runtime · **Authority:** Planned / proposed detail · **Implementation:** F6a candidate: Linux private launcher, supervised existing workers, dependency checks and authenticated terminal chat; admin UI, explicit lifecycle controls and live restart/health acceptance outstanding
 
 As a local operator, I want reproducible startup, dependency health and controlled stop/restart, so that normal interaction and background work are not tied to a UI window.
 
@@ -320,3 +320,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F5d continuation / bounded closure candidate
 
 [F5d private-state administration and closure ledger](p35-f5d-private-state-administration.md) records US-157/158/160/161 coverage and remaining gates. No formal F5 acceptance or canonical backlog promotion; F6/F7 must preserve residuals.
+
+### F6a continuation
+
+[F6a persistent local runtime and conversation client](p35-f6a-local-runtime-launcher.md) records bounded US-151 coverage. F6b administration UI remains open; F5/F7 residuals retained.
