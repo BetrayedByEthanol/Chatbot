@@ -221,7 +221,7 @@ class _BoundGateway:
 def bind_conversation(connection,gateway,actor,context,*,context_getter=None):
     if type(gateway) is not RegistryRuntime:
         return gateway
-    from .conversation import _pending_response_anchor
+    from .conversation import _pending_response_anchor,_selection
     from .memory_read_policy import require_historical_read_fence
     from .raw_context import require_raw_context_fence
     from .response_lineage import require_preference_fence
@@ -235,12 +235,34 @@ def bind_conversation(connection,gateway,actor,context,*,context_getter=None):
             or item["selection_generation"]!=context.selection_generation
             or item["revision"]!=context.conversation_revision):
             raise StaleConversation("registered response context changed")
-        cur.execute("""SELECT revision FROM conversations
-                       WHERE conversation_id=%s AND user_id=%s AND instance_id=%s FOR SHARE""",
-                    (context.conversation_id,actor.user_id,context.instance_id))
-        current=cur.fetchone()
-        if current is None or current["revision"]!=context.conversation_revision:
-            raise StaleConversation("registered response context changed during admission")
+        # Follow Conversation's stable linked-conversation lock order. A
+        # linked Procedure may change without advancing the current chat.
+        revisions={context.conversation_id:context.conversation_revision}
+        fence=context.procedure_fence
+        if fence is not None and fence.prior_conversation_id is not None:
+            if (fence.prior_conversation_id in revisions
+                and revisions[fence.prior_conversation_id]!=fence.prior_conversation_revision):
+                raise StaleConversation("registered linked dialogue context changed")
+            revisions[fence.prior_conversation_id]=fence.prior_conversation_revision
+        for cid,revision in sorted(revisions.items(),key=lambda item:item[0].int):
+            cur.execute("""SELECT revision FROM conversations
+                           WHERE conversation_id=%s AND user_id=%s AND instance_id=%s FOR SHARE""",
+                        (cid,actor.user_id,context.instance_id))
+            current=cur.fetchone()
+            if current is None or current["revision"]!=revision:
+                raise StaleConversation("registered response or linked dialogue context changed during admission")
+        if fence is not None:
+            cur.execute("""SELECT version FROM procedure_runs
+                           WHERE run_id=%s AND user_id=%s AND instance_id=%s FOR SHARE""",
+                        (fence.run_id,actor.user_id,context.instance_id))
+            run=cur.fetchone()
+            if run is None or run["version"]!=fence.run_version:
+                raise StaleConversation("registered procedure context changed before dispatch")
+        # Match the owner lock order: pinned approach revision before
+        # preference and historical evidence, then predictive control.
+        if context.approach_projection is not None:
+            from .approach_suitability import lock_approach_revision
+            lock_approach_revision(cur,actor.user_id,context.instance_id,context.approach_projection.revision_id)
         if context.preference_fence is not None:
             require_preference_fence(cur,actor.user_id,context.instance_id,context.preference_fence)
         for fence in (context.historical_fence,context.presentation_fence,context.cognitive_goal_fence):
@@ -249,6 +271,18 @@ def bind_conversation(connection,gateway,actor,context,*,context_getter=None):
         if context.raw_context_fence is not None:
             require_raw_context_fence(cur,actor.user_id,context.instance_id,
                                       context.conversation_id,context.raw_context_fence)
+        if context.subjective_projection is not None:
+            from .subjective_context import require_subjective_projection
+            require_subjective_projection(cur,actor.user_id,context.instance_id,context.subjective_projection)
+        elif context.approach_projection is not None:
+            from .approach_suitability import require_approach_projection
+            require_approach_projection(cur,actor.user_id,context.instance_id,context.approach_projection)
+        elif context.predictive_fence is not None:
+            from .predictive_admission import require_predictive_fence
+            require_predictive_fence(cur,actor.user_id,context.instance_id,context.predictive_fence)
+        # Session expiry can pass while waiting for the owner/evidence
+        # locks. Recheck at the end of the short admission transaction.
+        _selection(cur,actor,context.instance_id,context.selection_generation,context.conversation_id)
     return _BoundGateway(connection,actor.user_id,context.instance_id,Workload.CONVERSATION,
         "TURN",context.turn_id,guard,context_chars=sum(len(m.content) for m in context.messages))
 
