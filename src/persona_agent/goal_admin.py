@@ -20,7 +20,8 @@ from .application_auth import authenticate_application
 from .conversation import _selection
 from .goal_state import _goal,_prepare_goal_creation,_prepare_goal_status,_publish
 from .operation_contracts import require_idle
-from .runtime import PermissionDenied,VersionConflict,IdempotencyConflict
+from .runtime import PermissionDenied,VersionConflict,IdempotencyConflict,StaleSelection
+from .lifecycle import TrustedPlatformActor
 from .workflow_evidence import lock_scope
 
 
@@ -290,6 +291,25 @@ def handle_goal_admin(connection,token,request):
         raise PermissionDenied("unsupported goal administration request")
     request=ADMIN_REQUEST.validate_json(request.model_dump_json())
     identity=authenticate_application(connection,token)
+    try:
+        return _handle_authenticated(connection,identity,request)
+    except (PermissionDenied,StaleSelection,VersionConflict,IdempotencyConflict) as exc:
+        # Owner failure has rolled back before the minimal audit is written.
+        # The identity was authenticated at ingress, not claimed by the input.
+        reason={PermissionDenied:"NOT_AUTHORIZED",StaleSelection:"STALE_SELECTION",
+                VersionConflict:"VERSION_CONFLICT",IdempotencyConflict:"IDEMPOTENCY_CONFLICT"}
+        code=next((v for cls,v in reason.items() if isinstance(exc,cls)),"NOT_AUTHORIZED")
+        with connection.transaction(),connection.cursor() as cur:
+            cur.execute("""INSERT INTO goal_admin_denials(denial_id,user_id,instance_id,session_id,
+                           session_conversation_id,selection_generation,action,request_id,reason)
+                           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                        (uuid4(),identity.user_id,identity.instance_id,identity.session_id,
+                         identity.conversation_id,identity.generation,request.action,
+                         getattr(request,"request_id",None),code))
+        raise
+
+
+def _handle_authenticated(connection,identity,request):
     with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
         _selection(cur,identity.actor,identity.instance_id,identity.generation,identity.conversation_id)
         if request.action=="goal_admin_preview":
@@ -301,8 +321,10 @@ def handle_goal_admin(connection,token,request):
             if row is None:
                 raise PermissionDenied("goal receipt unavailable")
             if row["approved_at"] is None:
+                cur.execute("SELECT clock_timestamp() AS now")
+                status="EXPIRED" if cur.fetchone()["now"]>=row["expires_at"] else "PENDING"
                 return {"type":"goal_admin_receipt","request_id":str(request.request_id),
-                        "status":"PENDING","execution_authorized":False}
+                        "status":status,"execution_authorized":False}
             return _receipt(cur,identity,row)
         if request.action=="goal_admin_arbitrations":
             from .goal_arbitration import _read_arbitrations
@@ -342,3 +364,33 @@ def handle_goal_admin(connection,token,request):
             return {"type":"goal_admin_list","records":records,
                     "truncated":len(rows)>request.limit,"execution_authorized":False}
         raise PermissionDenied("unsupported goal administration request")
+
+
+def purge_expired_goal_previews(connection,actor,instance_id,*,limit=100):
+    """Explicit trusted local maintenance, never selected persona execution.
+
+    No pending row is removed while its session can still authorize a replay.
+    Committed provenance is retained. SKIP LOCKED avoids blocking an approval.
+    """
+    require_idle(connection)
+    if type(actor) is not TrustedPlatformActor or actor.source_id!="goal.admin.maintenance":
+        raise PermissionDenied("goal preview maintenance requires trusted operator")
+    if type(instance_id) is not UUID or type(limit) is not int or not 1<=limit<=100:
+        raise ValueError("invalid goal preview maintenance bound")
+    with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
+        cur.execute("SELECT 1 FROM persona_instances WHERE user_id=%s AND id=%s",
+                    (actor.user_id,instance_id))
+        if cur.fetchone() is None:
+            raise PermissionDenied("goal preview maintenance scope unavailable")
+        cur.execute("""WITH expired AS (
+                       SELECT a.user_id,a.instance_id,a.request_id
+                       FROM goal_admin_approvals a JOIN application_sessions s
+                         ON s.session_id=a.session_id
+                       WHERE a.user_id=%s AND a.instance_id=%s AND a.approved_at IS NULL
+                         AND a.expires_at<=clock_timestamp()
+                         AND (s.revoked_at IS NOT NULL OR s.expires_at<=clock_timestamp())
+                       ORDER BY a.expires_at,a.request_id LIMIT %s FOR UPDATE OF a SKIP LOCKED
+                   ) DELETE FROM goal_admin_approvals a USING expired e
+                   WHERE (a.user_id,a.instance_id,a.request_id)=(e.user_id,e.instance_id,e.request_id)
+                   RETURNING a.request_id""",(actor.user_id,instance_id,limit))
+        return len(cur.fetchall())
