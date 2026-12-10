@@ -30,7 +30,7 @@ class CapabilityChange(Contract):
 
 
 class PrivateInvalidationChange(Contract):
-    action: Literal["RETRACT_MEMORY","REJECT_REFLECTION","DISMISS_AFFECT"]
+    action: Literal["RETRACT_MEMORY","REJECT_REFLECTION","DISMISS_AFFECT","REQUEST_MEMORY_ERASURE"]
     target_id: UUID
     expected_version: int=Field(ge=1,le=2**63-2,strict=True)
 

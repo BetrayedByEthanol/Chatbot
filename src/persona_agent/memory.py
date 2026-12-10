@@ -338,6 +338,19 @@ def _admin_memory_change_in_transaction(cur,identity,change,request_id,audit):
         raise PermissionDenied("memory target unavailable")
     if row["version"]!=change.expected_version:
         raise VersionConflict("memory version changed")
+    if change.action=="REQUEST_MEMORY_ERASURE":
+        if row["record_status"]!="RETRACTED":
+            raise VersionConflict("retract the memory before requesting retention review")
+        cur.execute("""SELECT 1 FROM memory_erasure_requests WHERE user_id=%s AND instance_id=%s
+                       AND memory_id=%s""",(uid,iid,change.target_id))
+        if cur.fetchone() is not None:
+            raise VersionConflict("memory erasure request already pending")
+        event=_event(cur,actor,iid,change.target_id,row["version"],"memory.admin.erasure.requested.v1",
+                     row["source_turn_id"],request_id,admin_detail={**audit,"erasure_confirmed":False})
+        cur.execute("""INSERT INTO memory_erasure_requests(user_id,instance_id,memory_id,
+                       requested_version,request_id,event_id) VALUES(%s,%s,%s,%s,%s,%s)""",
+                    (uid,iid,change.target_id,row["version"],request_id,event))
+        return "ERASURE_PENDING",event,row["version"]
     if row["record_status"]!="ACTIVE":
         raise VersionConflict("memory is not active")
     version=row["version"]+1

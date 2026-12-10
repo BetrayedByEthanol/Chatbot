@@ -104,7 +104,8 @@ def _receipt(cur,identity,row,*,replayed=False):
             "execution_authorized":False,
             "operation_stop_confirmed":row["action"]=="CANCEL_OPERATION" and target["status"]=="CANCELLED",
             **({"propagation":"OWNER_COMMITTED; derived eligibility rechecked on read; no physical erasure",
-                "erasure_confirmed":False} if row["action"] in PRIVATE_ACTIONS else {})}
+                "erasure_confirmed":False,
+                "erasure_status":target.get("erasure_status")} if row["action"] in PRIVATE_ACTIONS else {})}
 
 
 def _preview(cur,identity,request):
@@ -141,6 +142,8 @@ def _preview(cur,identity,request):
                          if change.action=="RESUME_OPERATION" else
                          "RESTRICTION_ONLY; enabling does not grant execution or revive old work"
                          if _kind(change.action)=="CAPABILITY" else
+                         "ERASURE_REQUEST_ONLY; retract first; retention review pending"
+                         if change.action=="REQUEST_MEMORY_ERASURE" else
                          "PRIVATE_OWNER_CORRECTION; genuine evidence or scoped invalidation; no erasure"
                          if change.action in PRIVATE_ACTIONS else
                          "STOP_REQUEST; dispatched external effect requires reconciliation")}

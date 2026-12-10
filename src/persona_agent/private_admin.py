@@ -9,6 +9,7 @@ from .runtime import PermissionDenied
 PRIVATE_ACTIONS={
     "RETRACT_MEMORY":"MEMORY","CORRECT_MEMORY_FROM_TURN":"MEMORY",
     "REJECT_REFLECTION":"REFLECTION","DISMISS_AFFECT":"AFFECT",
+    "REQUEST_MEMORY_ERASURE":"MEMORY",
 }
 PRIVATE_KINDS=frozenset(PRIVATE_ACTIONS.values())
 
@@ -18,7 +19,10 @@ def private_target(cur,identity,kind,target_id):
     if kind=="MEMORY":
         from .memory_read_policy import eligible_record_sql
         cur.execute(f"""SELECT memory_id AS target_id,version,record_status AS status,
-                    {eligible_record_sql("m")} AS current
+                    {eligible_record_sql("m")} AS current,
+                    (SELECT e.status FROM memory_erasure_requests e
+                     WHERE e.user_id=m.user_id AND e.instance_id=m.instance_id
+                       AND e.memory_id=m.memory_id) AS erasure_status
                     FROM memory_records m WHERE user_id=%s AND instance_id=%s AND memory_id=%s""",
                     (uid,iid,target_id))
     elif kind=="REFLECTION":
@@ -61,7 +65,7 @@ def validate_private_preview(cur,identity,change):
 
 
 def apply_private_change(cur,identity,change,request_id,audit):
-    if change.action in ("RETRACT_MEMORY","CORRECT_MEMORY_FROM_TURN"):
+    if change.action in ("RETRACT_MEMORY","CORRECT_MEMORY_FROM_TURN","REQUEST_MEMORY_ERASURE"):
         from .memory import _admin_memory_change_in_transaction
         return _admin_memory_change_in_transaction(cur,identity,change,request_id,audit)
     if change.action=="REJECT_REFLECTION":
