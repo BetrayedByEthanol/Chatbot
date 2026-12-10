@@ -186,7 +186,7 @@ As an authorized user or administrator, I want to enter goals directly and revie
 
 ### PPA-US-158 — Manage persona and runtime configuration through typed owner commands
 
-**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Persona Runtime / domain owners / Authorization · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Persona Runtime / domain owners / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F5a candidate: trusted local model/budget configuration preview, exact approval, owner receipt and readback; other mutations outstanding
 
 As an administrator, I want controlled configuration and operational actions, so that the running application can be managed without database editing.
 
@@ -296,3 +296,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F4d continuation
 
 [F4d context accounting and budget diagnostics](p35-f4d-accounting-diagnostics.md) records bounded US-155/156 coverage and remaining formal E5 blockers. No canonical story promotion or Phase 3.5 exit declaration.
+
+### F5a continuation
+
+[F5a administrative configuration boundary](p35-f5a-administrative-configuration.md) records the first bounded US-158/161 candidate and F5b–d sequencing. US-157/160 and formal F5 acceptance remain open.
