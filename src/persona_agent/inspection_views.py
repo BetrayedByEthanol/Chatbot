@@ -222,7 +222,10 @@ def trace_turn(connection,token,instance_id,turn_id):
                     "semantics":"range overlap; not proof a specific turn caused a reflection"},
                 "diagnostics":_diagnostic_refs(cur,identity,turn_id=turn_id,operation_id=trace.operation_id),
                 "model_profile":({k:profile[k] for k in ("dispatch_id","profile_id","provider_id","registry_revision","workload")} if profile else None),
-                "model_dispatches":dispatches,"first_token_ms":None,"token_usage":None,
+                "model_dispatches":dispatches,"first_token_ms":None,
+                "token_usage":({k:profile[k] for k in ("input_tokens_reported","output_tokens_reported",
+                    "cached_input_tokens_reported","reasoning_output_tokens_reported","invocation_duration_ms",
+                    "usage_version")} if profile and profile["usage_version"] is not None else None),
                 "coverage":"durable recorded stages and available collected telemetry; current reads, not historical replay"}
     return _authorized_read(connection,token,instance_id,InspectionAction.READ_METADATA,query)
 

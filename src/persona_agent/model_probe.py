@@ -14,7 +14,8 @@ from .model_registry_contracts import (
 )
 from .model_registry import read_registry,_scope,_event,REGISTRY_OPERATOR
 from .model_admission import lock_registry,profile_available,insert_dispatch,finish_dispatch
-from .registered_model_gateway import _build_gateway
+from .registered_model_gateway import _build_gateway,with_usage_observer
+from .inference_usage import InferenceUsage
 from .lifecycle import TrustedPlatformActor
 from .operation_contracts import require_idle
 from .runtime import PermissionDenied
@@ -124,8 +125,10 @@ def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,str
         result=ProbeResult(**base,outcome="STALE" if admission=="STALE" else "UNAVAILABLE")
         _audit(connection,actor,instance_id,result)
         return result
+    observed=[]
     start=monotonic_ns()
     try:
+        gateway=with_usage_observer(gateway,observed.append)
         # Valid bounded provider response suffices for a connectivity check.
         # Do not echo it or treat it as owner/task evidence.
         if structured:
@@ -139,8 +142,10 @@ def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,str
         outcome="SUCCESS"
     except (ModelUnavailable,ValueError,TypeError):
         outcome="FAILED"
+    duration_ms=(monotonic_ns()-start)//1_000_000
     finish_dispatch(connection,actor.user_id,instance_id,probe_id,success=outcome=="SUCCESS",
-                    reason="COMPLETED" if outcome=="SUCCESS" else "MODEL_UNAVAILABLE")
-    result=ProbeResult(**base,outcome=outcome,duration_ms=(monotonic_ns()-start)//1_000_000)
+                    reason="COMPLETED" if outcome=="SUCCESS" else "MODEL_UNAVAILABLE",
+                    usage=observed[-1] if observed else InferenceUsage(),duration_ms=duration_ms)
+    result=ProbeResult(**base,outcome=outcome,duration_ms=duration_ms)
     _audit(connection,actor,instance_id,result)
     return result

@@ -108,7 +108,7 @@ As a local operator, I want reproducible startup, dependency health and controll
 
 ### PPA-US-152 — Configure model providers and secure credentials
 
-**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F3a/b merged; F3c candidate: fake-provider revocation regression; real cloud-live evidence BLOCKED
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F3a/b merged; F3c merged with both CI gates passing; fake-provider revocation regression; real cloud-live evidence BLOCKED
 
 As an administrator, I want to register local Ollama and OpenAI API providers with secure credentials, so that provider integration does not require code edits.
 
@@ -121,7 +121,7 @@ As an administrator, I want to register local Ollama and OpenAI API providers wi
 
 ### PPA-US-153 — Register model profiles with explicit permitted workloads
 
-**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** F3a/b merged; F3c candidate: integrated owner/workload coverage; exact-head CI pending
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** F3a/b merged; F3c merged with both CI gates passing; integrated owner/workload coverage
 
 As an administrator, I want model capabilities, limits and allowed workloads configurable, so that an expensive cloud model can be restricted to tool creation.
 
@@ -134,7 +134,7 @@ As an administrator, I want model capabilities, limits and allowed workloads con
 
 ### PPA-US-154 — Route inference with versioned workload policies
 
-**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** F3a/b merged; F3c candidate: strengthened source fences, lifecycle/cancellation/recovery and historical attribution; exact-head CI pending
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** F3a/b merged; F3c merged with both CI gates passing; strengthened source fences, lifecycle/cancellation/recovery and historical attribution
 
 As an administrator, I want fixed, fallback, adaptive and disabled policies per workload, so that the best eligible model can be selected without hidden cloud use.
 
@@ -147,7 +147,7 @@ As an administrator, I want fixed, fallback, adaptive and disabled policies per 
 
 ### PPA-US-155 — Account for inference usage and context allocation
 
-**Checkpoint:** P3.5-F4 · **Priority:** P0 · **Owner:** Model Gateway / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F4 · **Priority:** P0 · **Owner:** Model Gateway / Shared Infrastructure · **Authority:** Planned / proposed detail · **Implementation:** F4a candidate: normalized reported usage and scoped durable attribution; exact-head CI, rate/context and budget integration outstanding
 
 As an administrator and developer, I want to inspect token usage and context composition by workload and model, so that I can measure costs and improve response performance.
 
@@ -280,3 +280,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F3c continuation and closure evidence
 
 [F3c integrated validation and bounded closure ledger](p35-f3c-validation-closure.md) records the current call-site inventory, targeted registered-path regressions, local and fake-provider evidence, outstanding real cloud-live check and explicit closure conditions. No canonical story, formal E4/E7 acceptance or TDEV authority is promoted.
+
+### F4a continuation
+
+[F4a normalized inference usage and persistent accounting](p35-f4a-inference-accounting.md) records the verified #257 merge and bounded US-155 candidate. Exact-head tests, cost/rate and detailed context accounting, US-156 budgets, and formal E4/E7 remain open.

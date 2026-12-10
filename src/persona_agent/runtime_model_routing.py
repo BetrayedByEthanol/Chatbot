@@ -8,6 +8,7 @@ PRIVATE: no cloud dispatch or automatic legacy fallback.
 """
 from dataclasses import dataclass,replace
 from uuid import uuid4
+from time import monotonic_ns
 
 from psycopg.rows import dict_row
 
@@ -15,7 +16,8 @@ from .conversation_contracts import ModelMessage,ModelReply,ModelUnavailable,Sta
 from .model_registry import _current
 from .model_registry_contracts import Workload,ModelCapability,DataClass,RouteRequest,plan_route
 from .model_admission import lock_registry,profile_available,source_busy,insert_dispatch,finish_dispatch
-from .registered_model_gateway import _build_gateway
+from .registered_model_gateway import _build_gateway,with_usage_observer
+from .inference_usage import InferenceUsage
 from .operation_contracts import require_idle,require_claim,require_current_authority,StaleOperation
 
 
@@ -203,18 +205,24 @@ class _BoundGateway:
         if profile is None:
             raise ModelUnavailable("registered model route unavailable")
         provider=next(p for p in self._snapshot.spec.providers if p.provider_id==profile.provider_id)
+        observed=[]
+        start=monotonic_ns()
         try:
-            gateway=_build_gateway(self._uid,provider,profile)
+            gateway=with_usage_observer(_build_gateway(self._uid,provider,profile),observed.append)
             result=getattr(gateway,method)(messages,**kwargs)
             if type(result) is not ModelReply or result.model_id!=profile.model:
                 raise ModelUnavailable("registered model identity mismatch")
         except Exception as exc:
             finish_dispatch(self._connection,self._uid,self._iid,dispatch_id,success=False,
-                            reason="MODEL_UNAVAILABLE" if isinstance(exc,ModelUnavailable) else "INTERNAL_ERROR")
+                            reason="MODEL_UNAVAILABLE" if isinstance(exc,ModelUnavailable) else "INTERNAL_ERROR",
+                            usage=observed[-1] if observed else InferenceUsage(),
+                            duration_ms=(monotonic_ns()-start)//1_000_000)
             if isinstance(exc,ModelUnavailable):
                 raise
             raise ModelUnavailable("registered model invocation failed") from None
-        finish_dispatch(self._connection,self._uid,self._iid,dispatch_id,success=True,reason="COMPLETED")
+        finish_dispatch(self._connection,self._uid,self._iid,dispatch_id,success=True,reason="COMPLETED",
+                        usage=observed[-1] if observed else InferenceUsage(),
+                        duration_ms=(monotonic_ns()-start)//1_000_000)
         return replace(result,dispatch_id=dispatch_id)
 
 
