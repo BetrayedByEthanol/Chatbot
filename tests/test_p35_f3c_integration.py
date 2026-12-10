@@ -312,14 +312,17 @@ def test_stopped_dispatch_fences_late_transport_completion(dsn,monkeypatch):
 def test_expired_summary_lease_rechecked_after_binding(dsn,monkeypatch):
     import test_phase2_summaries as owner
     import persona_agent.runtime_model_routing as routing
-    from persona_agent.operation_control import reap_stale_operations
-    from persona_agent.operation_contracts import StaleOperation
+    from persona_agent.operation_control import (
+        CancelOperationCommand,cancel_operation,reap_stale_operations,
+    )
+    from persona_agent.operation_contracts import StaleOperation,Status
     from persona_agent.summary_memory import run_summary
     uid,iid,_=owner.seed(dsn)
     conv=uuid4()
     owner.history(dsn,uid,iid,conv)
-    owner.schedule(dsn,uid,iid,conv,max_turns=5)
+    scheduled=owner.schedule(dsn,uid,iid,conv,max_turns=5)
     lease=owner.claim(dsn)
+    assert lease.operation_id==scheduled.operation_id
     install_models(dsn,uid,iid,{"SHORT_SUMMARY":("fake-summary-v1",)})
     original=routing.bind_operation
     def expire(*args,**kwargs):
@@ -336,6 +339,27 @@ def test_expired_summary_lease_rechecked_after_binding(dsn,monkeypatch):
         owner.call(dsn,run_summary,lease,RegistryRuntime())
     assert dispatch_rows(dsn,uid,iid)==[]
     assert call(dsn,reap_stale_operations)>=1
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        status,version=conn.execute(
+            "SELECT status,version FROM operations WHERE operation_id=%s",
+            (lease.operation_id,),
+        ).fetchone()
+        assert status=="RETRY_WAIT"
+        assert conn.execute(
+            "SELECT summary_watermark FROM conversations WHERE conversation_id=%s",
+            (conv,),
+        ).fetchone()==(0,)
+    # Recovery deliberately makes this operation eligible for another claim.
+    # Retire only our synthetic operation through the normal owner API:
+    # the session-scoped test DB shares its queue with later Background tests.
+    assert call(dsn,cancel_operation,owner.actor(uid),CancelOperationCommand(
+        operation_id=lease.operation_id,expected_version=version,
+        idempotency_key=uuid4().hex))==Status.CANCELLED
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute(
+            "SELECT status FROM operations WHERE operation_id=%s",
+            (lease.operation_id,),
+        ).fetchone()==("CANCELLED",)
 
 
 def test_inflight_registry_change_preserves_exact_committed_revision(dsn,monkeypatch):
