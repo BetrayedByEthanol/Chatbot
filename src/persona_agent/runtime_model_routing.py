@@ -201,6 +201,8 @@ class _BoundGateway:
             # Check live lease/session/current source after the registry
             # lock wait. This is the short dispatch linearization boundary.
             self._guard(cur)
+            if priority!=dispatch_priority(cur,self._uid,self._iid,self._kind,self._source,self._claim):
+                raise StaleOperation("registered operation priority changed during admission")
             fields=dict(dispatch_id=dispatch_id,user_id=self._uid,instance_id=self._iid,
                 revision=self._snapshot.revision,source_kind=self._kind,source_id=self._source,
                 claim_generation=self._claim,workload=self._workload,capability=capability,
@@ -220,7 +222,8 @@ class _BoundGateway:
                         reserve_live_dispatch(cur,budget,user_id=self._uid,instance_id=self._iid,
                             dispatch_id=dispatch_id,profile=profile,context_chars=chars,
                             output_tokens=fields["output_tokens"],
-                            schema_chars=len(json.dumps(kwargs.get("schema") or {})))
+                            schema_chars=(len(json.dumps(kwargs.get("schema") or {},default=str))
+                                          if budget.revision else 0))
                 except BudgetUnavailable:
                     for entry in decisions:
                         if entry["profile_id"]==str(profile.profile_id):

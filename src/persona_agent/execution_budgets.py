@@ -158,7 +158,8 @@ def _totals(cur, uid, candidate, rule):
         COALESCE(sum(COALESCE(d.input_tokens_reported,r.input_tokens_reserved)::bigint
                    + COALESCE(d.output_tokens_reported,r.output_tokens_reserved)::bigint),0) AS tokens,
         count(*) FILTER (WHERE COALESCE(d.input_tokens_reported,r.input_tokens_reserved) IS NULL
-                         OR COALESCE(d.output_tokens_reported,r.output_tokens_reserved) IS NULL) AS unknown,
+                         OR COALESCE(d.output_tokens_reported,r.output_tokens_reserved) IS NULL
+                         OR (d.input_bound_kind='ESTIMATED' AND d.input_tokens_reported IS NULL)) AS unknown,
         count(*) FILTER (WHERE d.priority_class IS DISTINCT FROM 'P0') AS non_p0_requests,
         COALESCE(sum(COALESCE(d.input_tokens_reported,r.input_tokens_reserved)::bigint
                    + COALESCE(d.output_tokens_reported,r.output_tokens_reserved)::bigint)
