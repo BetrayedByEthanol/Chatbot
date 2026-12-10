@@ -3,7 +3,7 @@ from typing import Annotated,Literal
 from uuid import UUID
 
 from pydantic import Field,TypeAdapter
-from .goal_contracts import GoalDefinition
+from .goal_contracts import GoalDefinition,GoalArbitrationDefinition
 from .model_registry_contracts import Contract
 
 
@@ -18,7 +18,11 @@ class AdminSetGoalStatus(Contract):
     new_status: Literal["ACTIVE","PAUSED","ABANDONED"]
 
 
-GoalChange=Annotated[AdminCreateGoal|AdminSetGoalStatus,Field(discriminator="action")]
+class AdminSetGoalArbitration(GoalArbitrationDefinition):
+    action: Literal["SET_ARBITRATION"]
+
+
+GoalChange=Annotated[AdminCreateGoal|AdminSetGoalStatus|AdminSetGoalArbitration,Field(discriminator="action")]
 CHANGE=TypeAdapter(GoalChange)
 
 
@@ -48,6 +52,11 @@ class ReadAdminGoal(Contract):
     action: Literal["goal_admin_read"]
     goal_id: UUID
 
+class ListAdminArbitrations(Contract):
+    action: Literal["goal_admin_arbitrations"]
+    resolved_limit: int = Field(default=16,ge=0,le=64,strict=True)
+
+
 ADMIN_REQUEST=TypeAdapter(Annotated[
-    PreviewGoalChange|ApproveGoalChange|ReadGoalReceipt|ListAdminGoals|ReadAdminGoal,
+    PreviewGoalChange|ApproveGoalChange|ReadGoalReceipt|ListAdminGoals|ReadAdminGoal|ListAdminArbitrations,
     Field(discriminator="action")])
