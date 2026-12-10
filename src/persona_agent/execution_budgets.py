@@ -62,6 +62,11 @@ def _event(cur, uid, iid, request_id, revision):
 
 def replace_budgets(connection, actor, command: ReplaceBudgets):
     require_idle(connection)
+    with connection.transaction(), connection.cursor(row_factory=dict_row) as cur:
+        return _replace_budgets_in_transaction(cur,actor,command)
+
+def _replace_budgets_in_transaction(cur,actor,command):
+    """Owner-internal transaction entry; caller owns the short transaction."""
     _operator(actor)
     if type(command) is not ReplaceBudgets:
         raise TypeError("expected budget replacement contract")
@@ -76,50 +81,49 @@ def replace_budgets(connection, actor, command: ReplaceBudgets):
     fingerprint = hashlib.sha256(json.dumps(canonical,
         sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     uid = actor.user_id
-    with connection.transaction(), connection.cursor(row_factory=dict_row) as cur:
-        lock_budget_owner(cur, uid)
-        _scope(cur, uid, command.instance_id)
-        cur.execute("""SELECT revision,spec,request_sha256 FROM execution_budget_revisions
-                       WHERE user_id=%s AND request_id=%s""", (uid, command.request_id))
-        prior = cur.fetchone()
-        if prior:
-            if prior["request_sha256"] != fingerprint:
-                raise IdempotencyConflict("budget request identity reused")
-            return BudgetSnapshot(user_id=uid, revision=prior["revision"],
-                                  spec=BudgetSpec.model_validate(prior["spec"]))
-        current = current_budget(cur, uid)
-        if current.revision != command.expected_revision:
-            raise VersionConflict("budget revision changed")
-        registry = _current(cur, uid).spec
-        profiles = {p.profile_id: p for p in registry.profiles}
-        for config in command.spec.profiles:
-            profile = profiles.get(config.profile_id)
-            if profile is None:
+    lock_budget_owner(cur, uid)
+    _scope(cur, uid, command.instance_id)
+    cur.execute("""SELECT revision,spec,request_sha256 FROM execution_budget_revisions
+                   WHERE user_id=%s AND request_id=%s""", (uid, command.request_id))
+    prior = cur.fetchone()
+    if prior:
+        if prior["request_sha256"] != fingerprint:
+            raise IdempotencyConflict("budget request identity reused")
+        return BudgetSnapshot(user_id=uid, revision=prior["revision"],
+                              spec=BudgetSpec.model_validate(prior["spec"]))
+    current = current_budget(cur, uid)
+    if current.revision != command.expected_revision:
+        raise VersionConflict("budget revision changed")
+    registry = _current(cur, uid).spec
+    profiles = {p.profile_id: p for p in registry.profiles}
+    for config in command.spec.profiles:
+        profile = profiles.get(config.profile_id)
+        if profile is None:
+            raise PermissionDenied("budget profile unavailable")
+        if config.p0_reserved_slots > profile.max_concurrent:
+            raise ValueError("P0 slot reserve exceeds profile capacity")
+    for rule in command.spec.rules:
+        if rule.scope is BudgetScope.INSTANCE:
+            _scope(cur, uid, rule.target_id)
+        elif rule.scope is BudgetScope.PROVIDER:
+            if rule.target_id not in {p.provider_id for p in registry.providers}:
+                raise PermissionDenied("budget provider unavailable")
+        elif rule.scope is BudgetScope.PROFILE:
+            if rule.target_id not in {p.profile_id for p in registry.profiles}:
                 raise PermissionDenied("budget profile unavailable")
-            if config.p0_reserved_slots > profile.max_concurrent:
-                raise ValueError("P0 slot reserve exceeds profile capacity")
-        for rule in command.spec.rules:
-            if rule.scope is BudgetScope.INSTANCE:
-                _scope(cur, uid, rule.target_id)
-            elif rule.scope is BudgetScope.PROVIDER:
-                if rule.target_id not in {p.provider_id for p in registry.providers}:
-                    raise PermissionDenied("budget provider unavailable")
-            elif rule.scope is BudgetScope.PROFILE:
-                if rule.target_id not in {p.profile_id for p in registry.profiles}:
-                    raise PermissionDenied("budget profile unavailable")
-            elif rule.scope is BudgetScope.OPERATION:
-                cur.execute("SELECT 1 FROM operations WHERE user_id=%s AND operation_id=%s",
-                            (uid, rule.target_id))
-                if cur.fetchone() is None:
-                    raise PermissionDenied("budget operation unavailable")
-        revision = current.revision + 1
-        eid = _event(cur, uid, command.instance_id, command.request_id, revision)
-        cur.execute("""INSERT INTO execution_budget_revisions
-                       (user_id,revision,audit_instance_id,request_id,request_sha256,spec,event_id)
-                       VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s)""",
-                    (uid, revision, command.instance_id, command.request_id, fingerprint,
-                     command.spec.model_dump_json(), eid))
-        return BudgetSnapshot(user_id=uid, revision=revision, spec=command.spec)
+        elif rule.scope is BudgetScope.OPERATION:
+            cur.execute("SELECT 1 FROM operations WHERE user_id=%s AND operation_id=%s",
+                        (uid, rule.target_id))
+            if cur.fetchone() is None:
+                raise PermissionDenied("budget operation unavailable")
+    revision = current.revision + 1
+    eid = _event(cur, uid, command.instance_id, command.request_id, revision)
+    cur.execute("""INSERT INTO execution_budget_revisions
+                   (user_id,revision,audit_instance_id,request_id,request_sha256,spec,event_id)
+                   VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s)""",
+                (uid, revision, command.instance_id, command.request_id, fingerprint,
+                 command.spec.model_dump_json(), eid))
+    return BudgetSnapshot(user_id=uid, revision=revision, spec=command.spec)
 
 
 def read_budgets(connection, actor, instance_id):

@@ -54,6 +54,11 @@ def _event(cur,user_id,instance_id,request_id,revision,*,kind="model.registry.re
 
 def replace_registry(connection,actor,command: ReplaceRegistry)->RegistrySnapshot:
     require_idle(connection)
+    with connection.transaction(), connection.cursor(row_factory=dict_row) as cur:
+        return _replace_registry_in_transaction(cur,actor,command)
+
+def _replace_registry_in_transaction(cur,actor,command):
+    """Owner-internal transaction entry; caller owns the short transaction."""
     if type(actor) is not TrustedPlatformActor or actor.source_id!=REGISTRY_OPERATOR:
         raise PermissionDenied("model registry requires trusted provisioning authority")
     if type(command) is not ReplaceRegistry:
@@ -64,39 +69,38 @@ def replace_registry(connection,actor,command: ReplaceRegistry)->RegistrySnapsho
     fingerprint=hashlib.sha256(json.dumps(command.model_dump(mode="json"),
         sort_keys=True,separators=(",",":")).encode()).hexdigest()
     uid=actor.user_id
-    with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
-        cur.execute("SELECT id FROM users WHERE id=%s FOR NO KEY UPDATE",(uid,))
-        if cur.fetchone() is None:
-            raise PermissionDenied("model registry scope unavailable")
-        _scope(cur,uid,command.instance_id)
-        cur.execute("""SELECT revision,spec,request_sha256 FROM model_registry_revisions
-                       WHERE user_id=%s AND request_id=%s""",(uid,command.request_id))
-        prior=cur.fetchone()
-        if prior:
-            if prior["request_sha256"]!=fingerprint:
-                raise IdempotencyConflict("registry request identity reused")
-            return RegistrySnapshot(user_id=uid,revision=prior["revision"],
-                                    spec=RegistrySpec.model_validate(prior["spec"]))
-        current=_current(cur,uid)
-        if command.expected_revision!=current.revision:
-            raise VersionConflict("model registry revision changed")
-        if not set(current.spec.revoked_credentials)<=set(command.spec.revoked_credentials):
-            raise VersionConflict("credential revocation cannot be reversed")
-        # A removed or rotated reference must be explicitly retired unless
-        # another current provider still legitimately shares that reference.
-        old={p.credential.credential_id for p in current.spec.providers if p.credential}
-        new={p.credential.credential_id for p in command.spec.providers if p.credential}
-        if not old-new<=set(command.spec.revoked_credentials):
-            raise VersionConflict("removed credential must be revoked")
-        for restriction in command.spec.restrictions:
-            _scope(cur,uid,restriction.instance_id)
-        revision=current.revision+1
-        event_id=_event(cur,uid,command.instance_id,command.request_id,revision)
-        cur.execute("""INSERT INTO model_registry_revisions(user_id,revision,audit_instance_id,
-                       request_id,request_sha256,spec,event_id) VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s)""",
-                    (uid,revision,command.instance_id,command.request_id,fingerprint,
-                     command.spec.model_dump_json(),event_id))
-        return RegistrySnapshot(user_id=uid,revision=revision,spec=command.spec)
+    cur.execute("SELECT id FROM users WHERE id=%s FOR NO KEY UPDATE",(uid,))
+    if cur.fetchone() is None:
+        raise PermissionDenied("model registry scope unavailable")
+    _scope(cur,uid,command.instance_id)
+    cur.execute("""SELECT revision,spec,request_sha256 FROM model_registry_revisions
+                   WHERE user_id=%s AND request_id=%s""",(uid,command.request_id))
+    prior=cur.fetchone()
+    if prior:
+        if prior["request_sha256"]!=fingerprint:
+            raise IdempotencyConflict("registry request identity reused")
+        return RegistrySnapshot(user_id=uid,revision=prior["revision"],
+                                spec=RegistrySpec.model_validate(prior["spec"]))
+    current=_current(cur,uid)
+    if command.expected_revision!=current.revision:
+        raise VersionConflict("model registry revision changed")
+    if not set(current.spec.revoked_credentials)<=set(command.spec.revoked_credentials):
+        raise VersionConflict("credential revocation cannot be reversed")
+    # A removed or rotated reference must be explicitly retired unless
+    # another current provider still legitimately shares that reference.
+    old={p.credential.credential_id for p in current.spec.providers if p.credential}
+    new={p.credential.credential_id for p in command.spec.providers if p.credential}
+    if not old-new<=set(command.spec.revoked_credentials):
+        raise VersionConflict("removed credential must be revoked")
+    for restriction in command.spec.restrictions:
+        _scope(cur,uid,restriction.instance_id)
+    revision=current.revision+1
+    event_id=_event(cur,uid,command.instance_id,command.request_id,revision)
+    cur.execute("""INSERT INTO model_registry_revisions(user_id,revision,audit_instance_id,
+                   request_id,request_sha256,spec,event_id) VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s)""",
+                (uid,revision,command.instance_id,command.request_id,fingerprint,
+                 command.spec.model_dump_json(),event_id))
+    return RegistrySnapshot(user_id=uid,revision=revision,spec=command.spec)
 
 
 def read_registry(connection,actor,instance_id)->RegistrySnapshot:
