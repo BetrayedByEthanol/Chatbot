@@ -25,6 +25,7 @@ from .capability_policy import MANAGED_CAPABILITIES,capability_name,policy_view,
 from .runtime import PermissionDenied,StaleSelection,VersionConflict,IdempotencyConflict
 from .task_state import _cancel_task_in_transaction
 from .tool_contracts import CAPABILITIES
+from .private_admin import PRIVATE_ACTIONS,PRIVATE_KINDS,private_target,validate_private_preview,apply_private_change
 
 _OPERATION_COLUMNS="""operation_id,task_id,operation_type,status,version,origin,execution_policy,
     priority_class,selection_generation,background_epoch,claim_generation,attempt_count,max_attempts,capability_policy_revision,underlying_capability_revision,
@@ -59,6 +60,8 @@ def _digest(identity,request_id,change):
 def _target(cur,identity,kind,target_id):
     # Fixed projections; never serialize private action descriptions, input,
     # worker identity, result/error/checkpoint content, or authorization secrets.
+    if kind in PRIVATE_KINDS:
+        return private_target(cur,identity,kind,target_id)
     if kind=="CAPABILITY":
         return policy_view(cur,*_scope(identity),capability_name(target_id))
     table,columns,key=(("goal_tasks",_TASK_COLUMNS,"task_id") if kind=="TASK"
@@ -73,6 +76,8 @@ def _target(cur,identity,kind,target_id):
 
 
 def _kind(action):
+    if action in PRIVATE_ACTIONS:
+        return PRIVATE_ACTIONS[action]
     return ("TASK" if action=="CANCEL_TASK" else "CAPABILITY"
             if action in ("ENABLE_CAPABILITY","DISABLE_CAPABILITY") else "OPERATION")
 
@@ -97,20 +102,25 @@ def _receipt(cur,identity,row,*,replayed=False):
             "event_id":str(row["event_id"]),"approved_at":row["approved_at"].isoformat(),
             "approval_source":"AUTHENTICATED_APPLICATION","replayed":replayed,
             "execution_authorized":False,
-            "operation_stop_confirmed":row["action"]=="CANCEL_OPERATION" and target["status"]=="CANCELLED"}
+            "operation_stop_confirmed":row["action"]=="CANCEL_OPERATION" and target["status"]=="CANCELLED",
+            **({"propagation":"OWNER_COMMITTED; derived eligibility rechecked on read; no physical erasure",
+                "erasure_confirmed":False} if row["action"] in PRIVATE_ACTIONS else {})}
 
 
 def _preview(cur,identity,request):
     change=request.change
     target=_target(cur,identity,_kind(change.action),change.target_id)
+    if change.action in PRIVATE_ACTIONS:
+        validate_private_preview(cur,identity,change)
     digest=_digest(identity,request.request_id,change)
     cur.execute("""INSERT INTO operational_admin_approvals(user_id,instance_id,request_id,session_id,
                    session_conversation_id,selection_generation,action,target_id,expected_version,
-                   approval_sha256,expires_at)
-                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+interval '15 minutes')
+                   approval_sha256,evidence_turn_id,expires_at)
+                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+interval '15 minutes')
                    ON CONFLICT(user_id,instance_id,request_id) DO NOTHING""",
                 (*_scope(identity),request.request_id,identity.session_id,identity.conversation_id,
-                 identity.generation,change.action,change.target_id,change.expected_version,digest))
+                 identity.generation,change.action,change.target_id,change.expected_version,digest,
+                 getattr(change,"evidence_turn_id",None)))
     row=_pending(cur,identity,request.request_id,lock=True)
     if row["approval_sha256"]!=digest:
         raise IdempotencyConflict("operational preview request reused")
@@ -131,6 +141,8 @@ def _preview(cur,identity,request):
                          if change.action=="RESUME_OPERATION" else
                          "RESTRICTION_ONLY; enabling does not grant execution or revive old work"
                          if _kind(change.action)=="CAPABILITY" else
+                         "PRIVATE_OWNER_CORRECTION; genuine evidence or scoped invalidation; no erasure"
+                         if change.action in PRIVATE_ACTIONS else
                          "STOP_REQUEST; dispatched external effect requires reconciliation")}
 
 
@@ -140,7 +152,10 @@ def _approve(cur,identity,request):
         raise PermissionDenied("exact operational approval required")
     if row["approved_at"] is not None:
         return _receipt(cur,identity,row,replayed=True)
-    change=CHANGE.validate_python({k:row[k] for k in ("action","target_id","expected_version")})
+    fields={k:row[k] for k in ("action","target_id","expected_version")}
+    if row["action"]=="CORRECT_MEMORY_FROM_TURN":
+        fields["evidence_turn_id"]=row["evidence_turn_id"]
+    change=CHANGE.validate_python(fields)
     if _digest(identity,request.request_id,change)!=row["approval_sha256"]:
         raise PermissionDenied("operational approval content mismatch")
     cur.execute("SELECT clock_timestamp() AS now")
@@ -157,6 +172,8 @@ def _approve(cur,identity,request):
     elif change.action=="RESUME_OPERATION":
         status,event,version=_resume_suspended_in_transaction(cur,identity.actor,change.target_id,
             instance_id=identity.instance_id,expected_version=change.expected_version,audit=audit)
+    elif change.action in PRIVATE_ACTIONS:
+        status,event,version=apply_private_change(cur,identity,change,request.request_id,audit)
     elif _kind(change.action)=="CAPABILITY":
         status,event,version=set_capability_in_transaction(cur,identity.actor,identity.instance_id,
             change.target_id,change.expected_version,change.action=="ENABLE_CAPABILITY",request.request_id,audit)
