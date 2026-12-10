@@ -15,6 +15,8 @@ from pydantic import ValidationError
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from .inference_usage import UsageObserver, normalize_ollama_usage
+
 from .conversation_contracts import (
     ModelIntentCandidate, ModelMessage, ModelReply, ModelUnavailable,
     ModelGoalSuggestion, CognitiveGoalDraft,
@@ -148,6 +150,7 @@ class OllamaChatGateway:
     request_opener: Callable | None = field(default=None,repr=False,compare=False)
     max_output_tokens: int | None = None
     max_context_chars: int | None = None
+    usage_observer: UsageObserver | None = field(default=None,repr=False,compare=False)
 
     def __post_init__(self) -> None:
         if not (1 <= len(self.model) <= 128):
@@ -165,6 +168,8 @@ class OllamaChatGateway:
             raise TypeError("request_observer must be callable")
         if self.response_observer is not None and not callable(self.response_observer):
             raise TypeError("response_observer must be callable")
+        if self.usage_observer is not None and not callable(self.usage_observer):
+            raise TypeError("usage_observer must be callable")
         if self.request_opener is not None and not callable(self.request_opener):
             raise TypeError("request_opener must be callable")
         if self.max_output_tokens is not None and (
@@ -249,6 +254,8 @@ class OllamaChatGateway:
                           "model gateway response exceeds size limit")
         try:
             document = json.loads(payload)
+            if self.usage_observer is not None:
+                self.usage_observer(normalize_ollama_usage(document))
             if (structured or self.max_output_tokens is not None) and isinstance(document, dict):
                 # An incomplete range must not be committed even if the
                 # truncated prefix happens to parse. Budget equality alone
