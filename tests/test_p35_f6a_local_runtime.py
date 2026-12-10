@@ -1,0 +1,257 @@
+"""F6a private transport, owned lifecycle and application delivery boundary."""
+import json
+import os
+from pathlib import Path
+import socket
+import threading
+import time
+from uuid import uuid4
+
+import pytest
+
+pytestmark=pytest.mark.skipif(not hasattr(socket,"SO_PEERCRED"),reason="Linux local IPC")
+
+from persona_agent.local_transport import (
+    APP_SOCKET,CONTROL_SOCKET,MAX_REQUEST,LocalUnavailable,runtime_directory,
+    control,application_request,
+)
+from persona_agent.local_runtime import Settings,Supervisor,_listen,_lock,check_dependencies
+from persona_agent.local_chat import ChatClient,safe_text
+
+
+class Child:
+    def __init__(self):
+        self.code=None
+        self.terminated=0
+        self.killed=0
+
+    def poll(self):
+        return self.code
+
+    def terminate(self):
+        self.terminated+=1
+        self.code=0
+
+    def kill(self):
+        self.killed+=1
+        self.code=-9
+
+    def wait(self,timeout=None):
+        return self.code
+
+
+class FakeApplication:
+    def __init__(self):
+        self.requests=[]
+
+    def handle(self,raw):
+        request=json.loads(raw)
+        self.requests.append(request)
+        return {"type":"echo","action":request["request"]["action"]}
+
+
+@pytest.fixture
+def local_dir(tmp_path):
+    directory=tmp_path/"local"
+    return runtime_directory(directory,create=True)
+
+
+class Running:
+    def __init__(self,directory,app):
+        self.directory=directory
+        self.lock=_lock(directory)
+        self.app_server=_listen(directory,APP_SOCKET)
+        self.ctrl_server=_listen(directory,CONTROL_SOCKET)
+        self.child=Child()
+        self.supervisor=Supervisor(directory,self.lock,app,
+            Settings("secret-dsn","test",False,("text",)),
+            {"database":"REACHABLE","schema":"FEATURE_SENTINELS_PRESENT","provider":"MODELS_LISTED"},
+            spawn=lambda _:self.child)
+        self.thread=threading.Thread(target=self.supervisor.serve,
+            args=(self.app_server,self.ctrl_server),daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.supervisor.shutdown.set()
+        self.thread.join(timeout=5)
+        assert not self.thread.is_alive()
+        self.supervisor.finish()
+        self.app_server.close()
+        self.ctrl_server.close()
+        os.close(self.lock)
+
+
+def test_directory_and_exclusive_lock(local_dir,tmp_path):
+    fd=_lock(local_dir)
+    try:
+        with pytest.raises(BlockingIOError):
+            _lock(local_dir)
+        assert (local_dir/"owner.lock").stat().st_mode&0o777==0o600
+    finally:
+        os.close(fd)
+    other=tmp_path/"wide"
+    other.mkdir(mode=0o755)
+    with pytest.raises(LocalUnavailable):
+        runtime_directory(other)
+    alias=tmp_path/"alias"
+    alias.symlink_to(local_dir,target_is_directory=True)
+    with pytest.raises(LocalUnavailable):
+        runtime_directory(alias)
+    # A misplaced regular file must not be deleted to create a socket.
+    target=local_dir/APP_SOCKET
+    target.write_text("keep")
+    with pytest.raises(LocalUnavailable):
+        _listen(local_dir,APP_SOCKET)
+    assert target.read_text()=="keep"
+
+
+def test_private_socket_client_disconnect_does_not_stop_runtime(local_dir):
+    app=FakeApplication()
+    running=Running(local_dir,app)
+    try:
+        assert (local_dir/APP_SOCKET).stat().st_mode&0o777==0o600
+        assert application_request(local_dir,"test-token",{"action":"status"})=={"type":"echo","action":"status"}
+        assert application_request(local_dir,"test-token",{"action":"status"})["type"]=="echo"
+        state=control(local_dir,"status")
+        assert state["state"]=="RUNNING"
+        assert state["workers"]=={"text":"PROCESS_ALIVE"}
+        assert "test-token" not in repr(state) and "secret-dsn" not in repr(state)
+        assert running.child.terminated==0
+        with pytest.raises(BlockingIOError):
+            _lock(local_dir)
+        assert control(local_dir,"stop")["state"]=="DRAINING"
+        running.thread.join(timeout=5)
+        assert not running.thread.is_alive()
+        assert running.child.terminated==1 and running.child.killed==0
+    finally:
+        running.close()
+
+
+def test_graceful_stop_waits_for_active_request_and_rejects_new_admission(local_dir):
+    entered=threading.Event()
+    release=threading.Event()
+    class Slow:
+        def handle(self,raw):
+            entered.set()
+            assert release.wait(5)
+            return {"type":"done"}
+    running=Running(local_dir,Slow())
+    results=[]
+    caller=threading.Thread(target=lambda:results.append(
+        application_request(local_dir,"secret",{"action":"status"},timeout=8)))
+    caller.start()
+    try:
+        assert entered.wait(3)
+        assert control(local_dir,"stop")["state"]=="DRAINING"
+        assert running.thread.is_alive()
+        assert application_request(local_dir,"secret",{"action":"status"})["code"]=="DRAINING"
+        release.set()
+        caller.join(5)
+        assert results==[{"type":"done"}]
+        running.thread.join(5)
+        assert not running.thread.is_alive()
+    finally:
+        release.set()
+        caller.join(5)
+        running.close()
+
+
+def test_chat_preserves_uncertain_message_key_and_requires_delivery_confirmation():
+    sent=[]
+    output=[]
+    confirmations=[]
+    def send(request):
+        sent.append(dict(request))
+        if request["action"]=="message":
+            if len(sent)==1:
+                raise TimeoutError("transport lost")
+            return {"type":"reply","text":"Hello\x1b[2J","response_id":str(uuid4()),
+                    "delivery_status":"GENERATED"}
+        return {"type":"ack"}
+    def confirm(prompt):
+        confirmations.append(prompt)
+        return False
+    chat=ChatClient(send,output.append,confirm)
+    assert chat.execute("Hello")
+    assert chat.execute("Do not supersede")
+    assert len(sent)==1
+    assert chat.execute("/retry")
+    assert sent[0]==sent[1]
+    assert chat.pending_message is None
+    assert len(confirmations)==1 and len(sent)==2
+    assert "\x1b" not in "".join(output)
+    assert not chat.execute("/quit")
+    assert len(sent)==2
+    assert safe_text("\u202e")=="\\u202e"
+
+
+def test_chat_ack_only_after_successful_display():
+    sent=[]
+    output=[]
+    response_id=str(uuid4())
+    def send(request):
+        sent.append(request)
+        if request["action"]=="message":
+            return {"type":"reply","text":"Hi","response_id":response_id,"delivery_status":"GENERATED"}
+        assert any("Persona: Hi" in s for s in output)
+        return {"type":"ack"}
+    chat=ChatClient(send,output.append,lambda _:True)
+    chat.execute("Hi")
+    assert sent[1]=={"action":"ack","response_id":response_id}
+
+
+def test_configuration_is_explicit_and_credentials_not_repr():
+    settings=Settings.from_env({"PERSONA_APPLICATION_DSN":"postgresql://secret",
+        "PERSONA_MODEL_ROUTING":"registry","PERSONA_LOCAL_WORKERS":"text,memory"})
+    assert settings.registry and settings.workers==("text","memory")
+    assert "secret" not in repr(settings)
+    for extra in ({"PERSONA_LOCAL_WORKERS":"text,text"},{"PERSONA_LOCAL_WORKERS":"unreviewed"},
+                  {"PERSONA_MODEL_ROUTING":"legacy"},{"PERSONA_MODEL_ROUTING":"unknown"}):
+        with pytest.raises(LocalUnavailable):
+            Settings.from_env({"PERSONA_APPLICATION_DSN":"secret","PERSONA_MODEL_ROUTING":"registry",**extra})
+
+
+def test_live_application_socket_reuses_existing_auth_and_delivery(dsn,local_dir):
+    from persona_agent.application_host import AuthenticatedTextApplication
+    from test_phase1_conversation import seed,FakeGateway
+    from test_mvp07a_application import provision
+    from test_p35_f1_inspection import snapshot
+    import psycopg
+    uid,iid=seed(dsn)
+    credential=provision(dsn,uid,iid)
+    gateway=FakeGateway("Local response")
+    running=Running(local_dir,AuthenticatedTextApplication(dsn,gateway))
+    try:
+        before=snapshot(dsn,uid)
+        assert application_request(local_dir,"wrong",{"action":"status"})["code"]=="NOT_AUTHORIZED"
+        assert application_request(local_dir,credential.token,{"action":"status"})["latest"] is None
+        assert snapshot(dsn,uid)==before
+        request={"action":"message","text":"Hello there","idempotency_key":str(uuid4())}
+        result=application_request(local_dir,credential.token,request)
+        assert result["type"]=="reply" and result["delivery_status"]=="GENERATED"
+        # Separate connections deliberately mimic closing/reopening a client.
+        replay=application_request(local_dir,credential.token,request)
+        assert replay["response_id"]==result["response_id"] and replay["replayed"]
+        assert len(gateway.calls)==1
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            assert conn.execute("SELECT delivery_status FROM conversation_responses WHERE response_id=%s",
+                                (result["response_id"],)).fetchone()==("GENERATED",)
+        ack=application_request(local_dir,credential.token,{"action":"ack","response_id":result["response_id"]})
+        assert ack["type"]=="ack"
+        assert control(local_dir,"status")["state"]=="RUNNING"
+    finally:
+        running.close()
+    # Service-only stop/restart does not reset persistent application state.
+    restarted=Running(local_dir,AuthenticatedTextApplication(dsn,FakeGateway("must not regenerate")))
+    try:
+        latest=application_request(local_dir,credential.token,{"action":"status"})["latest"]
+        assert latest["response_id"]==result["response_id"] and latest["delivery_status"]=="DELIVERED"
+    finally:
+        restarted.close()
+
+
+def test_schema_feature_probe_without_model_dispatch(dsn):
+    report=check_dependencies(Settings(dsn,None,True,("text",)))
+    assert report["database"]=="REACHABLE"
+    assert report["schema"]=="FEATURE_SENTINELS_PRESENT"
+    assert report["provider"]=="REGISTRY_OWNER_PROBE_REQUIRED"
