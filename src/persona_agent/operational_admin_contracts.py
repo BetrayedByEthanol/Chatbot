@@ -17,7 +17,20 @@ class CancelOperationChange(Contract):
     expected_version: int=Field(ge=0,le=2**63-2,strict=True)
 
 
-Change=Annotated[CancelTaskChange|CancelOperationChange,Field(discriminator="action")]
+class ResumeOperationChange(Contract):
+    action: Literal["RESUME_OPERATION"]
+    target_id: UUID
+    expected_version: int=Field(ge=0,le=2**63-2,strict=True)
+
+
+class CapabilityChange(Contract):
+    action: Literal["ENABLE_CAPABILITY","DISABLE_CAPABILITY"]
+    target_id: UUID
+    expected_version: int=Field(ge=0,le=2**63-2,strict=True)
+
+
+Change=Annotated[CancelTaskChange|CancelOperationChange|ResumeOperationChange|CapabilityChange,
+                 Field(discriminator="action")]
 CHANGE=TypeAdapter(Change)
 
 
@@ -45,7 +58,7 @@ class ReadOperationalHealth(Contract):
 
 class ReadOperationalTarget(Contract):
     action: Literal["operational_admin_read"]
-    kind: Literal["TASK","OPERATION"]
+    kind: Literal["TASK","OPERATION","CAPABILITY"]
     target_id: UUID
 
 

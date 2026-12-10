@@ -587,47 +587,74 @@ def resume_suspended(
 ) -> None:
     """Explicit re-admission, without inheriting stale prior checkpoint authority."""
     require_idle(connection)
-    if type(actor) is not TrustedActor:
+    if type(actor) is not TrustedActor or actor.application_session_id is not None:
         raise PermissionDenied("resume requires authenticated primary user")
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cursor:
-            row=lock_operation(cursor,operation_id)
-            if row["user_id"]!=actor.user_id:
-                raise PermissionDenied("operation outside authenticated user scope")
-            if row["status"]!="SUSPENDED" or row["effect_status"]!="PREPARED":
-                raise InvalidOperation("only safely suspended, undispatched work can resume")
-            # A suspended claim has already consumed an attempt. Switching
-            # personas cannot reset or extend its configured attempt budget.
-            if row["attempt_count"]>=row["max_attempts"]:
-                raise InvalidOperation("operation attempt budget exhausted; cannot resume")
-            if row["input_versions"]:
-                raise InvalidOperation("owner must revalidate input versions before resume")
-            cursor.execute(
-                """
-                SELECT instance_id,generation FROM persona_selection
-                WHERE user_id=%s FOR SHARE
-                """,(actor.user_id,),
-            )
-            selected=cursor.fetchone()
-            if selected is None or selected["instance_id"] != row["instance_id"]:
-                raise StaleOperation("persona must be selected for re-admission")
-            cursor.execute(
-                """
-                UPDATE operations SET status='QUEUED',
-                    selection_generation=%s,background_epoch=NULL,
-                    eligible_at=clock_timestamp(),version=version+1,
-                    updated_at=clock_timestamp()
-                WHERE operation_id=%s AND status='SUSPENDED'
-                  AND effect_status='PREPARED'
-                  AND attempt_count < max_attempts
-                RETURNING *
-                """,(selected["generation"],operation_id),
-            )
-            updated=cursor.fetchone()
-            if updated is None:
-                raise InvalidOperation("operation attempt budget exhausted or no longer suspended")
-            event_for(cursor,updated,"operation.resumed.v1",
-                      {"selection_generation":selected["generation"]})
+            _resume_suspended_in_transaction(cursor,actor,operation_id)
+
+
+def _resume_suspended_in_transaction(cursor,actor,operation_id,*,instance_id=None,
+                                     expected_version=None,audit=None):
+    row=lock_operation(cursor,operation_id)
+    if row["user_id"]!=actor.user_id or (instance_id is not None and row["instance_id"]!=instance_id):
+        raise PermissionDenied("operation outside authenticated user scope")
+    if expected_version is not None and row["version"]!=expected_version:
+        raise StaleOperation("operation version changed")
+    if audit is not None:
+        from .capability_policy import OPERATION_CAPABILITIES
+        from .summary_contracts import SUMMARY_OPERATION
+        from .cognitive_contracts import COGNITIVE_OPERATION
+        from .goal_autonomy_contracts import GOAL_EVALUATION_OPERATION
+        if (row["origin"]!="USER" or row["execution_policy"]!="FOREGROUND_ASYNC"
+                or row["effect_class"] not in ("NONE","READ_ONLY") or row["task_id"] is not None
+                or row["operation_type"] in (*OPERATION_CAPABILITIES,SUMMARY_OPERATION,COGNITIVE_OPERATION,GOAL_EVALUATION_OPERATION)
+                or row["checkpoint_ref"] is not None or row["result_ref"] is not None):
+            raise InvalidOperation("owner-specific re-admission required")
+        cursor.execute("SELECT 1 FROM operation_capabilities WHERE operation_id=%s LIMIT 1",(operation_id,))
+        if cursor.fetchone() is not None:
+            raise InvalidOperation("capability-bearing work requires owner-specific re-admission")
+        cursor.execute("SELECT clock_timestamp() AS now")
+        if row["deadline"] is not None and row["deadline"]<=cursor.fetchone()["now"]:
+            raise InvalidOperation("operation deadline passed")
+    if row["status"]!="SUSPENDED" or row["effect_status"]!="PREPARED":
+        raise InvalidOperation("only safely suspended, undispatched work can resume")
+    # A suspended claim has already consumed an attempt. Switching
+    # personas cannot reset or extend its configured attempt budget.
+    if row["attempt_count"]>=row["max_attempts"]:
+        raise InvalidOperation("operation attempt budget exhausted; cannot resume")
+    if row["input_versions"]:
+        raise InvalidOperation("owner must revalidate input versions before resume")
+    cursor.execute(
+        """
+        SELECT instance_id,generation FROM persona_selection
+        WHERE user_id=%s FOR SHARE
+        """,(actor.user_id,),
+    )
+    selected=cursor.fetchone()
+    if selected is None or selected["instance_id"] != row["instance_id"]:
+        raise StaleOperation("persona must be selected for re-admission")
+    cursor.execute(
+        """
+        UPDATE operations SET status='QUEUED',
+            selection_generation=%s,background_epoch=NULL,
+            eligible_at=clock_timestamp(),version=version+1,
+            updated_at=clock_timestamp()
+        WHERE operation_id=%s AND status='SUSPENDED'
+          AND effect_status='PREPARED'
+          AND attempt_count < max_attempts
+        RETURNING *
+        """,(selected["generation"],operation_id),
+    )
+    updated=cursor.fetchone()
+    if updated is None:
+        raise InvalidOperation("operation attempt budget exhausted or no longer suspended")
+    event=event_for(cursor,updated,"operation.resumed.v1",
+              {"selection_generation":selected["generation"],**(audit or {})},
+              source_id=actor.source_id if audit is not None else "operation.scheduler",
+              trust_level="AUTHENTICATED_USER" if audit is not None else "TRUSTED_PLATFORM")
+    return "QUEUED",event,updated["version"]
+
 
 
 def reconcile_unknown(
