@@ -108,7 +108,7 @@ As a local operator, I want reproducible startup, dependency health and controll
 
 ### PPA-US-152 — Configure model providers and secure credentials
 
-**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F3a merged: protected credential references, registered adapters and synthetic probes; F3c live cloud evidence pending
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F3a/b merged; F3c candidate: fake-provider revocation regression; real cloud-live evidence BLOCKED
 
 As an administrator, I want to register local Ollama and OpenAI API providers with secure credentials, so that provider integration does not require code edits.
 
@@ -121,7 +121,7 @@ As an administrator, I want to register local Ollama and OpenAI API providers wi
 
 ### PPA-US-153 — Register model profiles with explicit permitted workloads
 
-**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** F3a merged; F3b candidate: owner-bound workload/data/capability enforcement and per-profile admission
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** F3a/b merged; F3c candidate: integrated owner/workload coverage; exact-head CI pending
 
 As an administrator, I want model capabilities, limits and allowed workloads configurable, so that an expensive cloud model can be restricted to tool creation.
 
@@ -134,7 +134,7 @@ As an administrator, I want model capabilities, limits and allowed workloads con
 
 ### PPA-US-154 — Route inference with versioned workload policies
 
-**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** F3a merged; F3b candidate: revision-bound dispatch, current owner checks, capacity and historical attribution
+**Checkpoint:** P3.5-F3 · **Priority:** P0 · **Owner:** Model Gateway / Execution · **Authority:** Planned / proposed detail · **Implementation:** F3a/b merged; F3c candidate: strengthened source fences, lifecycle/cancellation/recovery and historical attribution; exact-head CI pending
 
 As an administrator, I want fixed, fallback, adaptive and disabled policies per workload, so that the best eligible model can be selected without hidden cloud use.
 
@@ -276,3 +276,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F3b continuation evidence
 
 [F3b runtime routing](p35-f3b-runtime-routing.md) binds existing owners to registered profiles, with explicit opt-in and fail-closed routing. US-152–154 remain open for reviewed executable evidence and F3c closure; no formal E4/E7 promotion.
+
+### F3c continuation and closure evidence
+
+[F3c integrated validation and bounded closure ledger](p35-f3c-validation-closure.md) records the current call-site inventory, targeted registered-path regressions, local and fake-provider evidence, outstanding real cloud-live check and explicit closure conditions. No canonical story, formal E4/E7 acceptance or TDEV authority is promoted.

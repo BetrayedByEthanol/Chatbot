@@ -16,7 +16,7 @@ from persona_agent.lifecycle import SwitchPersonaCommand,switch_persona
 from persona_agent.model_admission import release_stopped_dispatch
 from persona_agent.model_probe import probe_model,PROBE_MESSAGES,STRUCTURED_MESSAGES
 from persona_agent.model_registry import replace_registry
-from persona_agent.model_registry_contracts import RegistrySpec,Workload
+from persona_agent.model_registry_contracts import RegistrySpec
 from persona_agent.registered_model_gateway import credential_environment_name
 from persona_agent.runtime import PermissionDenied,StaleSelection,VersionConflict
 from persona_agent.runtime_model_routing import RegistryRuntime,bind_conversation
@@ -203,8 +203,8 @@ def test_registered_conversation_authority_fences(dsn,monkeypatch,boundary,chang
 def test_cancelled_summary_does_not_commit_registered_result(dsn,monkeypatch,boundary):
     import test_phase2_summaries as owner
     import persona_agent.runtime_model_routing as routing
-    from persona_agent.operation_control import cancel_operation,acknowledge_cancel
-    from persona_agent.operation_contracts import CancelOperationCommand,StaleOperation
+    from persona_agent.operation_control import CancelOperationCommand,cancel_operation,acknowledge_cancel
+    from persona_agent.operation_contracts import StaleOperation
     from persona_agent.summary_memory import run_summary
     uid,iid,_=owner.seed(dsn)
     conv=uuid4()
@@ -307,3 +307,65 @@ def test_stopped_dispatch_fences_late_transport_completion(dsn,monkeypatch):
     row,=dispatch_rows(dsn,uid,iid)
     assert row["status"]=="STOPPED" and row["owner_result_id"] is None
     assert call(dsn,lookup_response,actor(uid),turn.turn_id) is None
+
+
+def test_expired_summary_lease_rechecked_after_binding(dsn,monkeypatch):
+    import test_phase2_summaries as owner
+    import persona_agent.runtime_model_routing as routing
+    from persona_agent.operation_control import reap_stale_operations
+    from persona_agent.operation_contracts import StaleOperation
+    from persona_agent.summary_memory import run_summary
+    uid,iid,_=owner.seed(dsn)
+    conv=uuid4()
+    owner.history(dsn,uid,iid,conv)
+    owner.schedule(dsn,uid,iid,conv,max_turns=5)
+    lease=owner.claim(dsn)
+    install_models(dsn,uid,iid,{"SHORT_SUMMARY":("fake-summary-v1",)})
+    original=routing.bind_operation
+    def expire(*args,**kwargs):
+        bound=original(*args,**kwargs)
+        # Existing recovery fixture uses the same server-clock expiry
+        # injection; no sleep or modification of the runtime clock.
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            conn.execute("UPDATE operations SET lease_until=clock_timestamp()-interval '1 second' WHERE operation_id=%s",
+                         (lease.operation_id,))
+        return bound
+    monkeypatch.setattr(routing,"bind_operation",expire)
+    monkeypatch.setattr(routing,"_build_gateway",lambda *a,**k:pytest.fail("expired lease sent"))
+    with pytest.raises(StaleOperation):
+        owner.call(dsn,run_summary,lease,RegistryRuntime())
+    assert dispatch_rows(dsn,uid,iid)==[]
+    assert call(dsn,reap_stale_operations)>=1
+
+
+def test_inflight_registry_change_preserves_exact_committed_revision(dsn,monkeypatch):
+    from persona_agent.conversation import respond_to_text
+    from persona_agent.inspection_views import trace_turn
+    from test_p35_f2a_developer_cli import credential
+    uid,iid=seed(dsn)
+    spec,profiles=install_models(dsn,uid,iid,{"CONVERSATION":("original",)})
+    turn=call(dsn,ingest_text,actor(uid),command(iid,text="Explain a garden ecosystem."))
+    def edit():
+        data=spec.model_dump(mode="json")
+        data["profiles"][0]["model"]="replacement"
+        call(dsn,replace_registry,operator(uid),replace_command(iid,RegistrySpec.model_validate(data),1))
+    seen=[]
+    def factory(user,provider,profile,**kwargs):
+        seen.append(profile.model)
+        return ReplyGateway(profile.model,callback=edit if profile.model=="original" else None)
+    monkeypatch.setattr("persona_agent.runtime_model_routing._build_gateway",factory)
+    first=call(dsn,respond_to_text,actor(uid),turn.turn_id,RegistryRuntime())
+    assert first.model_id=="original"
+    next_turn=call(dsn,ingest_text,actor(uid),command(iid,text="Describe an oak tree."))
+    second=call(dsn,respond_to_text,actor(uid),next_turn.turn_id,RegistryRuntime())
+    assert second.model_id=="replacement" and seen==["original","replacement"]
+    inspector=credential(dsn,uid,iid)
+    # Fresh connections resolve the original immutable dispatch, not the
+    # current revision of the same profile UUID.
+    old=call(dsn,trace_turn,inspector.token,iid,turn.turn_id)
+    new=call(dsn,trace_turn,inspector.token,iid,next_turn.turn_id)
+    assert old["model_profile"]["registry_revision"]==1
+    assert new["model_profile"]["registry_revision"]==2
+    assert old["model_profile"]["profile_id"]==new["model_profile"]["profile_id"]==profiles["original"].profile_id
+    rows=dispatch_rows(dsn,uid,iid)
+    assert [r["owner_result_id"] for r in rows]==[first.response_id,second.response_id]
