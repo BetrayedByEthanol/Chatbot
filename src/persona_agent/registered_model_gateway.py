@@ -1,12 +1,12 @@
 """Restricted transports for F3 registered models.
 
 The OpenAI adapter uses Chat Completions, text/object schema only, store=false.
-No tools, arbitrary origins, environment proxies, redirects, raw usage or
+No tools, arbitrary origins, environment proxies, redirects, raw usage storage or
 automatic transport retries. Existing owner validation is still required.
 """
 import json
 import os
-from dataclasses import dataclass,field
+from dataclasses import dataclass,field,replace
 from http.client import HTTPException
 from typing import Sequence
 from urllib.error import URLError
@@ -14,6 +14,7 @@ from urllib.request import HTTPRedirectHandler,ProxyHandler,Request,build_opener
 from uuid import UUID
 
 from .conversation_contracts import ModelMessage,ModelReply,ModelUnavailable
+from .inference_usage import UsageObserver,normalize_openai_usage
 from .model_gateway import OllamaChatGateway,ModelGatewayFailureCode,StructuredModelFailure,_request_failure_message
 from .model_registry_contracts import (
     CredentialRef,ProviderKind,ProviderConfig,ModelProfile,OPENAI_ENDPOINT,
@@ -59,6 +60,7 @@ class OpenAIChatGateway:
     max_context_chars: int = 12000
     max_output_tokens: int = 1024
     max_response_chars: int = 12000
+    usage_observer: UsageObserver | None = field(default=None,repr=False,compare=False)
 
     def __post_init__(self):
         # Validate even when this adapter is used directly in a fake test.
@@ -71,6 +73,8 @@ class OpenAIChatGateway:
         if (type(self.api_key) is not str or not 1<=len(self.api_key)<=512
             or not self.api_key.isascii() or any(not 33<=ord(ch)<=126 for ch in self.api_key)):
             raise ValueError("invalid model credential")
+        if self.usage_observer is not None and not callable(self.usage_observer):
+            raise TypeError("usage_observer must be callable")
         for value,lower,upper in ((self.timeout_seconds,1,300),(self.max_context_chars,512,1_000_000),
                                   (self.max_output_tokens,1,8192),(self.max_response_chars,1,12000)):
             if type(value) is not int or not lower<=value<=upper:
@@ -113,6 +117,8 @@ class OpenAIChatGateway:
             raise failure(ModelGatewayFailureCode.INVALID_PROVIDER_RESPONSE,"model gateway response exceeds size limit")
         try:
             data=json.loads(raw)
+            if self.usage_observer is not None:
+                self.usage_observer(normalize_openai_usage(data))
             choices=data["choices"]
             if type(choices) is not list or len(choices)!=1:
                 raise ValueError("invalid choice")
@@ -140,6 +146,17 @@ class OpenAIChatGateway:
         if type(max_tokens) is not int or schema is None:
             raise ValueError("structured generation requires an explicit bound and schema")
         return ModelReply(model_id=self.model,text=self._chat(messages,schema=schema,max_tokens=max_tokens))
+
+
+def with_usage_observer(gateway,observer:UsageObserver):
+    """Attach a per-invocation observer to a real supported adapter.
+
+    Explicit synthetic/test injection still works but supplies unknown usage.
+    No mutable shared gateway state and no extra inference.
+    """
+    if type(gateway) in (OllamaChatGateway,OpenAIChatGateway):
+        return replace(gateway,usage_observer=observer)
+    return gateway
 
 
 def _build_gateway(user_id,provider:ProviderConfig,profile:ModelProfile,*,env=None,probe=False):
