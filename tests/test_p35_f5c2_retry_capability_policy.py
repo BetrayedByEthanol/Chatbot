@@ -198,7 +198,9 @@ def test_procedure_shared_tool_policy_blocks_existing_approved_step(dsn):
     call(dsn,schedule_agent_step,actor(uid),request)
     assert set_policy(app,cred,SLOW_TOOL,False,0)["result_status"]=="DISABLED"
     assert policy(app,cred,PROCEDURE_AGENT_OPERATION)["status"]=="ENABLED"
+    assert not policy(app,cred,PROCEDURE_AGENT_OPERATION)["effective_enabled"]
     assert set_policy(app,cred,SLOW_TOOL,True,1)["result_status"]=="ENABLED"
+    assert policy(app,cred,PROCEDURE_AGENT_OPERATION)["effective_enabled"]
     def forbidden(*args):
         pytest.fail("retired shared tool revision must not dispatch")
     assert call(dsn,run_one_agent_step,worker_id="retired-procedure",executor=forbidden) is None
@@ -224,3 +226,67 @@ def test_research_policy_does_not_replace_exact_owner_approval(dsn):
     assert call(dsn,run_one_external_research,worker_id="research-enabled",
                 provider=lambda _: (REFERENCE,)).operation_id==fresh.research_id
     assert operation(dsn,fresh.research_id)[0]=="COMPLETED"
+
+
+def test_synthesis_restriction_prevents_provider_and_model_dispatch(dsn):
+    from test_research_synthesis import prepared,request,SYNTHESIS_RESOURCE
+    from persona_agent.operation_scheduler import configure_resource_pool
+    # Preserve the deployment pool configuration for subsequent integration modules.
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        old=conn.execute("""SELECT capacity_units,p0_reserved_units,active_units,active_non_p0_units
+                            FROM execution_resource_pools WHERE resource_key=%s""",
+                         (SYNTHESIS_RESOURCE,)).fetchone()
+    capacity=max(4,old[0],old[2]+1,old[1]+old[3]+1) if old else 4
+    call(dsn,configure_resource_pool,SYNTHESIS_RESOURCE,capacity_units=capacity,
+         p0_reserved_units=old[1] if old else 1)
+    try:
+        uid,iid,conv,goal,parent,pin=prepared(dsn)
+        cred=provision(dsn,uid,iid)
+        gateway=FakeGateway()
+        app=AuthenticatedTextApplication(dsn,gateway)
+        command=request(dsn,uid,iid,conv,goal,pin)
+        call(dsn,request_research_synthesis,actor(uid),command)
+        assert set_policy(app,cred,SYNTHESIS_OPERATION,False,0)["result_status"]=="DISABLED"
+        def forbidden(*args):
+            pytest.fail("disabled synthesis must never call licensed provider")
+        assert call(dsn,run_one_research_synthesis,worker_id="disabled-synthesis",
+                    gateway=gateway,provider=forbidden) is None
+        assert not gateway.calls
+        assert call(dsn,reap_stale_operations)>=1
+        assert operation(dsn,command.synthesis_id)[0]=="BLOCKED"
+    finally:
+        if old:
+            call(dsn,configure_resource_pool,SYNTHESIS_RESOURCE,
+                 capacity_units=old[0],p0_reserved_units=old[1])
+
+
+def test_retry_wait_and_unknown_outcome_are_not_generic_resume_targets(dsn):
+    from persona_agent.operation_control import fail_operation,mark_external_dispatched,reconcile_unknown
+    from test_phase0_operations import platform
+    uid,iid=seed(dsn)
+    cred=provision(dsn,uid,iid)
+    app=AuthenticatedTextApplication(dsn,FakeGateway())
+    key=pool(dsn,capacity=2)
+    retry=cmd(iid,key)
+    enqueue(dsn,uid,retry)
+    lease=claim(dsn,"retry-owner")
+    assert lease.operation_id==retry.operation_id
+    call(dsn,fail_operation,lease,reason="transient",delay_seconds=3600)
+    p=preview(app,cred,change("RESUME_OPERATION",retry.operation_id,operation(dsn,retry.operation_id)[6]))
+    assert approve(app,cred,p)["code"]=="CONFLICT"
+    assert operation(dsn,retry.operation_id)[0]=="RETRY_WAIT"
+    external=cmd(iid,key,effect=EffectClass.EXTERNAL)
+    enqueue(dsn,uid,external)
+    lease=claim(dsn,"external-owner")
+    assert lease.operation_id==external.operation_id
+    call(dsn,mark_external_dispatched,lease)
+    call(dsn,fail_operation,lease,reason="uncertain provider")
+    p=preview(app,cred,change("RESUME_OPERATION",external.operation_id,operation(dsn,external.operation_id)[6]))
+    assert approve(app,cred,p)["code"]=="CONFLICT"
+    assert operation(dsn,external.operation_id)[0]=="OUTCOME_UNKNOWN"
+    assert resources(dsn,key)==1
+    call(dsn,reconcile_unknown,platform(uid),operation_id=external.operation_id,
+         confirmed=False,evidence_ref="provider://fixture-verified")
+    assert resources(dsn,key)==0
+    p=preview(app,cred,change("CANCEL_OPERATION",retry.operation_id,operation(dsn,retry.operation_id)[6]))
+    assert approve(app,cred,p)["result_status"]=="CANCELLED"

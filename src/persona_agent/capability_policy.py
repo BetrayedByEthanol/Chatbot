@@ -48,6 +48,34 @@ def policy(cur,uid,iid,name):
             "dispatch_authorized":False}
 
 
+def policy_view(cur,uid,iid,name):
+    own=policy(cur,uid,iid,name)
+    required=(SLOW_TOOL,) if name==PROCEDURE_AGENT_OPERATION else ()
+    own["requires_enabled_capabilities"]=list(required)
+    own["effective_enabled"]=(own["status"]=="ENABLED" and
+        all(policy(cur,uid,iid,k)["status"]=="ENABLED" for k in required))
+    return own
+
+
+def operation_capability_current(cur,row):
+    """Recovery observation only. Retired revisions cannot become current again.
+
+    Do not hold a policy lock while acquiring recovery resource locks.
+    Actual admission and dispatch still use the locked gate.
+    """
+    name=row["operation_type"]
+    if name not in OPERATION_CAPABILITIES:
+        return True
+    own=policy(cur,row["user_id"],row["instance_id"],name)
+    if own["status"]!="ENABLED" or own["version"]!=row["capability_policy_revision"]:
+        return False
+    if name==PROCEDURE_AGENT_OPERATION:
+        underlying=policy(cur,row["user_id"],row["instance_id"],SLOW_TOOL)
+        return (underlying["status"]=="ENABLED"
+                and underlying["version"]==row["underlying_capability_revision"])
+    return True
+
+
 def require_enabled(cur,uid,iid,name):
     _lock(cur,uid,iid,name)
     row=policy(cur,uid,iid,name)

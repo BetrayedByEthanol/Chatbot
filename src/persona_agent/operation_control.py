@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .contracts import TrustedActor
 from .lifecycle import TrustedPlatformActor
 from .tool_contracts import PROCEDURE_AGENT_OPERATION
-from .capability_policy import require_operation_capability
+from .capability_policy import require_operation_capability,operation_capability_current
 from .external_research_contracts import RESEARCH_OPERATIONS
 from .procedure_agent_gate import require_procedure_agent_gate,require_agent_evidence_current
 from .operation_contracts import (
@@ -195,6 +195,7 @@ def mark_external_dispatched(
         with connection.cursor(row_factory=dict_row) as cursor:
             row=require_claim(cursor,lease)
             require_current_authority(cursor,row)
+            require_operation_capability(cursor,row)
             if row["effect_class"] != EffectClass.EXTERNAL.value:
                 raise InvalidOperation("only external-effect operations can be dispatched")
             if row["effect_status"] != "PREPARED":
@@ -944,11 +945,7 @@ def reap_stale_operations(connection: Connection, *, limit: int=100) -> int:
                 if row["effect_status"]=="DISPATCHED":
                     _unknown(cursor,row,"worker interrupted after external dispatch")
                 else:
-                    capability_invalid=False
-                    try:
-                        require_operation_capability(cursor,row)
-                    except PermissionDenied:
-                        capability_invalid=True
+                    capability_invalid=not operation_capability_current(cursor,row)
                     if row["status"]=="CANCEL_REQUESTED":
                         status="CANCELLED"
                     elif row["status"]=="SUSPEND_REQUESTED":
@@ -1078,11 +1075,7 @@ def reap_stale_operations(connection: Connection, *, limit: int=100) -> int:
                             input_version is None or
                             input_version["version"]!=row["input_versions"]["persona_instance"]
                         )
-                    capability_invalid=False
-                    try:
-                        require_operation_capability(cursor,row)
-                    except PermissionDenied:
-                        capability_invalid=True
+                    capability_invalid=not operation_capability_current(cursor,row)
                     if not (revoked or epoch_invalid or deadline_passed
                             or input_invalid or exhausted or capability_invalid):
                         continue

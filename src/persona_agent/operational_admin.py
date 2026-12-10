@@ -21,7 +21,7 @@ from .operational_admin_contracts import (
 )
 from .operation_contracts import require_idle,InvalidOperation,StaleOperation
 from .operation_control import _cancel_operation_in_transaction,_resume_suspended_in_transaction
-from .capability_policy import MANAGED_CAPABILITIES,capability_name,policy,set_capability_in_transaction
+from .capability_policy import MANAGED_CAPABILITIES,capability_name,policy_view,set_capability_in_transaction
 from .runtime import PermissionDenied,StaleSelection,VersionConflict,IdempotencyConflict
 from .task_state import _cancel_task_in_transaction
 from .tool_contracts import CAPABILITIES
@@ -60,7 +60,7 @@ def _target(cur,identity,kind,target_id):
     # Fixed projections; never serialize private action descriptions, input,
     # worker identity, result/error/checkpoint content, or authorization secrets.
     if kind=="CAPABILITY":
-        return policy(cur,*_scope(identity),capability_name(target_id))
+        return policy_view(cur,*_scope(identity),capability_name(target_id))
     table,columns,key=(("goal_tasks",_TASK_COLUMNS,"task_id") if kind=="TASK"
                        else ("operations",_OPERATION_COLUMNS,"operation_id"))
     cur.execute(f"""SELECT {columns} FROM {table}
@@ -213,7 +213,7 @@ def _health(cur,identity,limit):
                 "effect_class":v.effect_class,"resource_key":v.resource_key,
                 "requires_authenticated_user":v.requires_authenticated_user,
                 "dispatch_authorized":False} for v in CAPABILITIES.values()],
-            "managed_capability_policy":[_public(policy(cur,*scope,name)) for name in MANAGED_CAPABILITIES],
+            "managed_capability_policy":[_public(policy_view(cur,*scope,name)) for name in MANAGED_CAPABILITIES],
             "semantics":"Scoped stored metadata; no worker probe, global pool usage or admission grant."}
 
 
