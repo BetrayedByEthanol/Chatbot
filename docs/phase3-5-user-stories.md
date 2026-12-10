@@ -186,7 +186,7 @@ As an authorized user or administrator, I want to enter goals directly and revie
 
 ### PPA-US-158 — Manage persona and runtime configuration through typed owner commands
 
-**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Persona Runtime / domain owners / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F5a/F5c1 candidate: trusted model/budget configuration and authenticated task/operation cancellation, owner receipts and readback; safe retry, permissions and other mutations outstanding
+**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Persona Runtime / domain owners / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F5a/F5c candidate: model/budget configuration, scoped cancellation, bounded safe suspended readmission and versioned capability restriction; individual grant controls and remaining persona configuration outstanding
 
 As an administrator, I want controlled configuration and operational actions, so that the running application can be managed without database editing.
 
@@ -225,7 +225,7 @@ As an authorized user or administrator, I want to review and request correction 
 
 ### PPA-US-161 — Inspect and control operational health and capabilities
 
-**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Execution / Runtime / Tool Gateway · **Authority:** Planned / proposed detail · **Implementation:** F5c1 candidate: scoped operational health, task/operation cancellation and exact receipts; safe retry and capability/permission controls outstanding
+**Checkpoint:** P3.5-F5 · **Priority:** P0 · **Owner:** Execution / Runtime / Tool Gateway · **Authority:** Planned / proposed detail · **Implementation:** F5c candidate: scoped health, cancellation, bounded safe re-admission and registered capability policy gates; integrated acceptance and wider operator controls outstanding
 
 As an operator, I want to review registered tools, worker status and operation outcomes and exercise safe controls, so that background failures can be diagnosed and contained.
 
@@ -312,3 +312,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F5c1 continuation
 
 [F5c1 operational cancellation and scoped health](p35-f5c1-operational-cancellation.md) records bounded US-158/161 coverage and remaining F5c2 work.
+
+### F5c2 continuation
+
+[F5c2 safe retry and capability policy](p35-f5c2-safe-retry-capability-policy.md) records bounded US-158/161 implementation and residuals.
