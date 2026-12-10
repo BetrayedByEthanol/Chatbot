@@ -29,6 +29,7 @@ class BudgetRule(Contract):
     window_seconds: int = Field(ge=60, le=31*86400, strict=True)
     hard_limit: int | None = Field(default=None, ge=0, le=10**12, strict=True)
     soft_limit: int | None = Field(default=None, ge=0, le=10**12, strict=True)
+    p0_reserved: int = Field(default=0, ge=0, le=10**12, strict=True)
 
     @model_validator(mode="after")
     def valid_rule(self):
@@ -45,6 +46,8 @@ class BudgetRule(Contract):
         if (self.hard_limit is not None and self.soft_limit is not None
                 and self.soft_limit > self.hard_limit):
             raise ValueError("soft limit exceeds hard limit")
+        if self.p0_reserved and (self.hard_limit is None or self.p0_reserved > self.hard_limit):
+            raise ValueError("P0 reserve requires sufficient hard limit")
         return self
 
     @property
@@ -52,13 +55,23 @@ class BudgetRule(Contract):
         return (self.scope, self.target_id, self.workload, self.metric, self.window_seconds)
 
 
+class ProfileBudget(Contract):
+    profile_id: UUID
+    p0_reserved_slots: int = Field(default=0, ge=0, le=128, strict=True)
+    # Operator-attested maximum input token demand for this provider/profile.
+    input_token_bound: int | None = Field(default=None, gt=0, le=2**31-1, strict=True)
+
+
 class BudgetSpec(Contract):
     rules: tuple[BudgetRule, ...] = Field(default=(), max_length=128)
+    profiles: tuple[ProfileBudget, ...] = Field(default=(), max_length=128)
 
     @model_validator(mode="after")
     def unique_rules(self):
         if len({r.key for r in self.rules}) != len(self.rules):
             raise ValueError("duplicate budget rule")
+        if len({p.profile_id for p in self.profiles}) != len(self.profiles):
+            raise ValueError("duplicate profile budget")
         return self
 
 

@@ -1,7 +1,6 @@
 """Execution-owned configuration and atomic model reservation primitive.
 
-F4c will call reserve_dispatch inside the existing admission transaction BEFORE
-transport; this slice deliberately does not enable live budget enforcement.
+Registered runtime and probes call reserve_dispatch in admission BEFORE transport.
 The dispatch is the sole lifecycle/accounting authority. No separate reaper.
 """
 import hashlib
@@ -67,7 +66,14 @@ def replace_budgets(connection, actor, command: ReplaceBudgets):
     if type(command) is not ReplaceBudgets:
         raise TypeError("expected budget replacement contract")
     command = ReplaceBudgets.model_validate_json(command.model_dump_json())
-    fingerprint = hashlib.sha256(json.dumps(command.model_dump(mode="json"),
+    # Preserve exact replay of F4b commands with default F4c fields.
+    canonical = command.model_dump(mode="json")
+    if not canonical["spec"]["profiles"]:
+        canonical["spec"].pop("profiles")
+    for rule in canonical["spec"]["rules"]:
+        if not rule["p0_reserved"]:
+            rule.pop("p0_reserved")
+    fingerprint = hashlib.sha256(json.dumps(canonical,
         sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     uid = actor.user_id
     with connection.transaction(), connection.cursor(row_factory=dict_row) as cur:
@@ -85,6 +91,13 @@ def replace_budgets(connection, actor, command: ReplaceBudgets):
         if current.revision != command.expected_revision:
             raise VersionConflict("budget revision changed")
         registry = _current(cur, uid).spec
+        profiles = {p.profile_id: p for p in registry.profiles}
+        for config in command.spec.profiles:
+            profile = profiles.get(config.profile_id)
+            if profile is None:
+                raise PermissionDenied("budget profile unavailable")
+            if config.p0_reserved_slots > profile.max_concurrent:
+                raise ValueError("P0 slot reserve exceeds profile capacity")
         for rule in command.spec.rules:
             if rule.scope is BudgetScope.INSTANCE:
                 _scope(cur, uid, rule.target_id)
@@ -145,7 +158,14 @@ def _totals(cur, uid, candidate, rule):
         COALESCE(sum(COALESCE(d.input_tokens_reported,r.input_tokens_reserved)::bigint
                    + COALESCE(d.output_tokens_reported,r.output_tokens_reserved)::bigint),0) AS tokens,
         count(*) FILTER (WHERE COALESCE(d.input_tokens_reported,r.input_tokens_reserved) IS NULL
-                         OR COALESCE(d.output_tokens_reported,r.output_tokens_reserved) IS NULL) AS unknown
+                         OR COALESCE(d.output_tokens_reported,r.output_tokens_reserved) IS NULL) AS unknown,
+        count(*) FILTER (WHERE d.priority_class IS DISTINCT FROM 'P0') AS non_p0_requests,
+        COALESCE(sum(COALESCE(d.input_tokens_reported,r.input_tokens_reserved)::bigint
+                   + COALESCE(d.output_tokens_reported,r.output_tokens_reserved)::bigint)
+                   FILTER (WHERE d.priority_class IS DISTINCT FROM 'P0'),0) AS non_p0_tokens,
+        count(*) FILTER (WHERE d.priority_class IS DISTINCT FROM 'P0' AND
+            (COALESCE(d.input_tokens_reported,r.input_tokens_reserved) IS NULL OR
+             COALESCE(d.output_tokens_reported,r.output_tokens_reserved) IS NULL)) AS non_p0_unknown
         FROM model_dispatches d LEFT JOIN model_budget_reservations r
              ON r.dispatch_id=d.dispatch_id
         WHERE d.user_id=%s AND d.status<>'REJECTED' AND d.dispatch_id<>%s
@@ -198,6 +218,12 @@ def reserve_dispatch(cur, *, user_id: UUID, instance_id: UUID, dispatch_id: UUID
                      else totals["tokens"] + tokens.input_tokens + tokens.output_tokens)
         if rule.hard_limit is not None and (unknown or projected > rule.hard_limit):
             raise BudgetUnavailable("applicable hard budget unavailable")
+        if rule.p0_reserved and row["priority_class"] != "P0":
+            non_p0 = (totals["non_p0_requests"] + 1 if rule.metric is BudgetMetric.REQUESTS
+                      else totals["non_p0_tokens"] + tokens.input_tokens + tokens.output_tokens)
+            if (rule.metric is BudgetMetric.TOKENS and totals["non_p0_unknown"] > 0
+                    or non_p0 > rule.hard_limit - rule.p0_reserved):
+                raise BudgetUnavailable("P0 budget reserve protected")
         if rule.soft_limit is not None and (unknown or projected > rule.soft_limit):
             alerts.append({"rule": rule.model_dump(mode="json"),
                            "projected": None if unknown else int(projected), "unknown": unknown})
@@ -207,3 +233,52 @@ def reserve_dispatch(cur, *, user_id: UUID, instance_id: UUID, dispatch_id: UUID
                 (dispatch_id, user_id, instance_id, current.revision,
                  tokens.input_tokens, tokens.output_tokens))
     return {"revision": current.revision, "replayed": False, "soft_limits": alerts}
+
+
+def profile_budget(snapshot, profile_id):
+    return next((p for p in snapshot.spec.profiles if p.profile_id == profile_id), None)
+
+
+def dispatch_priority(cur, user_id, instance_id, source_kind, source_id, claim_generation):
+    # Trusted owner binding; never workload/model output supplied priority.
+    if source_kind == "TURN":
+        return "P0"
+    if source_kind == "OPERATION":
+        cur.execute("""SELECT priority_class FROM operations WHERE user_id=%s AND instance_id=%s
+                       AND operation_id=%s AND claim_generation=%s AND status='RUNNING'""",
+                    (user_id, instance_id, source_id, claim_generation))
+        row = cur.fetchone()
+        if row is None:
+            from .operation_contracts import StaleOperation
+            raise StaleOperation("registered operation priority unavailable")
+        return row["priority_class"]
+    return "P1"  # deliveries, reviews and operator probes
+
+
+def reserve_live_dispatch(cur, snapshot, *, user_id, instance_id, dispatch_id,
+                          profile, context_chars, output_tokens, schema_chars=0):
+    """Called under the registry/user lock, in the ACTIVE insertion savepoint.
+
+    Hard token rules require an explicitly configured provider input bound.
+    Request-only/soft policies can use an estimate, never a measured count.
+    A revision of zero retains F3 behavior (no configured budget).
+    """
+    if not snapshot.revision:
+        return
+    config = profile_budget(snapshot, profile.profile_id)
+    cur.execute("SELECT * FROM model_dispatches WHERE dispatch_id=%s AND user_id=%s AND instance_id=%s",
+                (dispatch_id, user_id, instance_id))
+    row = cur.fetchone()
+    applicable = [r for r in snapshot.spec.rules if _matches(r, row)]
+    bound = config.input_token_bound if config else None
+    if bound is None and any(r.metric is BudgetMetric.TOKENS and r.hard_limit is not None
+                             for r in applicable):
+        raise BudgetUnavailable("hard token budget requires configured input bound")
+    estimate = min(2**31-1, 4*(context_chars + schema_chars) + 4096)
+    result = reserve_dispatch(cur, user_id=user_id, instance_id=instance_id,
+        dispatch_id=dispatch_id, expected_revision=snapshot.revision,
+        tokens=TokenReservation(input_tokens=bound or estimate, output_tokens=output_tokens))
+    cur.execute("""UPDATE model_dispatches SET budget_policy_revision=%s,
+                   budget_findings=%s::jsonb, input_bound_kind=%s WHERE dispatch_id=%s""",
+                (snapshot.revision, json.dumps(result["soft_limits"]),
+                 "CONFIGURED" if bound is not None else "ESTIMATED", dispatch_id))
