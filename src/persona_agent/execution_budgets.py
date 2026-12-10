@@ -1,0 +1,209 @@
+"""Execution-owned configuration and atomic model reservation primitive.
+
+F4c will call reserve_dispatch inside the existing admission transaction BEFORE
+transport; this slice deliberately does not enable live budget enforcement.
+The dispatch is the sole lifecycle/accounting authority. No separate reaper.
+"""
+import hashlib
+import json
+from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
+
+from psycopg.rows import dict_row
+
+from .budget_contracts import (
+    BudgetMetric, BudgetRule, BudgetScope, BudgetSnapshot, BudgetSpec,
+    BudgetUnavailable, ReplaceBudgets, TokenReservation,
+)
+from .lifecycle import TrustedPlatformActor
+from .model_registry import _scope, _current
+from .operation_contracts import require_idle
+from .runtime import PermissionDenied, VersionConflict, IdempotencyConflict
+
+BUDGET_OPERATOR = "execution.budget.operator"
+
+
+def lock_budget_owner(cur, user_id):
+    # Shared with registry replacement, dispatch admission and reconciliation.
+    cur.execute("SELECT id FROM users WHERE id=%s FOR NO KEY UPDATE", (user_id,))
+    if cur.fetchone() is None:
+        raise PermissionDenied("budget scope unavailable")
+
+
+def current_budget(cur, user_id):
+    cur.execute("""SELECT revision,spec FROM execution_budget_revisions
+                   WHERE user_id=%s ORDER BY revision DESC LIMIT 1""", (user_id,))
+    row = cur.fetchone()
+    return BudgetSnapshot(user_id=user_id, revision=row["revision"] if row else 0,
+                          spec=BudgetSpec.model_validate(row["spec"]) if row else BudgetSpec())
+
+
+def _operator(actor):
+    if type(actor) is not TrustedPlatformActor or actor.source_id != BUDGET_OPERATOR:
+        raise PermissionDenied("budget provisioning requires trusted Execution operator")
+
+
+def _event(cur, uid, iid, request_id, revision):
+    stream = uuid5(NAMESPACE_URL, f"persona-agent/execution-budget/{uid}/{iid}")
+    cur.execute("""INSERT INTO event_streams(stream_id,user_id,instance_id,domain)
+                   VALUES(%s,%s,%s,'execution-budget') ON CONFLICT(stream_id) DO NOTHING""",
+                (stream, uid, iid))
+    cur.execute("""UPDATE event_streams SET last_sequence=last_sequence+1
+                   WHERE stream_id=%s AND user_id=%s AND instance_id=%s RETURNING last_sequence""",
+                (stream, uid, iid))
+    seq = cur.fetchone()["last_sequence"]
+    eid = uuid4()
+    cur.execute("""INSERT INTO events(event_id,event_type,schema_version,user_id,instance_id,
+                   stream_id,stream_sequence,source_id,trust_level,correlation_id,payload)
+                   VALUES(%s,'execution.budget.replaced.v1',1,%s,%s,%s,%s,%s,'TRUSTED_PLATFORM',%s,%s::jsonb)""",
+                (eid, uid, iid, stream, seq, BUDGET_OPERATOR, request_id,
+                 json.dumps({"budget_revision": revision})))
+    cur.execute("INSERT INTO outbox(outbox_id,event_id) VALUES(%s,%s)", (uuid4(), eid))
+    return eid
+
+
+def replace_budgets(connection, actor, command: ReplaceBudgets):
+    require_idle(connection)
+    _operator(actor)
+    if type(command) is not ReplaceBudgets:
+        raise TypeError("expected budget replacement contract")
+    command = ReplaceBudgets.model_validate_json(command.model_dump_json())
+    fingerprint = hashlib.sha256(json.dumps(command.model_dump(mode="json"),
+        sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    uid = actor.user_id
+    with connection.transaction(), connection.cursor(row_factory=dict_row) as cur:
+        lock_budget_owner(cur, uid)
+        _scope(cur, uid, command.instance_id)
+        cur.execute("""SELECT revision,spec,request_sha256 FROM execution_budget_revisions
+                       WHERE user_id=%s AND request_id=%s""", (uid, command.request_id))
+        prior = cur.fetchone()
+        if prior:
+            if prior["request_sha256"] != fingerprint:
+                raise IdempotencyConflict("budget request identity reused")
+            return BudgetSnapshot(user_id=uid, revision=prior["revision"],
+                                  spec=BudgetSpec.model_validate(prior["spec"]))
+        current = current_budget(cur, uid)
+        if current.revision != command.expected_revision:
+            raise VersionConflict("budget revision changed")
+        registry = _current(cur, uid).spec
+        for rule in command.spec.rules:
+            if rule.scope is BudgetScope.INSTANCE:
+                _scope(cur, uid, rule.target_id)
+            elif rule.scope is BudgetScope.PROVIDER:
+                if rule.target_id not in {p.provider_id for p in registry.providers}:
+                    raise PermissionDenied("budget provider unavailable")
+            elif rule.scope is BudgetScope.PROFILE:
+                if rule.target_id not in {p.profile_id for p in registry.profiles}:
+                    raise PermissionDenied("budget profile unavailable")
+            elif rule.scope is BudgetScope.OPERATION:
+                cur.execute("SELECT 1 FROM operations WHERE user_id=%s AND operation_id=%s",
+                            (uid, rule.target_id))
+                if cur.fetchone() is None:
+                    raise PermissionDenied("budget operation unavailable")
+        revision = current.revision + 1
+        eid = _event(cur, uid, command.instance_id, command.request_id, revision)
+        cur.execute("""INSERT INTO execution_budget_revisions
+                       (user_id,revision,audit_instance_id,request_id,request_sha256,spec,event_id)
+                       VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s)""",
+                    (uid, revision, command.instance_id, command.request_id, fingerprint,
+                     command.spec.model_dump_json(), eid))
+        return BudgetSnapshot(user_id=uid, revision=revision, spec=command.spec)
+
+
+def read_budgets(connection, actor, instance_id):
+    require_idle(connection)
+    _operator(actor)
+    with connection.transaction(), connection.cursor(row_factory=dict_row) as cur:
+        _scope(cur, actor.user_id, instance_id)
+        return current_budget(cur, actor.user_id)
+
+
+def _matches(rule: BudgetRule, row):
+    return {
+        BudgetScope.GLOBAL: True,
+        BudgetScope.PROVIDER: rule.target_id == row["provider_id"],
+        BudgetScope.PROFILE: rule.target_id == row["profile_id"],
+        BudgetScope.WORKLOAD: rule.workload is not None and rule.workload.value == row["workload"],
+        BudgetScope.INSTANCE: rule.target_id == row["instance_id"],
+        BudgetScope.OPERATION: row["source_kind"] == "OPERATION" and rule.target_id == row["source_id"],
+    }[rule.scope]
+
+
+def _totals(cur, uid, candidate, rule):
+    # Fixed UTC epoch-aligned windows; attribute actuals to admission time,
+    # including work finishing later. Historical unreserved unknowns are not free.
+    predicates = {
+        BudgetScope.GLOBAL: ("TRUE", ()),
+        BudgetScope.PROVIDER: ("d.provider_id=%s", (rule.target_id,)),
+        BudgetScope.PROFILE: ("d.profile_id=%s", (rule.target_id,)),
+        BudgetScope.WORKLOAD: ("d.workload=%s", (rule.workload.value if rule.workload else None,)),
+        BudgetScope.INSTANCE: ("d.instance_id=%s", (rule.target_id,)),
+        BudgetScope.OPERATION: ("d.source_kind='OPERATION' AND d.source_id=%s", (rule.target_id,)),
+    }
+    predicate, params = predicates[rule.scope]
+    # Only fixed SQL fragments above are interpolated; all values are bound.
+    cur.execute(f"""SELECT count(*) AS requests,
+        COALESCE(sum(COALESCE(d.input_tokens_reported,r.input_tokens_reserved)::bigint
+                   + COALESCE(d.output_tokens_reported,r.output_tokens_reserved)::bigint),0) AS tokens,
+        count(*) FILTER (WHERE COALESCE(d.input_tokens_reported,r.input_tokens_reserved) IS NULL
+                         OR COALESCE(d.output_tokens_reported,r.output_tokens_reserved) IS NULL) AS unknown
+        FROM model_dispatches d LEFT JOIN model_budget_reservations r
+             ON r.dispatch_id=d.dispatch_id
+        WHERE d.user_id=%s AND d.status<>'REJECTED' AND d.dispatch_id<>%s
+          AND d.created_at >= to_timestamp(floor(extract(epoch FROM %s::timestamptz)/%s)*%s)
+          AND d.created_at < to_timestamp((floor(extract(epoch FROM %s::timestamptz)/%s)+1)*%s)
+          AND {predicate}""",
+        (uid, candidate["dispatch_id"], candidate["created_at"], rule.window_seconds, rule.window_seconds,
+         candidate["created_at"], rule.window_seconds, rule.window_seconds, *params))
+    return cur.fetchone()
+
+
+def reserve_dispatch(cur, *, user_id: UUID, instance_id: UUID, dispatch_id: UUID,
+                     expected_revision: int, tokens: TokenReservation):
+    """Internal admission transaction primitive; never call after transport.
+
+    Caller must insert a new ACTIVE dispatch under the same user lock and
+    transaction and roll back on BudgetUnavailable. F4c owns call-site wiring.
+    Duplicate identity is idempotent only for the exact same pinned bounds.
+    Returns soft-limit findings, not authorization to execute or disclose data.
+    """
+    if type(tokens) is not TokenReservation:
+        raise TypeError("expected token reservation contract")
+    tokens = TokenReservation.model_validate_json(tokens.model_dump_json())
+    lock_budget_owner(cur, user_id)
+    cur.execute("""SELECT * FROM model_dispatches WHERE user_id=%s AND instance_id=%s
+                   AND dispatch_id=%s AND status='ACTIVE' FOR UPDATE""",
+                (user_id, instance_id, dispatch_id))
+    row = cur.fetchone()
+    if row is None:
+        raise BudgetUnavailable("dispatch is not active in scope")
+    cur.execute("SELECT * FROM model_budget_reservations WHERE dispatch_id=%s", (dispatch_id,))
+    prior = cur.fetchone()
+    if prior:
+        if (prior["budget_revision"], prior["input_tokens_reserved"], prior["output_tokens_reserved"]) != (
+                expected_revision, tokens.input_tokens, tokens.output_tokens):
+            raise IdempotencyConflict("reservation identity reused")
+        return {"revision": expected_revision, "replayed": True, "soft_limits": None}
+    current = current_budget(cur, user_id)
+    if not current.revision or current.revision != expected_revision:
+        raise VersionConflict("budget revision changed or unconfigured")
+    if row["output_tokens"] is not None and tokens.output_tokens < row["output_tokens"]:
+        raise BudgetUnavailable("reservation below dispatch output cap")
+    alerts = []
+    for rule in current.spec.rules:
+        if not _matches(rule, row):
+            continue
+        totals = _totals(cur, user_id, row, rule)
+        unknown = rule.metric is BudgetMetric.TOKENS and totals["unknown"] > 0
+        projected = (totals["requests"] + 1 if rule.metric is BudgetMetric.REQUESTS
+                     else totals["tokens"] + tokens.input_tokens + tokens.output_tokens)
+        if rule.hard_limit is not None and (unknown or projected > rule.hard_limit):
+            raise BudgetUnavailable("applicable hard budget unavailable")
+        if rule.soft_limit is not None and (unknown or projected > rule.soft_limit):
+            alerts.append({"rule": rule.model_dump(mode="json"),
+                           "projected": None if unknown else int(projected), "unknown": unknown})
+    cur.execute("""INSERT INTO model_budget_reservations
+                   (dispatch_id,user_id,instance_id,budget_revision,input_tokens_reserved,output_tokens_reserved)
+                   VALUES(%s,%s,%s,%s,%s,%s)""",
+                (dispatch_id, user_id, instance_id, current.revision,
+                 tokens.input_tokens, tokens.output_tokens))
+    return {"revision": current.revision, "replayed": False, "soft_limits": alerts}
