@@ -258,7 +258,8 @@ def _amend_memory_in_transaction(cur, actor: TrustedActor,
     )
     if cur.fetchone() is None:
         raise PermissionDenied("memory instance outside authenticated scope")
-    receipt_id,prior=_receipt(cur,actor,command.instance_id,_AMEND,command)
+    receipt_id,prior=_receipt(cur,actor,command.instance_id,
+        _AMEND if admin_approval_id is None else "memory.admin.amend.v1",command)
     if prior is not None:
         return prior
     _selection(cur,actor,command.instance_id,command.expected_generation)

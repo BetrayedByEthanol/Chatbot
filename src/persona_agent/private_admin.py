@@ -22,7 +22,10 @@ def private_target(cur,identity,kind,target_id):
                     {eligible_record_sql("m")} AS current,
                     (SELECT e.status FROM memory_erasure_requests e
                      WHERE e.user_id=m.user_id AND e.instance_id=m.instance_id
-                       AND e.memory_id=m.memory_id) AS erasure_status
+                       AND e.memory_id=m.memory_id) AS erasure_status,
+                    (SELECT e.requested_version FROM memory_erasure_requests e
+                     WHERE e.user_id=m.user_id AND e.instance_id=m.instance_id
+                       AND e.memory_id=m.memory_id) AS erasure_requested_version
                     FROM memory_records m WHERE user_id=%s AND instance_id=%s AND memory_id=%s""",
                     (uid,iid,target_id))
     elif kind=="REFLECTION":

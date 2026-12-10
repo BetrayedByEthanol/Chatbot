@@ -105,7 +105,9 @@ def _receipt(cur,identity,row,*,replayed=False):
             "operation_stop_confirmed":row["action"]=="CANCEL_OPERATION" and target["status"]=="CANCELLED",
             **({"propagation":"OWNER_COMMITTED; derived eligibility rechecked on read; no physical erasure",
                 "erasure_confirmed":False,
-                "erasure_status":target.get("erasure_status")} if row["action"] in PRIVATE_ACTIONS else {})}
+                "erasure_status":target.get("erasure_status"),
+                "erasure_requested_version":target.get("erasure_requested_version")}
+                if row["action"] in PRIVATE_ACTIONS else {})}
 
 
 def _preview(cur,identity,request):
