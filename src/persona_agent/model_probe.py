@@ -16,6 +16,8 @@ from .model_registry import read_registry,_scope,_event,REGISTRY_OPERATOR
 from .model_admission import lock_registry,profile_available,insert_dispatch,finish_dispatch
 from .registered_model_gateway import _build_gateway,with_usage_observer
 from .inference_usage import InferenceUsage
+from .budget_contracts import BudgetUnavailable
+from .execution_budgets import current_budget,profile_budget,reserve_live_dispatch
 from .lifecycle import TrustedPlatformActor
 from .operation_contracts import require_idle
 from .runtime import PermissionDenied
@@ -46,16 +48,34 @@ def _audit(connection,actor,instance_id,result,*,started=False,profile=None,plan
             snapshot=lock_registry(cur,actor.user_id)
             if snapshot.revision!=result.registry_revision:
                 return "STALE"
-            if not profile_available(cur,actor.user_id,profile):
-                return "CAPACITY"
+            budget=current_budget(cur,actor.user_id)
+            config=profile_budget(budget,profile.profile_id)
             messages=STRUCTURED_MESSAGES if result.capability is ModelCapability.STRUCTURED else PROBE_MESSAGES
-            insert_dispatch(cur,dispatch_id=result.probe_id,user_id=actor.user_id,instance_id=instance_id,
+            fields=dict(dispatch_id=result.probe_id,user_id=actor.user_id,instance_id=instance_id,
                 revision=result.registry_revision,source_kind="PROBE",source_id=result.probe_id,
                 claim_generation=None,workload=result.workload,capability=result.capability,data_class=DataClass.SYNTHETIC,
                 context_chars=sum(len(m.content) for m in messages),output_tokens=min(profile.max_output_tokens,128),
                 mode=plan.mode if plan else None,
                 decisions=[{"profile_id":str(profile.profile_id),"provider_id":str(profile.provider_id),"reason":"SELECTED"}],
-                profile=profile,status="ACTIVE",reason="ADMITTED")
+                profile=profile,priority_class="P1",budget_policy_revision=budget.revision or None)
+            if not profile_available(cur,actor.user_id,profile,priority="P1",
+                                     reserved_slots=config.p0_reserved_slots if config else 0):
+                # Retain old no-budget probe behavior for compatibility.
+                if budget.revision:
+                    fields["decisions"][0]["reason"]="CAPACITY"
+                    insert_dispatch(cur,**fields,status="REJECTED",reason="CAPACITY")
+                return "CAPACITY"
+            try:
+                with connection.transaction():
+                    insert_dispatch(cur,**fields,status="ACTIVE",reason="ADMITTED")
+                    reserve_live_dispatch(cur,budget,user_id=actor.user_id,instance_id=instance_id,
+                        dispatch_id=result.probe_id,profile=profile,context_chars=fields["context_chars"],
+                        output_tokens=fields["output_tokens"],
+                        schema_chars=len(json.dumps(PROBE_SCHEMA)) if result.capability is ModelCapability.STRUCTURED else 0)
+            except BudgetUnavailable:
+                fields["decisions"][0]["reason"]="BUDGET"
+                insert_dispatch(cur,**fields,status="REJECTED",reason="BUDGET")
+                return "BUDGET"
         _event(cur,actor.user_id,instance_id,result.probe_id,result.registry_revision,
                kind="model.probe.started.v1" if started else "model.probe.finished.v1",
                detail={"probe_id":str(result.probe_id),"profile_id":str(result.profile_id) if result.profile_id else None,

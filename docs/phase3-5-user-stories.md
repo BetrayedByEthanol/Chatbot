@@ -160,7 +160,7 @@ As an administrator and developer, I want to inspect token usage and context com
 
 ### PPA-US-156 — Configure and enforce model and operation budgets
 
-**Checkpoint:** P3.5-F4 · **Priority:** P0 · **Owner:** Execution / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F4b candidate: versioned scoped policy and atomic dispatch reservation primitive; live admission, priority, diagnostics and acceptance outstanding
+**Checkpoint:** P3.5-F4 · **Priority:** P0 · **Owner:** Execution / Authorization · **Authority:** Planned / proposed detail · **Implementation:** F4c candidate: registered live admission and configurable P0 headroom; diagnostics, broader quotas and integrated acceptance outstanding
 
 As an administrator, I want resource and token limits applied before dispatch, so that optional cognition and expensive tools cannot exhaust interactive capacity.
 
@@ -288,3 +288,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F4b continuation
 
 [F4b configurable budgets and resource reservations](p35-f4b-budget-reservations.md) records the merged F4a dependency, bounded Execution policy replacement and transaction-level reservation candidate for US-156. No live enforcement or formal E5 closure; F4c integration and F4d diagnostics/acceptance remain open.
+
+### F4c continuation
+
+[F4c priority-aware registered admission](p35-f4c-budget-enforcement.md) records bounded US-156 implementation; formal E5 remains open for F4d validation.

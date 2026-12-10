@@ -36,26 +36,33 @@ def source_busy(cur,user_id,instance_id,kind,source_id):
     return cur.fetchone() is not None
 
 
-def profile_available(cur,user_id,profile):
-    cur.execute("""SELECT count(*) AS n FROM model_dispatches
+def profile_available(cur,user_id,profile,*,priority="P0",reserved_slots=0):
+    cur.execute("""SELECT count(*) AS n,
+                   count(*) FILTER (WHERE priority_class IS DISTINCT FROM 'P0') AS non_p0
+                   FROM model_dispatches
                    WHERE user_id=%s AND profile_id=%s AND status='ACTIVE'""",
                 (user_id,profile.profile_id))
-    return cur.fetchone()["n"]<profile.max_concurrent
+    row=cur.fetchone()
+    return (row["n"]<profile.max_concurrent and
+            (priority=="P0" or row["non_p0"]<max(0,profile.max_concurrent-reserved_slots)))
 
 
 def insert_dispatch(cur,*,dispatch_id,user_id,instance_id,revision,source_kind,source_id,
                     claim_generation,workload,capability,data_class,context_chars,
-                    output_tokens,mode,decisions,profile=None,status,reason):
+                    output_tokens,mode,decisions,profile=None,status,reason,
+                    priority_class=None,budget_policy_revision=None):
     cur.execute("""INSERT INTO model_dispatches(dispatch_id,user_id,instance_id,registry_revision,
                     profile_id,provider_id,workload,capability,data_class,source_kind,source_id,
-                    claim_generation,context_chars,output_tokens,routing_mode,decisions,status,reason,finished_at)
-                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,
+                    claim_generation,context_chars,output_tokens,routing_mode,decisions,status,reason,
+                    priority_class,budget_policy_revision,finished_at)
+                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,
                           CASE WHEN %s='ACTIVE' THEN NULL ELSE clock_timestamp() END)""",
                 (dispatch_id,user_id,instance_id,revision or None,
                  profile.profile_id if profile else None,profile.provider_id if profile else None,
                  workload.value if workload else None,capability.value,data_class.value,
                  source_kind,source_id,claim_generation,context_chars,output_tokens,
-                 mode.value if mode else None,json.dumps(decisions),status,reason,status))
+                 mode.value if mode else None,json.dumps(decisions),status,reason,
+                 priority_class,budget_policy_revision,status))
 
 
 def finish_dispatch(connection,user_id,instance_id,dispatch_id,*,success,reason,
@@ -145,6 +152,7 @@ def dispatch_metadata(cur,user_id,instance_id,*,source_kind=None,source_id=None,
     cur.execute("""SELECT dispatch_id,registry_revision,profile_id,provider_id,workload,capability,
                           data_class,source_kind,source_id,claim_generation,context_chars,output_tokens,
                           routing_mode,decisions,status,reason,created_at,finished_at,
+                          priority_class,budget_policy_revision,budget_findings,input_bound_kind,
                           owner_committed_at,owner_result_id,usage_version,input_tokens_reported,output_tokens_reported,
                           cached_input_tokens_reported,reasoning_output_tokens_reported,invocation_duration_ms
                    FROM model_dispatches WHERE user_id=%s AND instance_id=%s
