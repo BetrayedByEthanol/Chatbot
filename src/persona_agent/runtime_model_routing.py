@@ -75,11 +75,6 @@ class _BoundGateway:
     def _profile(self,pid):
         return next(p for p in self._snapshot.spec.profiles if p.profile_id==pid)
 
-    def _preferred(self):
-        plan=self._plan(ModelCapability.TEXT,min(self._context_chars,1_000_000),1)
-        return next((self._profile(pid) for pid in plan.eligible
-                    if self._expected_model is None or self._profile(pid).model==self._expected_model),None)
-
     @property
     def model(self):
         # Only the existing exact-model research approval may read this.
@@ -88,19 +83,17 @@ class _BoundGateway:
     def __getattr__(self,name):
         if name not in self._STRUCTURED_METHODS:
             raise AttributeError(name)
-        if name in self._OPTIONAL_METHODS:
-            # This is an advisory capability check, not a reservation.
-            # Actual context/capacity selection and the optional downgrade
-            # are made together under the registry admission lock.
-            plan=self._plan(ModelCapability.TEXT,min(self._context_chars,1_000_000),1)
-            if not any(ModelCapability.STRUCTURED in self._profile(pid).capabilities
-                       and (self._expected_model is None or self._profile(pid).model==self._expected_model)
-                       for pid in plan.eligible):
-                raise AttributeError(name)
-        else:
-            preferred=self._preferred()
-            if preferred is None or ModelCapability.STRUCTURED not in preferred.capabilities:
-                raise AttributeError(name)
+        # Advisory method availability, not a reservation. Required schema
+        # generation must not be hidden by a preceding TEXT-only candidate.
+        # STRUCTURED profiles also require TEXT, so this is equivalent to
+        # the previous optional capability check. Final admission still
+        # checks the actual prompt, output budget, capacity and owner fences.
+        # Optional conversation enrichment may downgrade at that boundary;
+        # explicit generate_structured never does.
+        plan=self._plan(ModelCapability.STRUCTURED,min(self._context_chars,1_000_000),1)
+        if not any(self._expected_model is None or self._profile(pid).model==self._expected_model
+                   for pid in plan.eligible):
+            raise AttributeError(name)
         def invoke(messages,**kwargs):
             return self._invoke(name,messages,**kwargs)
         return invoke
