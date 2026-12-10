@@ -210,6 +210,8 @@ def _preflight(cur,lease):
     require_current_authority(cur,row)
     stage=require_synthesis_stage(cur,row)
     require_synthesis_evidence(cur,stage)
+    from .capability_policy import require_operation_capability
+    require_operation_capability(cur,row)
     require_claim(cur,lease)
     return stage[0]
 

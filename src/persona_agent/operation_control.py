@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .contracts import TrustedActor
 from .lifecycle import TrustedPlatformActor
 from .tool_contracts import PROCEDURE_AGENT_OPERATION
+from .capability_policy import require_operation_capability
 from .external_research_contracts import RESEARCH_OPERATIONS
 from .procedure_agent_gate import require_procedure_agent_gate,require_agent_evidence_current
 from .operation_contracts import (
@@ -260,6 +261,7 @@ def complete_operation(
             # UPDATE itself (operations.deadline is intentionally NULL for
             # the registered procedure-agent operation).
             # Rejection rolls back resource release and every other write.
+            require_operation_capability(cursor,row)
             require_claim(cursor,lease)
             cursor.execute(
                 """
@@ -319,6 +321,10 @@ def fail_operation(
                 return Status.OUTCOME_UNKNOWN
             status=("FAILED" if row["attempt_count"]>=row["max_attempts"]
                     else "RETRY_WAIT")
+            try:
+                require_operation_capability(cursor,row)
+            except PermissionDenied:
+                status="BLOCKED"
             # GOAL/P2 read-only AGENT recovery is P0-owned; caller-provided
             # zero/short delays cannot cause unbounded hot-loop retries.
             if (status=="RETRY_WAIT"
@@ -353,6 +359,7 @@ def fail_operation(
             if updated is None:
                 raise StaleOperation("failure fence expired before commit")
             event_for(cursor,updated,"operation.failed.v1" if status=="FAILED"
+                      else "operation.blocked.v1" if status=="BLOCKED"
                       else "operation.retry_wait.v1",{"reason":reason[:1000]})
             return Status(status)
 
@@ -625,6 +632,7 @@ def _resume_suspended_in_transaction(cursor,actor,operation_id,*,instance_id=Non
         raise InvalidOperation("operation attempt budget exhausted; cannot resume")
     if row["input_versions"]:
         raise InvalidOperation("owner must revalidate input versions before resume")
+    require_operation_capability(cursor,row)
     cursor.execute(
         """
         SELECT instance_id,generation FROM persona_selection
@@ -931,6 +939,11 @@ def reap_stale_operations(connection: Connection, *, limit: int=100) -> int:
                 if row["effect_status"]=="DISPATCHED":
                     _unknown(cursor,row,"worker interrupted after external dispatch")
                 else:
+                    capability_invalid=False
+                    try:
+                        require_operation_capability(cursor,row)
+                    except PermissionDenied:
+                        capability_invalid=True
                     if row["status"]=="CANCEL_REQUESTED":
                         status="CANCELLED"
                     elif row["status"]=="SUSPEND_REQUESTED":
@@ -940,7 +953,7 @@ def reap_stale_operations(connection: Connection, *, limit: int=100) -> int:
                                 else "SUSPENDED")
                     elif deadline_passed or row["attempt_count"]>=row["max_attempts"]:
                         status="FAILED"
-                    elif input_invalid:
+                    elif input_invalid or capability_invalid:
                         status="BLOCKED"
                     else:
                         status="RETRY_WAIT"
@@ -970,6 +983,10 @@ def reap_stale_operations(connection: Connection, *, limit: int=100) -> int:
                 WHERE o.status IN ('QUEUED','RETRY_WAIT')
                   AND (
                     o.attempt_count >= o.max_attempts
+                    OR EXISTS (SELECT 1 FROM operational_capability_policy cp
+                               WHERE cp.user_id=o.user_id AND cp.instance_id=o.instance_id
+                                 AND cp.capability=o.operation_type
+                                 AND (NOT cp.enabled OR cp.revision<>o.capability_policy_revision))
                     OR (o.deadline IS NOT NULL AND o.deadline <= clock_timestamp())
                     OR s.instance_id IS DISTINCT FROM o.instance_id
                     OR s.generation IS DISTINCT FROM o.selection_generation
@@ -1051,12 +1068,17 @@ def reap_stale_operations(connection: Connection, *, limit: int=100) -> int:
                             input_version is None or
                             input_version["version"]!=row["input_versions"]["persona_instance"]
                         )
+                    capability_invalid=False
+                    try:
+                        require_operation_capability(cursor,row)
+                    except PermissionDenied:
+                        capability_invalid=True
                     if not (revoked or epoch_invalid or deadline_passed
-                            or input_invalid or exhausted):
+                            or input_invalid or exhausted or capability_invalid):
                         continue
                     status=(
                         "FAILED" if deadline_passed or exhausted else
-                        "BLOCKED" if input_invalid else
+                        "BLOCKED" if input_invalid or capability_invalid else
                         "CANCELLED" if row["execution_policy"]=="BACKGROUND_EPHEMERAL"
                         else "SUSPENDED"
                     )

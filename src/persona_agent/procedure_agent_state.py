@@ -308,6 +308,9 @@ def _read_authorized_execution(cur, lease):
     deadline=cur.fetchone()
     if deadline is None or not deadline["eligible"]:
         raise VersionConflict("task deadline expired before AGENT dispatch")
+    from .capability_policy import require_operation_capability
+    require_operation_capability(cur,row)
+    require_claim(cur,lease)
     # No LLM/tool runs while these locks are held.
     return item["instruction"],stage["max_words"]
 
