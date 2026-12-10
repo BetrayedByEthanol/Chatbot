@@ -282,7 +282,7 @@ def current_user_affect(cur,user_id,instance_id,now):
     # Select the latest historically applied cue first. If it is invalid,
     # abstain instead of making an older emotion the user's current feeling.
     cur.execute(
-        """SELECT user_affect_label,confidence,expires_at,source_turn_at,
+        """SELECT appraisal_id,user_affect_label,confidence,expires_at,source_turn_at,
                   conversation_id,source_turn_id
            FROM emotion_appraisals
            WHERE user_id=%s AND instance_id=%s AND applied
@@ -305,7 +305,33 @@ def current_user_affect(cur,user_id,instance_id,now):
                    WHERE c.user_id=%s AND c.instance_id=%s AND c.denied_label=%s
                      AND t.created_at>=%s AND t.created_at<=%s) AS corrected""",
                 (user_id,instance_id,cue["user_affect_label"],cue["source_turn_at"],now))
-    return None if cur.fetchone()["corrected"] else cue
+    if cur.fetchone()["corrected"]:
+        return None
+    cur.execute("""SELECT 1 FROM emotion_admin_dismissals
+                   WHERE user_id=%s AND instance_id=%s AND appraisal_id=%s""",
+                (user_id,instance_id,cue["appraisal_id"]))
+    return None if cur.fetchone() is not None else cue
+
+
+def _dismiss_affect_in_transaction(cur,identity,change,request_id,audit):
+    """Emotion owner: dismiss a current exact estimate, not the persona mood."""
+    from .runtime import VersionConflict
+    uid,iid=identity.user_id,identity.instance_id
+    cur.execute("SELECT 1 FROM persona_emotion_state WHERE user_id=%s AND instance_id=%s FOR UPDATE",
+                (uid,iid))
+    if cur.fetchone() is None:
+        raise PermissionDenied("affect target unavailable")
+    cur.execute("SELECT clock_timestamp() AS now")
+    cue=current_user_affect(cur,uid,iid,cur.fetchone()["now"])
+    if cue is None or cue["appraisal_id"]!=change.target_id or change.expected_version!=1:
+        raise VersionConflict("affect estimate is no longer current")
+    event=write_domain_event(cur,user_id=uid,instance_id=iid,domain="emotion",
+        event_type="emotion.affect.admin.dismissed.v1",source_id=identity.actor.source_id,
+        trust_level="AUTHENTICATED_USER",correlation_id=request_id,
+        payload={**audit,"appraisal_id":str(change.target_id),"review_version":2})
+    cur.execute("""INSERT INTO emotion_admin_dismissals(user_id,instance_id,appraisal_id,request_id,event_id)
+                   VALUES(%s,%s,%s,%s,%s)""",(uid,iid,change.target_id,request_id,event))
+    return "DISMISSED",event,2
 
 
 def observe_emotion_input(cur,event,source:dict) -> bool:

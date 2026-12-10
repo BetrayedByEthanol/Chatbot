@@ -105,7 +105,7 @@ def _evidence(cur, actor: TrustedActor | TrustedPlatformActor, instance_id: UUID
 def _event(cur, actor: TrustedActor | TrustedPlatformActor, instance_id: UUID, memory_id: UUID,
            version: int, event_type: str, turn_id: UUID, receipt_id: UUID,
            *, trust_level: str = "AUTHENTICATED_USER",
-           aggregate_key: str = "memory_id") -> UUID:
+           aggregate_key: str = "memory_id", admin_detail: dict | None = None) -> UUID:
     if aggregate_key not in ("memory_id","entity_id","entity_evidence_id","entity_relationship_id","document_id","feedback_id"):
         raise ValueError("unsupported Memory event aggregate")
     stream_id=uuid5(NAMESPACE_URL,f"persona-agent/{instance_id}/memory")
@@ -134,7 +134,7 @@ def _event(cur, actor: TrustedActor | TrustedPlatformActor, instance_id: UUID, m
         (event_id,event_type,actor.user_id,instance_id,stream_id,
          sequence["last_sequence"],actor.source_id,trust_level,receipt_id,
          json.dumps({aggregate_key:str(memory_id),"version":version,
-                     "evidence_turn_id":str(turn_id)})),
+                     **({"evidence_turn_id":str(turn_id)} if admin_detail is None else admin_detail)})),
     )
     cur.execute(
         "INSERT INTO outbox(outbox_id,event_id) VALUES (%s,%s)",
@@ -145,17 +145,18 @@ def _event(cur, actor: TrustedActor | TrustedPlatformActor, instance_id: UUID, m
 
 def _revision(cur, actor: TrustedActor | TrustedPlatformActor, command, memory_id: UUID,
               version: int, action: str, value: str, status: str,
-              confidence: float, source, event_id: UUID, *, meaning_slot: str | None = None):
+              confidence: float, source, event_id: UUID, *, meaning_slot: str | None = None,
+              admin_approval_id: UUID | None = None):
     cur.execute(
         """INSERT INTO memory_revisions(
              memory_id,version,user_id,instance_id,action,value_text,
              record_status,confidence,source_conversation_id,source_turn_id,
-             source_turn_at,source_quote,source_id,event_id
-           ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+             source_turn_at,source_quote,source_id,event_id,admin_approval_id
+           ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (memory_id,version,actor.user_id,command.instance_id,action,
          value,status,confidence,command.conversation_id,
          command.evidence_turn_id,source["created_at"],command.evidence_quote,
-         source["source_id"],event_id),
+         source["source_id"],event_id,admin_approval_id),
     )
     # Every admission path shares this revision write, including the
     # asynchronous explicit grammar and reviewed conflict approval.
@@ -242,7 +243,8 @@ def admit_memory(connection: Connection, actor: TrustedActor,
 
 
 def _amend_memory_in_transaction(cur, actor: TrustedActor,
-                                 command: AmendMemoryCommand) -> MemoryWriteResult:
+                                 command: AmendMemoryCommand, *,
+                                 admin_approval_id=None, admin_detail=None) -> MemoryWriteResult:
     """Memory-owned correction primitive; caller owns transaction and row locks.
 
     P2-04 approval uses this only inside its *same* transaction as the
@@ -298,12 +300,13 @@ def _amend_memory_in_transaction(cur, actor: TrustedActor,
         cur,actor,command.instance_id,command.memory_id,version,
         "memory.record.corrected.v1" if command.action=="CORRECT"
         else "memory.record.retracted.v1",
-        command.evidence_turn_id,receipt_id,
+        command.evidence_turn_id,receipt_id,admin_detail=admin_detail,
     )
     _revision(cur,actor,command,command.memory_id,version,command.action,
               value,status,confidence,source,event_id,
               meaning_slot=record["predicate_key"] if record["memory_kind"]=="PERSONAL_MEANING"
-                  and record["subject_key"]=="user" else None)
+                  and record["subject_key"]=="user" else None,
+              admin_approval_id=admin_approval_id)
     return _finish(cur,receipt_id,MemoryWriteResult(
         memory_id=command.memory_id,version=version,event_id=event_id,
     ))
@@ -317,6 +320,74 @@ def amend_memory(connection: Connection, actor: TrustedActor,
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cur:
             return _amend_memory_in_transaction(cur,actor,command)
+
+
+def _admin_memory_change_in_transaction(cur,identity,change,request_id,audit):
+    """Memory owner: monotonic withdrawal or bounded genuine-turn correction."""
+    from .memory_read_policy import capture_historical_read_fence
+    from .extraction_lineage import admission_source_current,verify_admission_snapshot
+    from .memory_explicit_grammar import parse_explicit_claim
+    from .conversation_contracts import StaleHistoricalContext
+
+    uid,iid=identity.user_id,identity.instance_id
+    actor=identity.actor
+    cur.execute("""SELECT * FROM memory_records WHERE user_id=%s AND instance_id=%s
+                   AND memory_id=%s FOR UPDATE""",(uid,iid,change.target_id))
+    row=cur.fetchone()
+    if row is None:
+        raise PermissionDenied("memory target unavailable")
+    if row["version"]!=change.expected_version:
+        raise VersionConflict("memory version changed")
+    if row["record_status"]!="ACTIVE":
+        raise VersionConflict("memory is not active")
+    version=row["version"]+1
+    if change.action=="CORRECT_MEMORY_FROM_TURN":
+        # No client-provided replacement, confidence, quote, or actor.
+        fence=capture_historical_read_fence(cur,uid,iid)
+        cur.execute("""SELECT input_text,created_at FROM conversation_turns
+                       WHERE user_id=%s AND instance_id=%s AND conversation_id=%s
+                         AND turn_id=%s AND selection_generation=%s""",
+                    (uid,iid,identity.conversation_id,change.evidence_turn_id,identity.generation))
+        source=cur.fetchone()
+        claim=parse_explicit_claim(source["input_text"]) if source else None
+        if (row["privacy_class"]!="NORMAL" or claim is None
+                or (claim.memory_kind,claim.subject_key,claim.predicate_key)
+                    !=(row["memory_kind"],row["subject_key"],row["predicate_key"])
+                or claim.value_text==row["value_text"]
+                or source["created_at"]<=row["source_turn_at"]
+                or not admission_source_current(cur,uid,iid,identity.conversation_id,change.evidence_turn_id)):
+            raise PermissionDenied("correction requires newer eligible explicit report of the same slot")
+        command=AmendMemoryCommand(instance_id=iid,expected_generation=identity.generation,
+            memory_id=change.target_id,expected_version=change.expected_version,
+            conversation_id=identity.conversation_id,evidence_turn_id=change.evidence_turn_id,
+            evidence_quote=claim.source_quote,action="CORRECT",new_value=claim.value_text,
+            confidence=claim.confidence,idempotency_key=f"admin-memory:{request_id}")
+        result=_amend_memory_in_transaction(cur,actor,command,admin_approval_id=request_id,
+            admin_detail={**audit,"evidence_turn_id":str(change.evidence_turn_id)})
+        if result.replayed:
+            raise VersionConflict("memory owner receipt already exists")
+        try:
+            verify_admission_snapshot(cur,uid,iid,fence)
+        except StaleHistoricalContext as exc:
+            raise VersionConflict("correction evidence changed") from exc
+        return "ACTIVE",result.event_id,result.version
+    # Retraction preserves the actual original evidence fields. It is not
+    # a fabricated new user quote or a claim that the source was erased.
+    cur.execute("""UPDATE memory_records SET record_status='RETRACTED',
+                   version=version+1,updated_at=clock_timestamp()
+                   WHERE user_id=%s AND instance_id=%s AND memory_id=%s""",
+                (uid,iid,change.target_id))
+    event=_event(cur,actor,iid,change.target_id,version,"memory.admin.retracted.v1",
+                 row["source_turn_id"],request_id,
+                 admin_detail={**audit,"prior_source_turn_id":str(row["source_turn_id"])})
+    cur.execute("""INSERT INTO memory_revisions(memory_id,version,user_id,instance_id,action,
+                   value_text,record_status,confidence,source_conversation_id,source_turn_id,
+                   source_turn_at,source_quote,source_id,event_id,admin_approval_id)
+                   VALUES(%s,%s,%s,%s,'RETRACT',%s,'RETRACTED',%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (change.target_id,version,uid,iid,row["value_text"],row["confidence"],
+                 row["source_conversation_id"],row["source_turn_id"],row["source_turn_at"],
+                 row["source_quote"],row["source_id"],event,request_id))
+    return "RETRACTED",event,version
 
 
 def _select_memories(cur, user_id: UUID, instance_id: UUID,
