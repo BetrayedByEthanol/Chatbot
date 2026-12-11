@@ -4,6 +4,10 @@ from types import SimpleNamespace
 from uuid import UUID,uuid4
 import pytest
 
+# The real CLI adapter imports database-backed inspection owners even
+# when their queries are mocked. Keep the driver-free suite collectable.
+pytest.importorskip("psycopg")
+
 from persona_agent.local_admin_core import Inspector,ClientError
 from persona_agent.local_admin_ui import AdminWindow
 from persona_agent.diagnostic_collection import DiagnosticTailPage
