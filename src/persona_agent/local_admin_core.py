@@ -139,6 +139,7 @@ class PendingApproval:
     request_id:str
     change_json:str=field(repr=False)
     digest:str|None=None
+    review_json:str=field(default="{}",repr=False)
 
     @property
     def change(self):
@@ -155,7 +156,14 @@ def _assert_preview(pending,result,*,configuration=False):
         raise ClientError("Unexpected approval preview; read the receipt.")
     if _json(result.get("change"))!=pending.change_json:
         raise ClientError("Preview does not match the exact prepared change.")
-    return replace(pending,digest=_digest(result.get("approval_sha256")))
+    digest=_digest(result.get("approval_sha256"))
+    if not configuration:
+        UUID(result["instance_id"])
+        if type(result.get("generation")) is not int or result["generation"]<1:
+            raise ClientError("Preview has no authenticated scope.")
+    if result.get("expected_version_matches") is False or result.get("expected_revision_matches") is False:
+        digest=None
+    return replace(pending,digest=digest,review_json=_json(result))
 
 
 class UserAdmin:
@@ -198,6 +206,7 @@ class UserAdmin:
 
     def preview(self):
         p=self._pending()
+        self.pending=replace(p,digest=None,review_json="{}")
         result=self._request({"action":p.family+"_preview","request_id":p.request_id,"change":p.change})
         if result.get("type")==p.family+"_preview":
             self.pending=_assert_preview(p,result)
@@ -306,7 +315,7 @@ class ConfigurationAdmin:
         from .developer_cli import _plain
         p=self._pending()
         # Clear an earlier digest before retrying; failure cannot reuse it.
-        self.pending=replace(p,digest=None)
+        self.pending=replace(p,digest=None,review_json="{}")
         with _connect(self._dsn) as conn:
             result=_plain(preview_configuration(conn,self.authority,CHANGE.validate_json(p.change_json)))
         self.pending=_assert_preview(p,result,configuration=True)
