@@ -39,7 +39,8 @@ def _identity(cur,token):
 def _selection(cur,identity,*,write=False):
     lock="UPDATE" if write else "SHARE"
     cur.execute(f"""SELECT instance_id,generation,mode,presence_revision,background_epoch
-                    FROM persona_selection WHERE user_id=%s FOR {lock}""",(identity.user_id,))
+                    FROM persona_selection WHERE user_id=%s AND instance_id=%s
+                    AND generation=%s FOR {lock}""",(identity.user_id,identity.instance_id,identity.generation))
     return cur.fetchone()
 
 
@@ -163,13 +164,18 @@ def _preview(cur,identity,current,request):
             "credential_delivery":"NEW_BEARER_ONCE" if change.action=="SWITCH" else "UNCHANGED"}
 
 
-def _approve(cur,identity,current,request):
-    row=_pending(cur,identity,request.request_id,lock=True)
+def _checked_change(identity,row,request):
     if not hmac.compare_digest(row["approval_sha256"],request.approval_sha256):
         raise PermissionDenied("exact lifecycle approval required")
     change=_change(row)
     if not hmac.compare_digest(row["approval_sha256"],_fingerprint(identity,request.request_id,change)):
         raise PermissionDenied("lifecycle approval content mismatch")
+    return change
+
+
+def _approve(cur,identity,current,request):
+    row=_pending(cur,identity,request.request_id,lock=True)
+    change=_checked_change(identity,row,request)
     if row["approved_at"] is not None:
         return _receipt(row,replayed=True)
     _validate(cur,identity,current,change)
@@ -202,21 +208,56 @@ def _approve(cur,identity,current,request):
     return receipt
 
 
+def _audit_denial(connection,identity,request,reason):
+    # Best-effort attribution, never mask the original rejection, and no
+    # diagnostic exception text, approval digest, target content or bearer.
+    try:
+        with connection.transaction():
+            with connection.cursor() as cur:
+                cur.execute("SET LOCAL lock_timeout='500ms'")
+                cur.execute("SET LOCAL statement_timeout='1000ms'")
+                cur.execute("""INSERT INTO application_lifecycle_denials(denial_id,session_id,user_id,
+                               instance_id,conversation_id,selection_generation,action,request_id,reason)
+                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                            (uuid4(),identity.session_id,identity.user_id,identity.instance_id,
+                             identity.conversation_id,identity.generation,request.action,
+                             getattr(request,"request_id",None),reason))
+    except Exception:
+        pass
+
+
 def handle_lifecycle(connection,token,request):
     require_idle(connection)
     request=REQUEST.validate_json(request.model_dump_json())
+    identity=None
+    verified=False
     try:
         with connection.transaction():
             with connection.cursor(row_factory=dict_row) as cur:
                 cur.execute("SET LOCAL lock_timeout='2s'")
                 cur.execute("SET LOCAL statement_timeout='5s'")
                 identity=_identity(cur,token)
+                # A nonlocking historical read can distinguish a committed
+                # replay from a new mutation. Committed replays never lock
+                # the user's current selection (which may be another persona).
+                if request.action=="lifecycle_approve":
+                    cur.execute("""SELECT * FROM application_lifecycle_approvals
+                                   WHERE session_id=%s AND user_id=%s AND instance_id=%s AND request_id=%s""",
+                                (identity.session_id,identity.user_id,identity.instance_id,request.request_id))
+                    prior=cur.fetchone()
+                    if prior is not None and prior["approved_at"] is not None:
+                        _live(cur,identity)
+                        verified=True
+                        _checked_change(identity,prior,request)
+                        return _receipt(prior,replayed=True)
                 # Same selection->session ordering as Conversation/Lifecycle.
-                # Historical exact receipts need only the session fence.
+                # Select only the source generation, not a different selected
+                # persona. Historical receipts need only the session fence.
                 current=None
                 if request.action!="lifecycle_receipt":
                     current=_selection(cur,identity,write=request.action=="lifecycle_approve")
                 _live(cur,identity)
+                verified=True
                 if request.action=="lifecycle_list":
                     result=_list(cur,identity,current,request)
                 elif request.action=="lifecycle_preview":
@@ -224,8 +265,20 @@ def handle_lifecycle(connection,token,request):
                 elif request.action=="lifecycle_approve":
                     result=_approve(cur,identity,current,request)
                 else:
-                    result=_receipt(_pending(cur,identity,request.request_id))
+                    row=_pending(cur,identity,request.request_id)
+                    result=_receipt(row)
+                    if row["approved_at"] is None:
+                        cur.execute("SELECT clock_timestamp() AS now")
+                        if row["expires_at"]<=cur.fetchone()["now"]:
+                            result["status"]="EXPIRED"
                 _live(cur,identity)
                 return result
+    except (PermissionDenied,StaleSelection,VersionConflict,IdempotencyConflict) as exc:
+        if verified:
+            _audit_denial(connection,identity,request,
+                "NOT_AUTHORIZED" if isinstance(exc,(PermissionDenied,StaleSelection)) else "CONFLICT")
+        raise
     except (InvalidLifecycleTransition,StalePresence,LockNotAvailable,DeadlockDetected,QueryCanceled) as exc:
+        if verified:
+            _audit_denial(connection,identity,request,"CONFLICT")
         raise VersionConflict("lifecycle transition unavailable") from exc

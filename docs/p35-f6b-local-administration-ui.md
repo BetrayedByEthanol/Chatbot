@@ -59,3 +59,7 @@ Tests: fixed form contracts, immutable exact approval, lost preview retry, malfo
 ### Review correction: view-specific continuation
 
 Diagnostics uses the scoped collection `next_after` watermark (`--after`), preserves it at the current end and across page navigation for incremental refresh, and exposes an explicit local reset to reread retained history. Next page is available only while `has_more` is true. Alignment uses `next_after_task` (`--after-task`) scoped to the exact Background epoch. Timestamp-based pages retain `next_before`. No cursor is reused across a different credential, instance, view or target. Tests exercise 105-record traversal, empty/retention-gap diagnostic pages, refresh after new collection, alignment epoch isolation, and existing timestamp pagination.
+
+### F6c continuation
+
+The previously open selected-persona control gap is addressed by [F6c](p35-f6c-authenticated-lifecycle.md): explicit authenticated switch/departure/return and one-time generation-scoped successor handoff. This does not broaden legacy instance-bound execution authority. Formal F6/F7 acceptance remains open.

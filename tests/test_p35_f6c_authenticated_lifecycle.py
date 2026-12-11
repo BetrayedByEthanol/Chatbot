@@ -73,6 +73,10 @@ def test_authenticated_switch_exact_receipt_and_reconnect(dsn,local_dir):
         assert approve(app,foreign,p)["code"]=="NOT_AUTHORIZED"
         assert approve(app,inspector,p)["code"]=="NOT_AUTHORIZED"
         assert approve(app,a,p,approval_sha256="0"*64)["code"]=="NOT_AUTHORIZED"
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            assert conn.execute("""SELECT reason FROM application_lifecycle_denials
+                WHERE session_id=%s AND request_id=%s AND action='lifecycle_approve'""",
+                (a.session_id,p["request_id"])).fetchall()==[("NOT_AUTHORIZED",)]
         changed=client.approve(confirmed=True)
         result=changed.receipt
         new=changed.credential
@@ -214,3 +218,30 @@ def test_return_fences_background_ephemeral_work(dsn):
         call(dsn,checkpoint_operation,lease,checkpoint_ref="obsolete")
     assert call(dsn,reap_stale_operations)>=1
     assert operation(dsn,command.operation_id)[0]=="CANCELLED" and resources(dsn,resource)==0
+
+
+def test_switch_from_background_supersedes_epoch_and_lost_secret_recovers_by_operator(dsn):
+    uid,first,second=seed(dsn,two=True)
+    a=provision(dsn,uid,first)
+    app=AuthenticatedTextApplication(dsn,FakeGateway())
+    departed=approve(app,a,preview(app,a,"DEPART"))
+    p=preview(app,a,"SWITCH",second)
+    # Model a disconnected client: the commit succeeds but the first response
+    # (including the only new bearer) is lost.
+    assert approve(app,a,p)["generation"]==2
+    historical=receipt(app,a,p)
+    assert historical["status"]=="COMMITTED" and historical["reconnect_required"]
+    assert "successor_credential" not in historical
+    recovered=provision(dsn,uid,second,generation=2,
+                         conversation_id=UUID(historical["successor_conversation_id"]))
+    assert invoke(app,recovered,"status")["type"]=="status"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("""SELECT status FROM background_preparation_epochs WHERE user_id=%s
+                   AND instance_id=%s AND background_epoch=%s""",
+                   (uid,first,departed["background_epoch"])).fetchone()==("SUPERSEDED",)
+    assert invoke(app,a,"lifecycle_list")["code"]=="NOT_AUTHORIZED"
+    assert receipt(app,recovered,p)["code"]=="NOT_AUTHORIZED"
+    # The lost credential is independently revocable by its public session ID.
+    call(dsn,revoke_application_session,TrustedPlatformActor(user_id=uid,source_id="test.operator"),
+         UUID(historical["successor_session_id"]))
+    assert invoke(app,recovered,"status")["type"]=="status"

@@ -74,3 +74,20 @@ CREATE TRIGGER immutable_application_lifecycle_approval BEFORE UPDATE OR DELETE
     ON application_lifecycle_approvals FOR EACH ROW EXECUTE FUNCTION guard_application_lifecycle_approval();
 CREATE INDEX application_lifecycle_approval_expiry_idx ON application_lifecycle_approvals(expires_at,session_id)
     WHERE approved_at IS NULL;
+
+-- Minimal attributed denials, separate from the rolled-back owner transaction.
+CREATE TABLE application_lifecycle_denials (
+    denial_id uuid PRIMARY KEY,
+    session_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    instance_id uuid NOT NULL,
+    conversation_id uuid NOT NULL,
+    selection_generation bigint NOT NULL,
+    action text NOT NULL CHECK(action IN ('lifecycle_list','lifecycle_preview','lifecycle_approve','lifecycle_receipt')),
+    request_id uuid,
+    reason text NOT NULL CHECK(reason IN ('NOT_AUTHORIZED','CONFLICT')),
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    FOREIGN KEY(session_id,user_id,instance_id,conversation_id,selection_generation)
+        REFERENCES application_sessions(session_id,user_id,instance_id,conversation_id,selection_generation)
+);
+CREATE INDEX application_lifecycle_denial_scope_idx ON application_lifecycle_denials(user_id,instance_id,recorded_at);
