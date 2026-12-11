@@ -173,3 +173,38 @@ def require_delivery_offer(cur,actor,response_id):
     )
     if cur.fetchone() is None:
         raise PermissionDenied("response not offered to this application session")
+
+
+def _issue_selection_successor(cur,identity,result,conversation_id=None):
+    """Internal authenticated switch handoff; same short owner transaction.
+
+    The caller holds the exclusive selection lock and live source session
+    lock. No public credential issuance API accepts a user-supplied actor.
+    The new bearer inherits the source's absolute expiry, not a fresh TTL.
+    """
+    if result.generation!=identity.generation+1 or result.instance_id==identity.instance_id or result.mode.value!="FOREGROUND":
+        raise PermissionDenied("invalid selection successor")
+    check_application_actor(cur,identity.actor,identity.instance_id,identity.generation,identity.conversation_id)
+    cur.execute("""SELECT instance_id,generation,mode FROM persona_selection
+                   WHERE user_id=%s FOR SHARE""",(identity.user_id,))
+    selected=cur.fetchone()
+    if selected is None or (selected["instance_id"],selected["generation"],selected["mode"])!=(
+            result.instance_id,result.generation,"FOREGROUND"):
+        raise StaleSelection("selection successor unavailable")
+    conversation_id=conversation_id or uuid4()
+    cur.execute("SELECT user_id,instance_id FROM conversations WHERE conversation_id=%s",(conversation_id,))
+    existing=cur.fetchone()
+    if existing is not None and (existing["user_id"],existing["instance_id"])!=(identity.user_id,result.instance_id):
+        raise PermissionDenied("successor conversation outside selected scope")
+    session_id=uuid4()
+    token=secrets.token_urlsafe(32)
+    cur.execute("""INSERT INTO application_sessions(session_id,user_id,instance_id,conversation_id,
+                   selection_generation,token_sha256,issued_by,expires_at)
+                   SELECT %s,user_id,%s,%s,%s,%s,%s,expires_at FROM application_sessions
+                   WHERE session_id=%s AND user_id=%s AND revoked_at IS NULL AND expires_at>clock_timestamp()
+                   RETURNING expires_at""",(session_id,result.instance_id,conversation_id,result.generation,
+                    _digest(token),identity.actor.source_id,identity.session_id,identity.user_id))
+    row=cur.fetchone()
+    if row is None:
+        raise PermissionDenied("source credential expired")
+    return ApplicationCredential(session_id,conversation_id,token,row["expires_at"])

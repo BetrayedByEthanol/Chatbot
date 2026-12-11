@@ -4,6 +4,7 @@ from typing import Annotated,Literal
 from uuid import UUID
 
 from pydantic import BaseModel,ConfigDict,Field,SecretStr,field_validator
+from .lifecycle_admin_contracts import ListLifecycle,PreviewLifecycle,ApproveLifecycle,ReadLifecycleReceipt
 from .admin_goal_contracts import (
     PreviewGoalChange,ApproveGoalChange,ReadGoalReceipt,ListAdminGoals,ReadAdminGoal,ListAdminArbitrations,
 )
@@ -93,6 +94,7 @@ class ApplicationEnvelope(BaseModel):
         SubmitText|ResumeText|AcknowledgeText|ReadStatus|RecordPresence|ApproveInspection|RevokeInspection
         |PreviewGoalChange|ApproveGoalChange|ReadGoalReceipt|ListAdminGoals|ReadAdminGoal|ListAdminArbitrations
         |PreviewOperationalChange|ApproveOperationalChange|ReadOperationalReceipt
-        |ReadOperationalHealth|ReadOperationalTarget,
+        |ReadOperationalHealth|ReadOperationalTarget
+        |ListLifecycle|PreviewLifecycle|ApproveLifecycle|ReadLifecycleReceipt,
         Field(discriminator="action"),
     ]

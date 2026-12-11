@@ -187,6 +187,7 @@ class UserAdmin:
         self.pending=None
         self._consent=None
         self.scope=None
+        self.lifecycle=LifecycleClient(self._request)
 
     def _request(self,request):
         from .application_contracts import ApplicationEnvelope
@@ -439,3 +440,108 @@ class SessionIssuer:
             changed=revoke(conn,self.actor(),UUID(session_id))
         return {"type":"session_revoked","kind":kind,"session_id":str(UUID(session_id)),
                 "user_id":str(self.user_id),"replayed":not changed}
+
+
+@dataclass(frozen=True)
+class LifecycleOutcome:
+    receipt:dict
+    credential:IssuedCredential|None=field(default=None,repr=False)
+
+
+class LifecycleClient:
+    """Shared chat/desktop exact lifecycle approval state. No secret logging."""
+    def __init__(self,send):
+        self._send=send
+        self.snapshot=None
+        self.pending=None
+
+    def list(self,*,after_instance=None):
+        self.snapshot=None
+        req={"action":"lifecycle_list","limit":50}
+        if after_instance is not None:
+            req["after_instance"]=str(UUID(str(after_instance)))
+        result=self._send(req)
+        if "successor_credential" in result:
+            raise ClientError("Unexpected secret in lifecycle list.")
+        if result.get("type")=="lifecycle_list":
+            UUID(result["instance_id"])
+            if (type(result["generation"]) is not int or result["generation"]<1 or
+                type(result["presence_revision"]) is not int or result["presence_revision"]<0 or
+                result["mode"] not in ("FOREGROUND","BACKGROUND")):
+                raise ClientError("Invalid selected lifecycle snapshot.")
+            self.snapshot={k:result[k] for k in ("instance_id","generation","presence_revision","mode")}
+        return result
+
+    def _pending(self):
+        if self.pending is None:
+            raise ClientError("No prepared lifecycle approval.")
+        return self.pending
+
+    def prepare(self,action,target=None,conversation=None):
+        from .lifecycle_admin_contracts import LifecycleChange
+        if self.pending is not None:
+            raise ClientError("Resolve or discard the existing lifecycle approval first.")
+        if self.snapshot is None:
+            raise ClientError("Read the selected lifecycle state first.")
+        if action=="SWITCH" and not target:
+            raise ClientError("Choose the target persona.")
+        state=self.snapshot
+        change=LifecycleChange(action=action,target_instance_id=target or state["instance_id"],
+            target_conversation_id=conversation or None,expected_generation=state["generation"],
+            expected_presence_revision=state["presence_revision"],expected_mode=state["mode"]).model_dump(mode="json")
+        self.pending=PendingApproval("lifecycle",str(uuid4()),_json(change))
+        return self.preview()
+
+    def preview(self):
+        p=self._pending()
+        self.pending=replace(p,digest=None,review_json="{}")
+        result=self._send({"action":"lifecycle_preview","request_id":p.request_id,"change":p.change})
+        if "successor_credential" in result:
+            raise ClientError("Unexpected secret in lifecycle preview.")
+        if result.get("type")=="lifecycle_preview":
+            if (self.snapshot is None or result.get("instance_id")!=self.snapshot["instance_id"]
+                    or result.get("generation")!=self.snapshot["generation"]):
+                raise ClientError("Lifecycle preview scope changed.")
+            self.pending=_assert_preview(p,result)
+        return result
+
+    def approve(self,*,confirmed=False):
+        p=self._pending()
+        if confirmed is not True or p.digest is None:
+            raise ClientError("An exact preview and explicit lifecycle confirmation are required.")
+        raw=self._send({"action":"lifecycle_approve","request_id":p.request_id,"approval_sha256":p.digest})
+        result=dict(raw)
+        secret=result.pop("successor_credential",None)
+        if result.get("type")=="error" and secret is None:
+            return LifecycleOutcome(result)
+        if (result.get("type")!="lifecycle_receipt" or result.get("request_id")!=p.request_id
+            or result.get("status")!="COMMITTED" or _json(result.get("change"))!=p.change_json):
+            raise ClientError("Unexpected lifecycle outcome. Read the exact receipt.")
+        self.snapshot=None
+        credential=None
+        change=p.change
+        if (result.get("instance_id")!=change["target_instance_id"] or
+            result.get("generation")!=change["expected_generation"]+(change["action"]=="SWITCH") or
+            result.get("presence_revision")!=change["expected_presence_revision"]+1 or
+            result.get("mode")!=("BACKGROUND" if change["action"]=="DEPART" else "FOREGROUND")):
+            raise ClientError("Unexpected lifecycle result. Read the exact receipt.")
+        if secret is not None:
+            if (change["action"]!="SWITCH" or result.get("replayed") is not False or
+                secret["session_id"]!=result["successor_session_id"] or
+                secret["conversation_id"]!=result["successor_conversation_id"] or
+                secret["expires_at"]!=result["successor_expires_at"] or
+                not re.fullmatch(r"[A-Za-z0-9_-]{43}",secret["token"])):
+                raise ClientError("Invalid successor credential. Use trusted recovery.")
+            credential=IssuedCredential("application",UUID(secret["session_id"]),
+                datetime.fromisoformat(secret["expires_at"]),secret["token"],UUID(secret["conversation_id"]))
+        return LifecycleOutcome(result,credential)
+
+    def receipt(self,request_id=None):
+        rid=str(UUID(request_id if request_id else self._pending().request_id))
+        result=dict(self._send({"action":"lifecycle_receipt","request_id":rid}))
+        if "successor_credential" in result:
+            raise ClientError("Unexpected secret in historical receipt.")
+        return result
+
+    def discard(self):
+        self.pending=None

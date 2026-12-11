@@ -13,7 +13,7 @@ from uuid import UUID,uuid4
 
 from .local_admin_core import (
     Inspector,UserAdmin,ConfigurationAdmin,ClientError,METADATA_VIEWS,PRIVATE_VIEWS,
-    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,
+    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,LifecycleOutcome,
 )
 from .local_transport import runtime_directory,control,LocalUnavailable
 from .local_chat import safe_text
@@ -179,12 +179,14 @@ class AdminWindow:
         self.consent_tab=self.tab("Consent")
         self.config_tab=self.tab("Configuration")
         self.issuer_tab=self.tab("Credentials")
+        self.lifecycle_tab=self.tab("Lifecycle")
         self.build_runtime()
         self.build_inspection()
         self.build_user()
         self.build_consent()
         self.build_config()
         self.build_issuer()
+        self.build_lifecycle()
         self.tabs.bind("<<NotebookTabChanged>>",self.tab_changed)
         self.root.after(80,self.poll)
         # Configuration is merely available; never read it or start workers
@@ -274,6 +276,10 @@ class AdminWindow:
         self.page_query=None
 
     def close(self):
+        if self.busy and not self.dialog.askyesno("Request in progress",
+                "A submitted action may commit after closing; a newly issued credential may be lost. Close anyway?",
+                parent=self.root,default="no"):
+            return
         self.closed=True
         self.clear_result()
         # Pending network call may still commit. Closing the UI does not
@@ -314,9 +320,10 @@ class AdminWindow:
         elif epoch!=self.epoch:
             # Newly issued secrets cannot be fetched again. Do not lose one
             # just because the user viewed a different page while waiting.
-            if isinstance(value,IssuedCredential):
+            issued=value.credential if isinstance(value,LifecycleOutcome) else value
+            if isinstance(issued,IssuedCredential):
                 try:
-                    self.show_issued(value)
+                    self.show_issued(issued)
                 except Exception:
                     if not self.closed:
                         self.status.set("Credential issuance completed; the one-time secret could not be displayed.")
@@ -324,7 +331,16 @@ class AdminWindow:
                 self.status.set("Request finished on another page. Reopen its receipt or refresh explicitly.")
         else:
             try:
-                if isinstance(value,IssuedCredential):
+                if isinstance(value,LifecycleOutcome):
+                    # A switch outcome is historical metadata plus a separate
+                    # one-time secret object. Never render the raw response.
+                    if after is not None:
+                        after(value.receipt)
+                    if value.credential is not None:
+                        self.show_issued(value.credential)
+                    if not self.closed and (self.tabs.tab(self.tabs.select(),"text")=="Lifecycle" or epoch==self.epoch):
+                        self.render(title,value.receipt,private=True,source="lifecycle")
+                elif isinstance(value,IssuedCredential):
                     # Only this one-time dialog receives the raw new bearer.
                     # Never serialize it in the generic result panel.
                     self.show_issued(value)
@@ -469,7 +485,7 @@ class AdminWindow:
             self.job("Runtime stop",lambda:control(self.directory,"force-stop" if force else "stop"))
 
     def connect_user(self):
-        if self.user is not None and (self.user.pending is not None or self.user._consent is not None):
+        if self.user is not None and (self.user.pending is not None or self.user._consent is not None or self.user.lifecycle.pending is not None):
             if not self.dialog.askyesno("Replace credential","Discard local pending approval state? Server receipts remain.",
                                         parent=self.root,default="no"):
                 return
@@ -849,6 +865,102 @@ class AdminWindow:
             self.clear_result()
 
 
+    def build_lifecycle(self):
+        tab=self.lifecycle_tab
+        self.ttk.Label(tab,textvariable=self.user_scope,wraplength=550).pack(anchor="w")
+        self.label(tab,"Explicit authenticated lifecycle actions. Listing, opening and closing clients do not activate a persona. A selected Background session can return; an inactive generation cannot act.")
+        self.lifecycle_cursor=None
+        self.lifecycle_cursor_client=None
+        self.lifecycle_action=self.tk.StringVar(value="SWITCH")
+        self.lifecycle_target=self.tk.StringVar()
+        self.lifecycle_conversation=self.tk.StringVar()
+        self.lifecycle_receipt_id=self.tk.StringVar()
+        self.bar(tab,[("Read owned personas",lambda:self.lifecycle_read(False)),
+                      ("Next personas",lambda:self.lifecycle_read(True))])
+        self.row(tab,"Action",self.lifecycle_action,choices=("SWITCH","DEPART","RETURN"))
+        self.lifecycle_picker=self.row(tab,"Target instance UUID",self.lifecycle_target,choices=("",))
+        self.lifecycle_picker.configure(state="normal")
+        self.row(tab,"Existing target conversation (optional)",self.lifecycle_conversation)
+        self.label(tab,"Switch: enter an owned target UUID; leave conversation blank for a new conversation. Departure/return use the selected persona and exact presence revision. A switch issues a new bearer once; old generation is fenced.")
+        self.bar(tab,[("Preview new",self.lifecycle_prepare),("Retry preview",self.lifecycle_preview),
+                      ("Approve exact…",self.lifecycle_approve)])
+        self.bar(tab,[("Read pending receipt",lambda:self.lifecycle_receipt(False)),
+                      ("Discard local draft",self.lifecycle_discard)])
+        self.row(tab,"Existing request UUID",self.lifecycle_receipt_id)
+        self.bar(tab,[("Read exact historical receipt",lambda:self.lifecycle_receipt(True))])
+        self.label(tab,"If a switch response is lost, read its historical receipt with the original live bearer. The successor secret is not retrievable; use trusted issuance for the committed target/generation/conversation. No automatic replay, selection or new credential on reconnect.")
+
+    def lifecycle_read(self,next_page):
+        client=self.require_user().lifecycle
+        cursor=None
+        if next_page:
+            if self.lifecycle_cursor_client is not client or self.lifecycle_cursor is None:
+                raise ClientError("No next persona page for this credential.")
+            cursor=self.lifecycle_cursor
+        def received(value):
+            if value.get("type")=="lifecycle_list":
+                self.lifecycle_cursor_client=client
+                self.lifecycle_cursor=value["next_after_instance"]
+                self.lifecycle_picker.configure(values=tuple(row["instance_id"] for row in value["records"]
+                    if row["mode"]=="INACTIVE"))
+                if value["mode"]=="BACKGROUND":
+                    self.user.scope=None
+                self.user_scope.set("Application scope: "+value["instance_id"]+" • generation "+
+                                    str(value["generation"])+" • "+value["mode"])
+            else:
+                self.lifecycle_cursor=None
+                self.user_scope.set("Application lifecycle scope unavailable.")
+        self.job("Owned personas and selected lifecycle",lambda:client.list(after_instance=cursor),
+                 after=received,private=True,source="lifecycle")
+
+    def lifecycle_prepare(self):
+        user=self.require_user()
+        if user.pending is not None or user._consent is not None:
+            raise ClientError("Resolve or discard the existing user or consent draft before changing lifecycle.")
+        client=user.lifecycle
+        action=self.lifecycle_action.get()
+        target=self.lifecycle_target.get().strip() if action=="SWITCH" else None
+        conversation=self.lifecycle_conversation.get().strip() if action=="SWITCH" else None
+        self.job("Lifecycle preview",lambda:client.prepare(action,target,conversation),
+                 after=self.remember_lifecycle,private=True)
+
+    def remember_lifecycle(self,value):
+        if self.user and self.user.lifecycle.pending:
+            self.lifecycle_receipt_id.set(self.user.lifecycle.pending.request_id)
+        if value.get("status")=="COMMITTED":
+            self.lifecycle_cursor=None
+            self.lifecycle_cursor_client=None
+            self.user.scope=None
+            self.user_scope.set("Historical lifecycle outcome: "+value["mode"]+" • generation "+str(value["generation"]) +
+                                ". Verify current scope before acting." +
+                                (" New bearer required." if value.get("reconnect_required") else ""))
+
+    def lifecycle_preview(self):
+        client=self.require_user().lifecycle
+        self.job("Retry exact lifecycle preview",client.preview,after=self.remember_lifecycle,private=True)
+
+    def lifecycle_approve(self):
+        client=self.require_user().lifecycle
+        pending=client._pending()
+        if not pending.digest:
+            raise ClientError("No valid exact lifecycle preview.")
+        if self.confirm_exact("Authenticated lifecycle transition",json.loads(pending.review_json)):
+            self.job("Commit lifecycle transition",lambda:client.approve(confirmed=True),
+                     after=self.remember_lifecycle,private=True)
+
+    def lifecycle_receipt(self,existing):
+        client=self.require_user().lifecycle
+        rid=str(UUID(self.lifecycle_receipt_id.get().strip())) if existing else None
+        self.job("Historical lifecycle receipt",lambda:client.receipt(rid),
+                 after=self.remember_lifecycle,private=True)
+
+    def lifecycle_discard(self):
+        if self.dialog.askyesno("Discard local lifecycle draft",
+                "Discard only the local approval state? A committed lifecycle transition is not undone.",
+                parent=self.root,default="no"):
+            self.require_user().lifecycle.discard()
+            self.clear_result()
+
     def build_issuer(self):
         tab=self.issuer_tab
         self.issuer_scope=self.tk.StringVar(value="Trusted session issuer: not loaded")
@@ -957,7 +1069,7 @@ class AdminWindow:
             window.destroy()
         def adopt():
             if credential.kind=="application":
-                if self.user is not None and (self.user.pending is not None or self.user._consent is not None):
+                if self.user is not None and (self.user.pending is not None or self.user._consent is not None or self.user.lifecycle.pending is not None):
                     if not self.dialog.askyesno("Replace credential","Discard local pending drafts? Committed receipts remain.",
                                                 parent=window,default="no"):
                         return

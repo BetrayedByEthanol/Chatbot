@@ -23,7 +23,7 @@ from .local_worker import CORE_WORKERS,OPTIONAL_WORKERS,WORKERS
 
 # Schema feature sentinels, not a full migration journal/checksum proof.
 SCHEMA_TABLES=("persona_selection","application_sessions","operations","outbox",
-               "model_registry_revisions","operational_capability_policy","memory_erasure_requests")
+               "model_registry_revisions","operational_capability_policy","memory_erasure_requests","application_lifecycle_approvals","application_lifecycle_denials")
 
 
 @dataclass(frozen=True)

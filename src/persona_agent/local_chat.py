@@ -18,11 +18,80 @@ def safe_text(value):
 
 
 class ChatClient:
-    def __init__(self,send,write,confirm):
+    def __init__(self,send,write,confirm,*,adopt_successor=None):
+        from .local_admin_core import LifecycleClient
         self.send=send
         self.write=write
         self.confirm=confirm
         self.pending_message=None
+        self.adopt_successor=adopt_successor
+        self.lifecycle=LifecycleClient(send)
+
+    def _lifecycle_outcome(self,result):
+        from .local_admin_core import LifecycleClient
+        self._render(result.receipt)
+        if result.credential is not None:
+            if self.adopt_successor is None:
+                self.write("Switch committed. Use trusted credential recovery before chatting.\n")
+                return
+            # Explicit confirmed switch authorizes adoption, never print the
+            # new bearer or transfer it into the old client's request state.
+            self.adopt_successor(result.credential)
+            self.lifecycle=LifecycleClient(self.send)
+            self.write("Connected with the new persona credential.\n")
+        elif result.receipt.get("reconnect_required"):
+            self.write("Switch already committed; successor secret is not retrievable. Reconnect using trusted provisioning.\n")
+        elif result.receipt.get("status")=="COMMITTED":
+            self.lifecycle.discard()
+
+    def _lifecycle_command(self,line):
+        from .local_admin_core import ClientError
+        try:
+            if line=="/personas":
+                self._render(self.lifecycle.list())
+            elif line.startswith("/personas "):
+                self._render(self.lifecycle.list(after_instance=line.split(" ",1)[1]))
+            elif line=="/lifecycle-receipt" or line.startswith("/lifecycle-receipt "):
+                self._render(self.lifecycle.receipt(line.split(" ",1)[1] if " " in line else None))
+            elif line=="/lifecycle-discard":
+                if self.confirm("Discard only the local lifecycle draft? [y/N] "):
+                    self.lifecycle.discard()
+            else:
+                if self.pending_message is not None:
+                    self.write("Resolve the uncertain message before changing lifecycle.\n")
+                    return
+                if line=="/lifecycle-preview":
+                    self._render(self.lifecycle.preview())
+                    return
+                if line=="/lifecycle-retry":
+                    p=self.lifecycle._pending()
+                    self._render(json.loads(p.review_json))
+                    if self.confirm("Approve this exact lifecycle request again? [y/N] "):
+                        self._lifecycle_outcome(self.lifecycle.approve(confirmed=True))
+                    return
+                action={"/depart":"DEPART","/return":"RETURN"}.get(line,"SWITCH")
+                target=conversation=None
+                if action=="SWITCH":
+                    if self.adopt_successor is None:
+                        raise ClientError("This client cannot adopt a new credential.")
+                    parts=line.split()
+                    if len(parts) not in (2,3) or parts[0]!="/switch":
+                        raise ClientError("Use /switch INSTANCE_UUID [CONVERSATION_UUID].")
+                    target=parts[1]
+                    conversation=parts[2] if len(parts)==3 else None
+                if self.lifecycle.pending is not None:
+                    raise ClientError("Read or discard the existing lifecycle draft first.")
+                state=self.lifecycle.list()
+                if state.get("type")!="lifecycle_list":
+                    self._render(state)
+                    return
+                result=self.lifecycle.prepare(action,target,conversation)
+                self._render(result)
+                if self.lifecycle.pending.digest and self.confirm("Approve this exact lifecycle transition? [y/N] "):
+                    self._lifecycle_outcome(self.lifecycle.approve(confirmed=True))
+        except (OSError,ValueError,LocalUnavailable,ClientError):
+            self.write("Lifecycle request unavailable or invalid; inspect the exact receipt before retrying.\n")
+
 
     def _render(self,result):
         if result.get("type")=="reply":
@@ -41,6 +110,10 @@ class ChatClient:
             return False
         if line=="/help":
             self.write("/status, /presence, /resume TURN_UUID, /ack RESPONSE_UUID, /retry, /forget-pending, /quit\n")
+            self.write("/personas [AFTER_UUID], /switch INSTANCE_UUID [CONVERSATION_UUID], /depart, /return, /lifecycle-receipt [REQUEST_UUID], /lifecycle-preview, /lifecycle-retry, /lifecycle-discard\n")
+            return True
+        if line in ("/personas","/depart","/return","/lifecycle-preview","/lifecycle-retry","/lifecycle-receipt","/lifecycle-discard") or line.startswith(("/personas ","/switch ","/lifecycle-receipt ")):
+            self._lifecycle_command(line)
             return True
         if line=="/status":
             request={"action":"status"}
@@ -74,6 +147,9 @@ class ChatClient:
         elif not line.strip():
             return True
         else:
+            if self.lifecycle.pending is not None:
+                self.write("Resolve the pending lifecycle request before sending a new message. Use /lifecycle-receipt or /lifecycle-discard.\n")
+                return True
             if self.pending_message is not None:
                 self.write("Prior submission may have committed. Use /retry or /status before sending new text.\n")
                 return True
@@ -112,7 +188,10 @@ def main(argv=None):
             sys.stdout.flush()
         def confirm(prompt):
             return input(prompt).strip().lower()=="y"
-        client=ChatClient(send,write,confirm)
+        def adopt(credential):
+            nonlocal token
+            token=credential.token
+        client=ChatClient(send,write,confirm,adopt_successor=adopt)
         write("Local persona chat. /help for commands; /quit closes only this client.\n")
         while client.execute(input("You: ")):
             pass
