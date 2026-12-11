@@ -13,7 +13,7 @@ from uuid import UUID,uuid4
 
 from .local_admin_core import (
     Inspector,UserAdmin,ConfigurationAdmin,ClientError,METADATA_VIEWS,PRIVATE_VIEWS,
-    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,LifecycleOutcome,
+    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,LifecycleOutcome,ReconciliationAdmin,
 )
 from .local_transport import runtime_directory,control,LocalUnavailable
 from .local_chat import safe_text
@@ -117,6 +117,7 @@ class AdminWindow:
         self.inspector=None
         self.user=None
         self.config=None
+        self.reconciliation=None
         self.issuer=None
         self.config_snapshot=None
         self.config_loaded_kind=None
@@ -182,6 +183,7 @@ class AdminWindow:
         self.config_tab=self.tab("Configuration")
         self.issuer_tab=self.tab("Credentials")
         self.lifecycle_tab=self.tab("Lifecycle")
+        self.reconciliation_tab=self.tab("Reconciliation")
         self.build_runtime()
         self.build_inspection()
         self.build_user()
@@ -189,6 +191,7 @@ class AdminWindow:
         self.build_config()
         self.build_issuer()
         self.build_lifecycle()
+        self.build_reconciliation()
         self.tabs.bind("<<NotebookTabChanged>>",self.tab_changed)
         self.root.after(80,self.poll)
         # Configuration is merely available; never read it or start workers
@@ -871,6 +874,89 @@ class AdminWindow:
             config.discard()
             self.clear_result()
 
+
+    def build_reconciliation(self):
+        tab=self.reconciliation_tab
+        self.reconciliation_scope=self.tk.StringVar(value="Trusted local operator: not loaded")
+        self.ttk.Label(tab,textvariable=self.reconciliation_scope,wraplength=550).pack(anchor="w")
+        self.label(tab,"External effects with OUTCOME_UNKNOWN remain quarantined. Independently verify the provider's final outcome and record evidence in your protected operator inventory before settling. This is not a retry or a provider verification service.")
+        self.reconciliation_cursor=None
+        self.reconciliation_operation=self.tk.StringVar()
+        self.reconciliation_version=self.tk.StringVar()
+        self.reconciliation_outcome=self.tk.StringVar(value="")
+        self.reconciliation_evidence=self.tk.StringVar()
+        self.reconciliation_receipt_id=self.tk.StringVar()
+        self.bar(tab,[("List unknown effects",lambda:self.reconciliation_list(False)),
+                      ("Next page",lambda:self.reconciliation_list(True))])
+        self.row(tab,"Operation UUID",self.reconciliation_operation)
+        self.row(tab,"Expected operation version",self.reconciliation_version)
+        self.row(tab,"Independently verified outcome",self.reconciliation_outcome,choices=("","CONFIRMED","FAILED"))
+        self.row(tab,"External evidence UUID",self.reconciliation_evidence)
+        self.label(tab,"Use only an opaque UUID identifying the independently reviewed provider evidence. Do not enter credentials, raw results, URLs or evidence content. FAILED means verified failure, not uncertainty.")
+        self.bar(tab,[("Preview new",self.reconciliation_prepare),("Retry exact preview",self.reconciliation_preview),
+                      ("Settle exact…",self.reconciliation_apply)])
+        self.bar(tab,[("Read pending receipt",lambda:self.reconciliation_receipt(False)),
+                      ("Discard local draft",self.reconciliation_discard)])
+        self.row(tab,"Existing request UUID",self.reconciliation_receipt_id)
+        self.bar(tab,[("Read existing receipt",lambda:self.reconciliation_receipt(True))])
+        self.label(tab,"Separate trusted host configuration required. This control does not select or activate a persona, impersonate a worker or resend an external action. A missing or ambiguous provider outcome must remain quarantined.")
+
+    def require_reconciliation(self):
+        if self.reconciliation is None:
+            self.reconciliation=ReconciliationAdmin(self.env)
+            auth=self.reconciliation.authority
+            self.reconciliation_scope.set("Trusted operator: "+str(auth.principal_id)+" • Instance: "+str(auth.instance_id))
+        return self.reconciliation
+
+    def reconciliation_list(self,next_page):
+        client=self.require_reconciliation()
+        if next_page and self.reconciliation_cursor is None:
+            raise ClientError("No next unknown-effect page.")
+        cursor=self.reconciliation_cursor if next_page else None
+        def received(value):
+            self.reconciliation_cursor=value["next_after"]
+        self.job("Quarantined external effects",lambda:client.list(after=cursor),after=received,private=True)
+
+    def reconciliation_prepare(self):
+        client=self.require_reconciliation()
+        op=self.reconciliation_operation.get().strip()
+        version=int(self.reconciliation_version.get())
+        outcome=self.reconciliation_outcome.get()
+        evidence=self.reconciliation_evidence.get().strip()
+        self.job("Operator reconciliation preview",lambda:client.prepare(op,version,outcome,evidence),
+                 after=self.remember_reconciliation,private=True)
+
+    def remember_reconciliation(self,value):
+        if self.reconciliation and self.reconciliation.pending:
+            self.reconciliation_receipt_id.set(self.reconciliation.pending.request_id)
+        if value.get("type")=="operator_reconciliation_receipt":
+            self.reconciliation_cursor=None
+
+    def reconciliation_preview(self):
+        client=self.require_reconciliation()
+        self.job("Retry exact reconciliation preview",client.preview,after=self.remember_reconciliation,private=True)
+
+    def reconciliation_apply(self):
+        client=self.require_reconciliation()
+        p=client._pending()
+        if not p.digest:
+            raise ClientError("No valid eligible reconciliation preview.")
+        if self.confirm_exact("Attest independently verified provider outcome (no retry)",json.loads(p.review_json)):
+            self.job("Settle quarantined external effect",lambda:client.apply(confirmed=True),
+                     after=self.remember_reconciliation,private=True)
+
+    def reconciliation_receipt(self,existing):
+        client=self.require_reconciliation()
+        rid=str(UUID(self.reconciliation_receipt_id.get().strip())) if existing else None
+        self.job("Operator reconciliation receipt",lambda:client.receipt(rid),
+                 after=self.remember_reconciliation,private=True)
+
+    def reconciliation_discard(self):
+        if self.dialog.askyesno("Discard local reconciliation draft",
+                "Discard only the local preview? A committed settlement is not undone.",
+                parent=self.root,default="no"):
+            self.require_reconciliation().discard()
+            self.clear_result()
 
     def build_lifecycle(self):
         tab=self.lifecycle_tab
