@@ -62,6 +62,8 @@ def action_fields(action):
         return GOAL_FIELDS[action]
     if action=="CORRECT_MEMORY_FROM_TURN":
         return OP_FIELDS+(("evidence_turn_id","text",(),""),)
+    if action=="RENAME_PERSONA":
+        return OP_FIELDS+(("new_label","text",(),""),)
     if action in USER_ACTIONS:
         return OP_FIELDS
     raise ClientError("Unsupported action.")
@@ -664,7 +666,8 @@ class AdminWindow:
             {"CANCEL_TASK":"TASK","CANCEL_OPERATION":"OPERATION","RESUME_OPERATION":"OPERATION",
              "ENABLE_CAPABILITY":"CAPABILITY","DISABLE_CAPABILITY":"CAPABILITY","RETRACT_MEMORY":"MEMORY",
              "CORRECT_MEMORY_FROM_TURN":"MEMORY","REQUEST_MEMORY_ERASURE":"MEMORY",
-             "REJECT_REFLECTION":"REFLECTION","DISMISS_AFFECT":"AFFECT"}.get(action))
+             "REJECT_REFLECTION":"REFLECTION","DISMISS_AFFECT":"AFFECT",
+             "RENAME_PERSONA":"PERSONA","REVOKE_PROCEDURE_GRANT":"PROCEDURE_GRANT"}.get(action))
         if expected!=kind:
             raise ClientError("Selected record does not match the current action.")
         self.field_vars["goal_id" if kind=="GOAL" else "target_id"].set(target)
