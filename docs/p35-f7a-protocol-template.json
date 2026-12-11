@@ -1,0 +1,23 @@
+{
+  "schema": "p35-f7a-protocol-v1",
+  "checkout_sha": null,
+  "hardware_sha256": null,
+  "model": null,
+  "model_digest": null,
+  "pairs": 20,
+  "min_overlap_pairs": null,
+  "min_cognitive_commits": null,
+  "device_mode": null,
+  "limits": {
+    "response_p50_ms": null,
+    "response_p95_ms": null,
+    "output_ready_p95_ms": null,
+    "diagnostic_delta_p95_ms": null,
+    "loaded_response_p95_ms": null,
+    "contention_delta_p95_ms": null,
+    "cognitive_schedule_to_claim_p95_ms": null,
+    "runtime_tree_peak_rss_mib": null,
+    "host_ram_used_peak_mib": null,
+    "device_memory_used_peak_mib": null
+  }
+}

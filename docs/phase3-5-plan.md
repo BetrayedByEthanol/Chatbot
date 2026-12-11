@@ -110,3 +110,7 @@ All P0 criteria below are required before expanding P4-F. Existing P0–P3 forma
 ## Implementation and review process
 
 Sequence F1 → F2 → F3 → F4 → F5 → F6 → F7; independent tests and nonconflicting work may overlap, but auth and ownership gates precede privileged surfaces. Keep small PRs, schema migration and rollback implications explicit; inspect actual call sites before changes. Add supplemental traceability consistency checks (unique 145–162, mapping, exit gate, links) without altering canonical checks. Each PR records relevant story/criterion, base SHA, tested head, tests executed/not run, live hardware/provider results and residual gaps. Existing matrix rows change only through normal evidence reconciliation. Until P3.5 gate is satisfied, keep P4-F expansion paused; regression/safety repairs can proceed. Exact frontend/CLI libraries, secret storage backend, telemetry sink, provider models, budget numbers and target hardware thresholds are implementation decisions, not assumed approved.
+
+### F7a target-host continuation
+
+The F7 candidate merged with both CI gates and actual live deployment evidence passing. [F7a target-host validation](p35-f7a-target-host-validation.md) adds an exact operator-approved protocol and isolated measurement runner; no target host or limits assumed. All E1–E7 requirements above remain controlling, and formal exit remains OPEN/BLOCKED.

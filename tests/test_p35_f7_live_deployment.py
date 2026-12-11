@@ -11,6 +11,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from uuid import UUID,uuid4
 
@@ -110,9 +111,8 @@ def request(directory,cred,action,**fields):
     return application_request(directory,cred.token,{"action":action,**fields},timeout=190)
 
 
-def rss_kib(directory):
-    # Read only the same-UID runtime process serving the owned private socket.
-    # This is instantaneous supervisor RSS, NOT peak or full worker/GPU memory.
+def runtime_pid(directory):
+    # Obtain the actual runtime peer, never a PID read from an arbitrary file.
     import socket,struct
     from persona_agent.local_transport import same_uid,CONTROL_SOCKET
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as peer:
@@ -121,18 +121,108 @@ def rss_kib(directory):
         if not same_uid(peer):
             raise AssertionError("unexpected runtime peer")
         pid,_,_=struct.unpack("3i",peer.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+    return pid
+
+
+def process_rss(pid):
+    fields={}
     for line in Path(f"/proc/{pid}/status").read_text().splitlines():
-        if line.startswith("VmRSS:"):
-            return int(line.split()[1])
-    raise AssertionError("runtime RSS unavailable")
+        key,_,value=line.partition(":")
+        if key in ("Uid","VmRSS"):
+            fields[key]=int(value.split()[0])
+    if fields.get("Uid")!=os.getuid() or "VmRSS" not in fields:
+        raise ValueError("runtime process identity unavailable")
+    return fields["VmRSS"]
+
+
+def start_time(pid):
+    # /proc stat field 22; comm can contain spaces and parentheses.
+    return Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()[19]
+
+
+def process_tree(pid,identity):
+    """Sample summed RSS of same-UID runtime and its child process tree.
+
+    Shared pages can be counted more than once. This is not PSS, exact peak,
+    PostgreSQL, Ollama, device memory or a claim that every short-lived child
+    was sampled. Fail a sample on identity changes or disappearing children.
+    """
+    if start_time(pid)!=identity:
+        raise ValueError("runtime identity changed")
+    pending=[pid]
+    seen=set()
+    total=0
+    while pending:
+        current=pending.pop()
+        if current in seen or len(seen)>=128:
+            raise ValueError("runtime process tree unavailable")
+        seen.add(current)
+        stamp=start_time(current)
+        total+=process_rss(current)
+        # Include children of all threads, not only the main task.
+        children=set()
+        for task in Path(f"/proc/{current}/task").iterdir():
+            try:
+                children.update(map(int,(task/"children").read_text().split()))
+            except FileNotFoundError:
+                # A finished application thread is normal. Its children, if
+                # any, may have been reparented before this sampled snapshot.
+                if task.exists():
+                    raise
+        if start_time(current)!=stamp:
+            raise ValueError("runtime child identity changed")
+        pending.extend(children-seen)
+    if start_time(pid)!=identity:
+        raise ValueError("runtime identity changed")
+    return total,len(seen)
+
+
+class TreeSamples:
+    def __init__(self,directory):
+        self.pid=runtime_pid(directory)
+        self.identity=start_time(self.pid)
+        self.stop=threading.Event()
+        self.result={"runtime_tree_peak_rss_kib":None,"runtime_tree_samples":0,
+                     "runtime_tree_max_processes":0,"runtime_tree_min_processes":None,
+                     "runtime_tree_read_errors":0}
+    def once(self):
+        r=self.result
+        try:
+            rss,count=process_tree(self.pid,self.identity)
+            r["runtime_tree_samples"]+=1
+            r["runtime_tree_peak_rss_kib"]=max(rss,r["runtime_tree_peak_rss_kib"] or 0)
+            r["runtime_tree_max_processes"]=max(count,r["runtime_tree_max_processes"])
+            r["runtime_tree_min_processes"]=count if r["runtime_tree_min_processes"] is None else min(count,r["runtime_tree_min_processes"])
+        except (OSError,ValueError,KeyError,IndexError):
+            r["runtime_tree_read_errors"]+=1
+    def loop(self):
+        while not self.stop.wait(.1):
+            self.once()
+    def __enter__(self):
+        self.once()
+        self.thread=threading.Thread(target=self.loop,daemon=True)
+        self.thread.start()
+        return self
+    def __exit__(self,*_):
+        self.stop.set()
+        self.thread.join()
+        self.once()
+
+
+def rss_kib(directory):
+    return process_rss(runtime_pid(directory))
 
 
 def sample(directory,dsn,uid,iid,meta):
     cred=provision(dsn,uid,iid)
     text="Reply with one short sentence about an oak tree."
-    t=time.monotonic()
-    reply=request(directory,cred,"message",text=text,idempotency_key="f7-measure")
-    elapsed=round((time.monotonic()-t)*1000,2)
+    from contextlib import nullcontext
+    # Default CI smoke is unchanged. Target mode samples both arms at 100ms.
+    monitor=TreeSamples(directory) if os.environ.get("P35_F7_TREE_SAMPLE")=="1" else None
+    with monitor if monitor is not None else nullcontext():
+        t=time.monotonic()
+        reply=request(directory,cred,"message",text=text,idempotency_key="f7-measure")
+        elapsed=round((time.monotonic()-t)*1000,2)
     assert reply["type"]=="reply" and reply["delivery_status"]=="GENERATED"
     assert reply["text"].strip()
     assert request(directory,cred,"ack",response_id=reply["response_id"])["type"]=="ack"
@@ -144,9 +234,16 @@ def sample(directory,dsn,uid,iid,meta):
     assert row["output_tokens_reported"] is not None and row["output_tokens_reported"]>0
     if text in repr(trace) or cred.token in repr(trace):
         pytest.fail("trace disclosure regression",pytrace=False)
+    if monitor is not None:
+        # The opt-in CI smoke verifies real process samples exist. Target
+        # review independently checks read errors and coverage on every pair.
+        assert monitor.result["runtime_tree_samples"]>=2
+        assert monitor.result["runtime_tree_min_processes"]>=2
+        assert monitor.result["runtime_tree_peak_rss_kib"]>0
     return {"response_ms":elapsed,"output_ready_ms":trace["turn"]["output_ready_ms"],
             "provider_ms":row["invocation_duration_ms"],"runtime_rss_kib":rss_kib(directory),
-            "input_tokens":row["input_tokens_reported"],"output_tokens":row["output_tokens_reported"]}
+            "input_tokens":row["input_tokens_reported"],"output_tokens":row["output_tokens_reported"],
+            **(monitor.result if monitor is not None else {})}
 
 
 def stats(rows):
@@ -206,9 +303,18 @@ def test_f7_live_deployment(isolated_db):
     assert 2<=pairs<=20
     uid,iid,other=seed(dsn,two=True)
     foreign,foreign_iid=seed(dsn)
-    a=provision(dsn,uid,iid)
+    # Long target-host runs can exceed the normal one-hour fixture TTL.
+    # Issue explicitly bounded, synthetic-scope credentials through the
+    # existing trusted issuer; do not renew or extend a live user session.
+    if os.environ.get("P35_F7_TREE_SAMPLE")=="1":
+        fixture_issuer=SessionIssuer(issuer_env(dsn,uid,iid))
+        a=fixture_issuer.issue_application(generation=1,ttl_seconds=86400)
+        meta=Inspector(dsn,fixture_issuer.issue_inspection(principal_id=str(uuid4()),
+            role="DEVELOPER",ttl_seconds=86400).token,iid)
+    else:
+        a=provision(dsn,uid,iid)
+        meta=Inspector(dsn,credential(dsn,uid,iid).token,iid)
     foreign_cred=provision(dsn,foreign,foreign_iid)
-    meta=Inspector(dsn,credential(dsn,uid,iid).token,iid)
     inactive=Inspector(dsn,credential(dsn,uid,other).token,other)
     config=ConfigurationAdmin(config_env(dsn,uid,iid))
     provider=ProviderConfig(provider_id=uuid4(),kind="OLLAMA",endpoint="http://127.0.0.1:11434",timeout_seconds=180)
@@ -240,6 +346,9 @@ def test_f7_live_deployment(isolated_db):
         "target_host_thresholds":"NOT_AGREED","cloud_live":"BLOCKED","passed":False,
         "queue_wait_ms":None,"queue_wait_reason":"NO_MEASURED_MODEL_QUEUE_TIMESTAMP",
         "physical_contention":"NOT_RUN","full_phase_acceptance":False}
+    if os.environ.get("P35_F7_TREE_SAMPLE")=="1":
+        report["measurement_semantics"]=report["measurement_semantics"].replace(
+            "supervisor RSS only","supervisor RSS and opt-in runtime-tree RSS sampled during responses at nominal 100ms (summed RSS, not PSS)")
     stage="startup"
     # Short unique path under sticky /tmp (Unix socket path bound).
     with tempfile.TemporaryDirectory(prefix="p35f7-",dir="/tmp") as raw_dir:

@@ -21,6 +21,9 @@ on:
       - "tests/test_phase4_integrated_acceptance.py"
       - "scripts/phase1_live_acceptance.py"
       - "tests/test_p35_f7_*.py"
+      - "tests/test_p35_f7a_*.py"
+      - "scripts/p35_f7a_target_host.py"
+      - "docs/p35-f7a-*"
       - "docs/p35-f7-*.md"
       - "docs/phase3-5-*.md"
       - "scripts/mvp00a_baseline.py"
@@ -186,6 +189,7 @@ jobs:
           P35_F7_REPORT: ${{ github.workspace }}/p35-f7-live.json
           P35_F7_CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           P35_F7_PAIRS: 2
+          P35_F7_TREE_SAMPLE: "1"
         run: |
           python - <<'PY'
           import os
