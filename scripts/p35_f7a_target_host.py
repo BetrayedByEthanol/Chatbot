@@ -94,8 +94,13 @@ def rank(values,q):
     return sorted(values)[math.ceil(q*len(values))-1]
 
 
+def nonnegative(value):
+    return finite(value) and value>=0
+
+
 def strict_metric(rows,key,q=0.95):
-    return rank([row.get(key) for row in rows],q)
+    values=[row.get(key) for row in rows]
+    return rank(values,q) if all(nonnegative(v) for v in values) else None
 
 
 def evaluate(p,live,contention,host,*,returncodes,identity_matches):
@@ -136,21 +141,22 @@ def evaluate(p,live,contention,host,*,returncodes,identity_matches):
     check("http_overlap",len(overlap)>=p["min_overlap_pairs"],len(overlap),p["min_overlap_pairs"])
     check("cognitive_commits_during_overlap",commits>=p["min_cognitive_commits"],
           commits,p["min_cognitive_commits"])
-    check("runtime_memory_coverage",bool(all_live) and all(
+    memory_complete=bool(all_live) and all(
         type(row.get("runtime_tree_samples")) is int and row["runtime_tree_samples"]>=2 and
-        row.get("runtime_tree_max_processes",0)>=2 and row.get("runtime_tree_read_errors")==0
-        for row in all_live))
+        type(row.get("runtime_tree_max_processes")) is int and row["runtime_tree_max_processes"]>=2 and
+        row.get("runtime_tree_read_errors")==0 for row in all_live)
+    check("runtime_memory_coverage",True if memory_complete else None)
     def max_of(values):
-        return max(values) if values and all(finite(v) for v in values) else None
+        return max(values) if values and all(nonnegative(v) for v in values) else None
     def delta(rows,a,b,key):
         values=[]
         for row in rows:
             x,y=row.get(a,{}).get(key),row.get(b,{}).get(key)
-            if not finite(x) or not finite(y):
+            if not nonnegative(x) or not nonnegative(y):
                 return None
             values.append(y-x)
         return rank(values,.95)
-    peak=max_of([row.get("runtime_tree_peak_rss_kib") for row in all_live])
+    peak=max_of([row.get("runtime_tree_peak_rss_kib") for row in all_live]) if memory_complete else None
     observed={
         "response_p50_ms":max_of([strict_metric(minimal,"response_ms",.50),strict_metric(collected,"response_ms",.50)]),
         "response_p95_ms":max_of([strict_metric(minimal,"response_ms"),strict_metric(collected,"response_ms")]),
@@ -163,14 +169,15 @@ def evaluate(p,live,contention,host,*,returncodes,identity_matches):
         "host_ram_used_peak_mib":host.get("ram_used_peak_mib"),
         "device_memory_used_peak_mib":host.get("device_memory_used_peak_mib"),
     }
-    check("host_sampling",host.get("samples",0)>=2 and host.get("read_errors")==0)
+    check("host_sampling",True if host.get("samples",0)>=2 and host.get("read_errors")==0 else None)
     if p["device_mode"]=="NVIDIA":
-        check("device_sampling",host.get("gpu_samples",0)>=2 and host.get("gpu_read_errors")==0)
+        check("device_sampling",True if host.get("gpu_samples",0)>=2 and host.get("gpu_read_errors")==0 else None)
     for name,value in observed.items():
         limit=p["limits"][name]
         if limit is None:
             continue  # explicit CPU-only declaration, no fabricated device metric
-        check(name,None if not finite(value) else value<=limit,value,limit)
+        valid=finite(value) if "delta" in name else nonnegative(value)
+        check(name,None if not valid else value<=limit,value if valid else None,limit)
     statuses={v["status"] for v in checks.values()}
     return {"bounded_metrics_status":"FAIL" if "FAIL" in statuses else "BLOCKED" if "BLOCKED" in statuses else "PASS",
             "checks":checks,"overlap_pairs":len(overlap),"overlap_cognitive_commits":commits,
@@ -197,8 +204,8 @@ def model_identity(model):
     if not isinstance(model,str) or not MODEL.fullmatch(model):
         raise Rejected("Invalid installed model name.")
     models=local_get("/api/tags")["models"]
-    names={model} if ":" in model.rsplit("/",1)[-1] else {model,model+":latest"}
-    rows=[row for row in models if row.get("name") in names]
+    # The existing contention harness resolves exact installed names.
+    rows=[row for row in models if row.get("name")==model]
     if len(rows)!=1 or not HEX64.fullmatch(rows[0].get("digest","")):
         raise Rejected("Installed model alias is missing or ambiguous.")
     return {"model":model,"resolved_model":rows[0]["name"],"model_digest":rows[0]["digest"],
@@ -291,8 +298,8 @@ def safe_env():
     return {k:v for k,v in os.environ.items()
             if not k.startswith(("PERSONA_","OPENAI_","OLLAMA_","P35_F7_","P35_F7A_","P2F34_",
                                  "ACCEPTANCE_","PG","PYTEST_"))
-            and k not in ("TEST_DATABASE_URL","GITHUB_ACTIONS","HTTP_PROXY","HTTPS_PROXY","ALL_PROXY",
-                          "http_proxy","https_proxy","all_proxy","PYTHONPATH")}
+            and k not in ("TEST_DATABASE_URL","HTTP_PROXY","HTTPS_PROXY","ALL_PROXY",
+                          "http_proxy","https_proxy","all_proxy","PYTHONPATH","PYTHONHOME")}
 
 
 def check_database(stack,dsn,prefix):
@@ -305,17 +312,17 @@ def check_database(stack,dsn,prefix):
     host=params.get("host","")
     name=params.get("dbname","")
     if (not name.startswith(prefix) or not re.fullmatch(r"[a-z0-9_]{1,63}",name) or
-        "service" in params or "hostaddr" in params or
+        any(key in params for key in ("service","hostaddr","options")) or "," in host or
         host not in ("127.0.0.1","::1") and not host.startswith("/")):
         raise Rejected("Use explicit loopback or Unix-socket DSN and a dedicated named database.")
-    # Explicit conninfo avoids ambient service/host/DB settings. PG* variables
-    # are removed in the subprocess; reject ambient service in this process.
-    if os.environ.get("PGSERVICE"):
-        raise Rejected("Unset ambient PGSERVICE.")
+    # Reject ambient libpq settings before opening any connection; the
+    # subprocess also strips them. All connection settings are explicit.
+    if any(key.startswith("PG") for key in os.environ):
+        raise Rejected("Unset ambient PG variables; supply explicit private DSNs.")
     conn=stack.enter_context(psycopg.connect(dsn,autocommit=True,connect_timeout=3,
         options="-c statement_timeout=5000 -c lock_timeout=1000"))
-    actual,address=conn.execute("SELECT current_database(),inet_server_addr()::text").fetchone()
-    if actual!=name or (address is not None and address not in ("127.0.0.1","::1")):
+    actual,address,schema=conn.execute("SELECT current_database(),host(inet_server_addr()),current_schema()").fetchone()
+    if actual!=name or schema!="public" or (address is not None and address not in ("127.0.0.1","::1")):
         raise Rejected("Database identity does not match local disposable scope.")
     if not conn.execute("SELECT pg_try_advisory_lock(730051,7)").fetchone()[0]:
         raise Rejected("Another F7a runner holds this database.")
@@ -342,6 +349,8 @@ def run_child(test,env):
 
 
 def run(args):
+    if os.environ.get("GITHUB_ACTIONS")=="true":
+        raise Rejected("Hosted CI is not a target-host operator run.")
     p=protocol(read_json(args.protocol))
     approved=digest(args.protocol.read_bytes())
     if approved!=args.approve_sha256:
@@ -371,9 +380,9 @@ def run(args):
         contention_dsn=os.environ.get("P35_F7A_CONTENTION_DB")
         with ExitStack() as stack:
             report["postgres_versions"]=[
-                check_database(stack,dsn,"phase35_f7_"),
+                check_database(stack,dsn,"phase35_f7_deploy_"),
                 check_database(stack,contention_dsn,"phase35_f7a_contention_")]
-            # Prefixes overlap; explicitly require distinct database names.
+            # Independent disposable databases; never apply two migration runs to one DB.
             from psycopg.conninfo import conninfo_to_dict
             if conninfo_to_dict(dsn)["dbname"]==conninfo_to_dict(contention_dsn)["dbname"]:
                 raise Rejected("Deployment and contention databases must be distinct.")
