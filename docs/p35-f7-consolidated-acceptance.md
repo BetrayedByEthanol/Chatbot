@@ -89,3 +89,7 @@ PR #271 merged on `4caee746b300936176c40c1022aeb04344945468`; reviewed head `feb
 ## 8. F7b provider verification continuation
 
 F7a PR #272 merged with both CI gates passing; actual target-host measurements remain outstanding. [F7b verification and explicit scope decision](p35-f7b-provider-verification.md) supplies a bounded two-request synthetic OpenAI run or a zero-request operator-declared local-only record. Neither decision is assumed; cloud-live remains BLOCKED pending operator execution/review. No other formal gate promoted.
+
+## 9. F7c administrative residuals and closure
+
+F7b PR #273 merged; exact reviewed head Phase 0 48773398294 and Phase 1 48773398318 passed. Actual F7a target and F7b provider/scope decisions still outstanding. [F7c administrative residuals and formal closure ledger](p35-f7c-administrative-closure.md) adds bounded owner paths for selected-persona label, individual Procedure grant withdrawal and trusted unknown-effect reconciliation. Stable role/other grants/retention/health/specialized workflow and target deployment requirements remain explicit. All formal gates unchanged pending evidence and decisions.

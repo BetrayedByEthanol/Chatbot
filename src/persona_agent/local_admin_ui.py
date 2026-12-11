@@ -13,7 +13,7 @@ from uuid import UUID,uuid4
 
 from .local_admin_core import (
     Inspector,UserAdmin,ConfigurationAdmin,ClientError,METADATA_VIEWS,PRIVATE_VIEWS,
-    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,LifecycleOutcome,
+    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,LifecycleOutcome,ReconciliationAdmin,
 )
 from .local_transport import runtime_directory,control,LocalUnavailable
 from .local_chat import safe_text
@@ -62,6 +62,8 @@ def action_fields(action):
         return GOAL_FIELDS[action]
     if action=="CORRECT_MEMORY_FROM_TURN":
         return OP_FIELDS+(("evidence_turn_id","text",(),""),)
+    if action=="RENAME_PERSONA":
+        return OP_FIELDS+(("new_label","text",(),""),)
     if action in USER_ACTIONS:
         return OP_FIELDS
     raise ClientError("Unsupported action.")
@@ -115,6 +117,7 @@ class AdminWindow:
         self.inspector=None
         self.user=None
         self.config=None
+        self.reconciliation=None
         self.issuer=None
         self.config_snapshot=None
         self.config_loaded_kind=None
@@ -180,6 +183,7 @@ class AdminWindow:
         self.config_tab=self.tab("Configuration")
         self.issuer_tab=self.tab("Credentials")
         self.lifecycle_tab=self.tab("Lifecycle")
+        self.reconciliation_tab=self.tab("Reconciliation")
         self.build_runtime()
         self.build_inspection()
         self.build_user()
@@ -187,6 +191,7 @@ class AdminWindow:
         self.build_config()
         self.build_issuer()
         self.build_lifecycle()
+        self.build_reconciliation()
         self.tabs.bind("<<NotebookTabChanged>>",self.tab_changed)
         self.root.after(80,self.poll)
         # Configuration is merely available; never read it or start workers
@@ -391,6 +396,10 @@ class AdminWindow:
                 candidates.append({**value["target"],"_kind":value.get("kind")})
             candidates.extend(value.get("operations",{}).get("records",[]) if isinstance(value.get("operations"),dict) else [])
             candidates.extend(value.get("managed_capability_policy",[]))
+            if isinstance(value.get("persona_configuration"),dict):
+                candidates.append({**value["persona_configuration"],"_kind":"PERSONA"})
+            candidates.extend({**row,"_kind":"PROCEDURE_GRANT"}
+                for row in value.get("procedure_grants",{}).get("records",[]))
         for index,row in enumerate(candidates):
             # User target types use the explicit read kind or known owner
             # records. Metadata rows use the view's own identifier, not
@@ -614,10 +623,13 @@ class AdminWindow:
         self.user_view=self.tk.StringVar(value="health")
         self.user_target=self.tk.StringVar()
         self.user_kind=self.tk.StringVar(value="OPERATION")
+        self.user_grant_cursor=None
+        self.user_grant_client=None
         self.row(tab,"Read",self.user_view,choices=("health","goals","arbitrations","goal-detail","target","status"))
         self.row(tab,"Target kind",self.user_kind,choices=TARGET_KINDS)
         self.row(tab,"Target UUID",self.user_target)
-        self.bar(tab,[("Read",self.user_read),("Use selected record",self.use_record)])
+        self.bar(tab,[("Read",self.user_read),("Next grant page",lambda:self.user_read(True)),
+                      ("Use selected record",self.use_record)])
         self.ttk.Separator(tab).pack(fill="x",pady=6)
         self.action=self.tk.StringVar(value="SET_STATUS")
         picker=self.row(tab,"Action",self.action,choices=USER_ACTIONS)
@@ -646,13 +658,23 @@ class AdminWindow:
             self.field_vars[name]=var
             self.row(self.form,name+(" (optional)" if kind.startswith("optional") else ""),var,choices=choices)
 
-    def user_read(self):
+    def user_read(self,next_grants=False):
         user=self.require_user()
         view,target,kind=self.user_view.get(),self.user_target.get().strip(),self.user_kind.get()
+        cursor=None
+        if next_grants:
+            if view!="health" or self.user_grant_client is not user or self.user_grant_cursor is None:
+                raise ClientError("No next Procedure grant page for this credential.")
+            cursor=self.user_grant_cursor
         def received(value):
             if value.get("type")=="operational_admin_health":
                 self.user_scope.set("Application scope: "+value["instance_id"]+" • generation "+str(value["generation"]))
-        self.job("User read: "+view,lambda:user.read(view,target=target,kind=kind),after=received,source="user",private=True)
+                self.user_grant_client=user
+                self.user_grant_cursor=value.get("procedure_grants",{}).get("next_after")
+            elif view=="health":
+                self.user_grant_cursor=None
+        self.job("User read: "+view,lambda:user.read(view,target=target,kind=kind,after_grant=cursor),
+                 after=received,source="user",private=True)
 
     def use_record(self):
         selected=self.tree.selection()
@@ -664,7 +686,8 @@ class AdminWindow:
             {"CANCEL_TASK":"TASK","CANCEL_OPERATION":"OPERATION","RESUME_OPERATION":"OPERATION",
              "ENABLE_CAPABILITY":"CAPABILITY","DISABLE_CAPABILITY":"CAPABILITY","RETRACT_MEMORY":"MEMORY",
              "CORRECT_MEMORY_FROM_TURN":"MEMORY","REQUEST_MEMORY_ERASURE":"MEMORY",
-             "REJECT_REFLECTION":"REFLECTION","DISMISS_AFFECT":"AFFECT"}.get(action))
+             "REJECT_REFLECTION":"REFLECTION","DISMISS_AFFECT":"AFFECT",
+             "RENAME_PERSONA":"PERSONA","REVOKE_PROCEDURE_GRANT":"PROCEDURE_GRANT"}.get(action))
         if expected!=kind:
             raise ClientError("Selected record does not match the current action.")
         self.field_vars["goal_id" if kind=="GOAL" else "target_id"].set(target)
@@ -864,6 +887,89 @@ class AdminWindow:
             config.discard()
             self.clear_result()
 
+
+    def build_reconciliation(self):
+        tab=self.reconciliation_tab
+        self.reconciliation_scope=self.tk.StringVar(value="Trusted local operator: not loaded")
+        self.ttk.Label(tab,textvariable=self.reconciliation_scope,wraplength=550).pack(anchor="w")
+        self.label(tab,"External effects with OUTCOME_UNKNOWN remain quarantined. Independently verify the provider's final outcome and record evidence in your protected operator inventory before settling. This is not a retry or a provider verification service.")
+        self.reconciliation_cursor=None
+        self.reconciliation_operation=self.tk.StringVar()
+        self.reconciliation_version=self.tk.StringVar()
+        self.reconciliation_outcome=self.tk.StringVar(value="")
+        self.reconciliation_evidence=self.tk.StringVar()
+        self.reconciliation_receipt_id=self.tk.StringVar()
+        self.bar(tab,[("List unknown effects",lambda:self.reconciliation_list(False)),
+                      ("Next page",lambda:self.reconciliation_list(True))])
+        self.row(tab,"Operation UUID",self.reconciliation_operation)
+        self.row(tab,"Expected operation version",self.reconciliation_version)
+        self.row(tab,"Independently verified outcome",self.reconciliation_outcome,choices=("","CONFIRMED","FAILED"))
+        self.row(tab,"External evidence UUID",self.reconciliation_evidence)
+        self.label(tab,"Use only an opaque UUID identifying the independently reviewed provider evidence. Do not enter credentials, raw results, URLs or evidence content. FAILED means verified failure, not uncertainty.")
+        self.bar(tab,[("Preview new",self.reconciliation_prepare),("Retry exact preview",self.reconciliation_preview),
+                      ("Settle exact…",self.reconciliation_apply)])
+        self.bar(tab,[("Read pending receipt",lambda:self.reconciliation_receipt(False)),
+                      ("Discard local draft",self.reconciliation_discard)])
+        self.row(tab,"Existing request UUID",self.reconciliation_receipt_id)
+        self.bar(tab,[("Read existing receipt",lambda:self.reconciliation_receipt(True))])
+        self.label(tab,"Separate trusted host configuration required. This control does not select or activate a persona, impersonate a worker or resend an external action. A missing or ambiguous provider outcome must remain quarantined.")
+
+    def require_reconciliation(self):
+        if self.reconciliation is None:
+            self.reconciliation=ReconciliationAdmin(self.env)
+            auth=self.reconciliation.authority
+            self.reconciliation_scope.set("Trusted operator: "+str(auth.principal_id)+" • Instance: "+str(auth.instance_id))
+        return self.reconciliation
+
+    def reconciliation_list(self,next_page):
+        client=self.require_reconciliation()
+        if next_page and self.reconciliation_cursor is None:
+            raise ClientError("No next unknown-effect page.")
+        cursor=self.reconciliation_cursor if next_page else None
+        def received(value):
+            self.reconciliation_cursor=value["next_after"]
+        self.job("Quarantined external effects",lambda:client.list(after=cursor),after=received,private=True)
+
+    def reconciliation_prepare(self):
+        client=self.require_reconciliation()
+        op=self.reconciliation_operation.get().strip()
+        version=int(self.reconciliation_version.get())
+        outcome=self.reconciliation_outcome.get()
+        evidence=self.reconciliation_evidence.get().strip()
+        self.job("Operator reconciliation preview",lambda:client.prepare(op,version,outcome,evidence),
+                 after=self.remember_reconciliation,private=True)
+
+    def remember_reconciliation(self,value):
+        if self.reconciliation and self.reconciliation.pending:
+            self.reconciliation_receipt_id.set(self.reconciliation.pending.request_id)
+        if value.get("type")=="operator_reconciliation_receipt":
+            self.reconciliation_cursor=None
+
+    def reconciliation_preview(self):
+        client=self.require_reconciliation()
+        self.job("Retry exact reconciliation preview",client.preview,after=self.remember_reconciliation,private=True)
+
+    def reconciliation_apply(self):
+        client=self.require_reconciliation()
+        p=client._pending()
+        if not p.digest:
+            raise ClientError("No valid eligible reconciliation preview.")
+        if self.confirm_exact("Attest independently verified provider outcome (no retry)",json.loads(p.review_json)):
+            self.job("Settle quarantined external effect",lambda:client.apply(confirmed=True),
+                     after=self.remember_reconciliation,private=True)
+
+    def reconciliation_receipt(self,existing):
+        client=self.require_reconciliation()
+        rid=str(UUID(self.reconciliation_receipt_id.get().strip())) if existing else None
+        self.job("Operator reconciliation receipt",lambda:client.receipt(rid),
+                 after=self.remember_reconciliation,private=True)
+
+    def reconciliation_discard(self):
+        if self.dialog.askyesno("Discard local reconciliation draft",
+                "Discard only the local preview? A committed settlement is not undone.",
+                parent=self.root,default="no"):
+            self.require_reconciliation().discard()
+            self.clear_result()
 
     def build_lifecycle(self):
         tab=self.lifecycle_tab

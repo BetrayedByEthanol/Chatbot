@@ -656,3 +656,43 @@ def reconcile_agent_step(connection: Connection, actor: TrustedPlatformActor,
                 operation_id=operation_id,run_id=stage["run_id"],
                 resolution=after,step_event_id=step_event_id,
             )
+
+
+def _withdraw_agent_grant_in_transaction(cur,actor,instance_id,operation_id,expected_version,request_id,audit):
+    """Negative-only owner transition for one immutable approved AGENT stage.
+
+    Caller holds the selected authenticated application fence. Stage lock
+    serializes against the existing P0 enqueue/claim/dispatch/commit gate.
+    Do not lock or change the operation after taking the stage lock: P0
+    owns cancellation/recovery and may already hold its operation row.
+    """
+    if type(actor) is not TrustedActor or actor.application_session_id is None:
+        raise PermissionDenied("grant withdrawal requires application authority")
+    cur.execute("""SELECT state,run_id,task_id,step_id FROM procedure_agent_operation_authorizations
+                   WHERE user_id=%s AND instance_id=%s AND operation_id=%s FOR UPDATE""",
+                (actor.user_id,instance_id,operation_id))
+    row=cur.fetchone()
+    if row is None:
+        raise PermissionDenied("procedure grant unavailable")
+    if row["state"]!="AUTHORIZED" or expected_version!=1:
+        raise VersionConflict("procedure grant already resolved or changed")
+    # Completed results are historical P0 evidence; do not invalidate a
+    # finished action awaiting Procedure reconciliation. A pending P0
+    # completion needs the stage SHARE lock, so the two cannot cross.
+    cur.execute("""SELECT status FROM operations WHERE user_id=%s AND instance_id=%s
+                   AND operation_id=%s""",(actor.user_id,instance_id,operation_id))
+    operation=cur.fetchone()
+    if operation is not None and operation["status"]=="COMPLETED":
+        raise VersionConflict("completed procedure result requires owner reconciliation")
+    event=_publish(cur,actor,instance_id,"procedure.agent.grant_withdrawn.v1",{
+        "operation_id":str(operation_id),"run_id":str(row["run_id"]),"task_id":str(row["task_id"]),
+        "step_id":row["step_id"],"previous_version":1,"new_version":2,**audit},request_id)
+    cur.execute("""UPDATE procedure_agent_operation_authorizations
+                   SET state='INVALIDATED',result_event_id=%s
+                   WHERE user_id=%s AND instance_id=%s AND operation_id=%s AND state='AUTHORIZED'""",
+                (event,actor.user_id,instance_id,operation_id))
+    if cur.rowcount!=1:
+        raise VersionConflict("procedure grant changed")
+    cur.execute("""INSERT INTO procedure_admin_grant_withdrawals(user_id,instance_id,operation_id,request_id,event_id)
+                   VALUES(%s,%s,%s,%s,%s)""",(actor.user_id,instance_id,operation_id,request_id,event))
+    return "INVALIDATED",event,2

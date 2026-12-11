@@ -33,6 +33,16 @@ _OPERATION_COLUMNS="""operation_id,task_id,operation_type,status,version,origin,
     checkpoint_ref IS NOT NULL AS has_checkpoint,result_ref IS NOT NULL AS has_result,
     last_error IS NOT NULL AS has_error,created_at,updated_at"""
 _TASK_COLUMNS="""task_id,goal_id,status,version,executor,suspended,exclusive_only,deadline,updated_at"""
+_GRANT_SELECT="""SELECT a.operation_id AS target_id,a.run_id,a.task_id,a.step_id,a.capability,
+                       a.selection_generation,a.approved_background_epoch,a.state AS status,
+                       CASE WHEN a.state='AUTHORIZED' THEN 1 ELSE 2 END AS version,
+                       o.status AS operation_status,w.request_id AS withdrawal_request_id
+                       FROM procedure_agent_operation_authorizations a
+                       LEFT JOIN operations o ON o.operation_id=a.operation_id
+                           AND o.user_id=a.user_id AND o.instance_id=a.instance_id
+                       LEFT JOIN procedure_admin_grant_withdrawals w ON w.operation_id=a.operation_id
+                           AND w.user_id=a.user_id AND w.instance_id=a.instance_id
+                       WHERE a.user_id=%s AND a.instance_id=%s"""
 
 
 def _public(row):
@@ -64,6 +74,20 @@ def _target(cur,identity,kind,target_id):
         return private_target(cur,identity,kind,target_id)
     if kind=="CAPABILITY":
         return policy_view(cur,*_scope(identity),capability_name(target_id))
+    if kind=="PERSONA":
+        cur.execute("""SELECT id AS target_id,label,version,'CONFIGURED' AS status
+                       FROM persona_instances WHERE user_id=%s AND id=%s AND id=%s""",
+                    (identity.user_id,identity.instance_id,target_id))
+        row=cur.fetchone()
+        if row is None:
+            raise PermissionDenied("persona configuration unavailable")
+        return row
+    if kind=="PROCEDURE_GRANT":
+        cur.execute(_GRANT_SELECT+" AND a.operation_id=%s",(*_scope(identity),target_id))
+        row=cur.fetchone()
+        if row is None:
+            raise PermissionDenied("procedure grant unavailable")
+        return row
     table,columns,key=(("goal_tasks",_TASK_COLUMNS,"task_id") if kind=="TASK"
                        else ("operations",_OPERATION_COLUMNS,"operation_id"))
     cur.execute(f"""SELECT {columns} FROM {table}
@@ -78,6 +102,10 @@ def _target(cur,identity,kind,target_id):
 def _kind(action):
     if action in PRIVATE_ACTIONS:
         return PRIVATE_ACTIONS[action]
+    if action=="RENAME_PERSONA":
+        return "PERSONA"
+    if action=="REVOKE_PROCEDURE_GRANT":
+        return "PROCEDURE_GRANT"
     return ("TASK" if action=="CANCEL_TASK" else "CAPABILITY"
             if action in ("ENABLE_CAPABILITY","DISABLE_CAPABILITY") else "OPERATION")
 
@@ -118,12 +146,12 @@ def _preview(cur,identity,request):
     digest=_digest(identity,request.request_id,change)
     cur.execute("""INSERT INTO operational_admin_approvals(user_id,instance_id,request_id,session_id,
                    session_conversation_id,selection_generation,action,target_id,expected_version,
-                   approval_sha256,evidence_turn_id,expires_at)
-                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+interval '15 minutes')
+                   approval_sha256,evidence_turn_id,new_label,expires_at)
+                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+interval '15 minutes')
                    ON CONFLICT(user_id,instance_id,request_id) DO NOTHING""",
                 (*_scope(identity),request.request_id,identity.session_id,identity.conversation_id,
                  identity.generation,change.action,change.target_id,change.expected_version,digest,
-                 getattr(change,"evidence_turn_id",None)))
+                 getattr(change,"evidence_turn_id",None),getattr(change,"new_label",None)))
     row=_pending(cur,identity,request.request_id,lock=True)
     if row["approval_sha256"]!=digest:
         raise IdempotencyConflict("operational preview request reused")
@@ -145,6 +173,10 @@ def _preview(cur,identity,request):
                          if change.action=="RESUME_OPERATION" else
                          "RESTRICTION_ONLY; enabling does not grant execution or revive old work"
                          if _kind(change.action)=="CAPABILITY" else
+                         "LABEL_ONLY; stable identity, role and selection unchanged"
+                         if change.action=="RENAME_PERSONA" else
+                         "GRANT_WITHDRAWAL_ONLY; no physical stop; linked operation cancellation separate"
+                         if change.action=="REVOKE_PROCEDURE_GRANT" else
                          "ERASURE_REQUEST_ONLY; retract first; retention review pending"
                          if change.action=="REQUEST_MEMORY_ERASURE" else
                          "PRIVATE_OWNER_CORRECTION; genuine evidence or scoped invalidation; no erasure"
@@ -161,6 +193,8 @@ def _approve(cur,identity,request):
     fields={k:row[k] for k in ("action","target_id","expected_version")}
     if row["action"]=="CORRECT_MEMORY_FROM_TURN":
         fields["evidence_turn_id"]=row["evidence_turn_id"]
+    if row["action"]=="RENAME_PERSONA":
+        fields["new_label"]=row["new_label"]
     change=CHANGE.validate_python(fields)
     if _digest(identity,request.request_id,change)!=row["approval_sha256"]:
         raise PermissionDenied("operational approval content mismatch")
@@ -178,6 +212,22 @@ def _approve(cur,identity,request):
     elif change.action=="RESUME_OPERATION":
         status,event,version=_resume_suspended_in_transaction(cur,identity.actor,change.target_id,
             instance_id=identity.instance_id,expected_version=change.expected_version,audit=audit)
+    elif change.action=="RENAME_PERSONA":
+        from .contracts import RenameInstanceCommand
+        from .runtime import _rename_instance_in_transaction
+        if change.target_id!=identity.instance_id:
+            raise PermissionDenied("persona target outside selected scope")
+        result=_rename_instance_in_transaction(cur,identity.actor,RenameInstanceCommand(
+            instance_id=identity.instance_id,expected_generation=identity.generation,
+            expected_version=change.expected_version,new_label=change.new_label,
+            idempotency_key=f"admin-rename:{identity.session_id}:{request.request_id}"),audit=audit)
+        if result.replayed:
+            raise IdempotencyConflict("owner receipt exists without approval")
+        status,event,version="CONFIGURED",result.event_id,result.new_version
+    elif change.action=="REVOKE_PROCEDURE_GRANT":
+        from .procedure_agent_state import _withdraw_agent_grant_in_transaction
+        status,event,version=_withdraw_agent_grant_in_transaction(cur,identity.actor,identity.instance_id,
+            change.target_id,change.expected_version,request.request_id,audit)
     elif change.action in PRIVATE_ACTIONS:
         status,event,version=apply_private_change(cur,identity,change,request.request_id,audit)
     elif _kind(change.action)=="CAPABILITY":
@@ -200,7 +250,7 @@ def _approve(cur,identity,request):
     return _receipt(cur,identity,committed)
 
 
-def _health(cur,identity,limit):
+def _health(cur,identity,limit,after_grant=None):
     scope=_scope(identity)
     cur.execute("""SELECT status,count(*) AS count FROM operations
                    WHERE user_id=%s AND instance_id=%s GROUP BY status ORDER BY status""",scope)
@@ -225,6 +275,10 @@ def _health(cur,identity,limit):
                      ON c.user_id=p.user_id AND c.instance_id=p.instance_id AND c.background_epoch=p.background_epoch
                    WHERE p.user_id=%s AND p.instance_id=%s ORDER BY p.background_epoch DESC LIMIT 1""",scope)
     preparation=cur.fetchone()
+    cur.execute(_GRANT_SELECT+""" AND a.state='AUTHORIZED'
+                AND (%s::uuid IS NULL OR a.operation_id>%s)
+                ORDER BY a.operation_id LIMIT %s""",(*scope,after_grant,after_grant,limit+1))
+    grants=cur.fetchall()
     return {"type":"operational_admin_health","instance_id":str(identity.instance_id),
             "mode":"FOREGROUND","generation":identity.generation,"operation_counts":counts,
             "operations":{"records":[_public(r) for r in rows[:limit]],"truncated":len(rows)>limit},
@@ -237,6 +291,9 @@ def _health(cur,identity,limit):
                 "requires_authenticated_user":v.requires_authenticated_user,
                 "dispatch_authorized":False} for v in CAPABILITIES.values()],
             "managed_capability_policy":[_public(policy_view(cur,*scope,name)) for name in MANAGED_CAPABILITIES],
+            "persona_configuration":_public(_target(cur,identity,"PERSONA",identity.instance_id)),
+            "procedure_grants":{"records":[_public(g) for g in grants[:limit]],"truncated":len(grants)>limit,
+                "next_after":str(grants[limit-1]["target_id"]) if len(grants)>limit else None},
             "semantics":"Scoped stored metadata; no worker probe, global pool usage or admission grant."}
 
 
@@ -266,7 +323,7 @@ def _read_only(connection,identity,request):
         cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         cur.execute("SET LOCAL lock_timeout='2s'")
         cur.execute("SET LOCAL statement_timeout='5s'")
-        result=(_health(cur,identity,request.limit) if request.action=="operational_admin_health"
+        result=(_health(cur,identity,request.limit,request.after_grant) if request.action=="operational_admin_health"
                 else _read(cur,identity,request))
     # Ingress authenticated the exact identity. Recheck at disclosure, in a
     # fresh short transaction, not the old read snapshot. A concurrent switch

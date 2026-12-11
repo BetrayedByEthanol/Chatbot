@@ -1,7 +1,7 @@
 """Fixed user controls, never serialized actors, grants or scheduler commands."""
 from typing import Annotated,Literal
 from uuid import UUID
-from pydantic import Field,TypeAdapter
+from pydantic import Field,TypeAdapter,field_validator
 from .model_registry_contracts import Contract
 
 
@@ -42,8 +42,28 @@ class CorrectMemoryFromTurn(Contract):
     evidence_turn_id: UUID
 
 
+class RenamePersonaChange(Contract):
+    action: Literal["RENAME_PERSONA"]
+    target_id: UUID
+    expected_version: int=Field(ge=0,le=2**63-2,strict=True)
+    new_label: str=Field(min_length=1,max_length=80)
+
+    @field_validator("new_label")
+    @classmethod
+    def normalize_label(cls,value):
+        from .contracts import RenameInstanceCommand
+        return RenameInstanceCommand.normalize_label(value)
+
+
+class RevokeProcedureGrantChange(Contract):
+    action: Literal["REVOKE_PROCEDURE_GRANT"]
+    target_id: UUID
+    expected_version: int=Field(ge=1,le=1,strict=True)
+
+
 Change=Annotated[CancelTaskChange|CancelOperationChange|ResumeOperationChange|CapabilityChange
-                 |PrivateInvalidationChange|CorrectMemoryFromTurn,Field(discriminator="action")]
+                 |PrivateInvalidationChange|CorrectMemoryFromTurn|RenamePersonaChange|RevokeProcedureGrantChange,
+                 Field(discriminator="action")]
 CHANGE=TypeAdapter(Change)
 
 
@@ -67,11 +87,12 @@ class ReadOperationalReceipt(Contract):
 class ReadOperationalHealth(Contract):
     action: Literal["operational_admin_health"]
     limit: int=Field(default=50,ge=1,le=100,strict=True)
+    after_grant: UUID|None=None
 
 
 class ReadOperationalTarget(Contract):
     action: Literal["operational_admin_read"]
-    kind: Literal["TASK","OPERATION","CAPABILITY","MEMORY","REFLECTION","AFFECT"]
+    kind: Literal["TASK","OPERATION","CAPABILITY","MEMORY","REFLECTION","AFFECT","PERSONA","PROCEDURE_GRANT"]
     target_id: UUID
 
 

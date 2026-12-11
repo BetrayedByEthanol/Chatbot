@@ -266,14 +266,17 @@ def test_untrusted_operational_authority_fields_rejected(dsn,extra):
     assert preview(app,cred,{**change("CANCEL_OPERATION",uuid4(),0),**extra})["code"]=="INVALID_REQUEST"
 
 
-def test_health_read_does_not_hold_selection_lock_and_discards_revoked_snapshot(dsn,monkeypatch):
+@pytest.mark.parametrize("paginated",[False,True])
+def test_health_read_does_not_hold_selection_lock_and_discards_revoked_snapshot(dsn,monkeypatch,paginated):
     uid,iid,other=seed(dsn,two=True)
     cred=provision(dsn,uid,iid)
     app=AuthenticatedTextApplication(dsn,FakeGateway())
     from persona_agent import operational_admin
     original=operational_admin._health
-    def switch_after_read(cur,identity,limit):
-        data=original(cur,identity,limit)
+    cursor=uuid4() if paginated else None
+    def switch_after_read(cur,identity,limit,after_grant=None):
+        assert after_grant==cursor
+        data=original(cur,identity,limit,after_grant)
         # Separate connection; must not wait on this read's selection lock.
         with psycopg.connect(dsn,autocommit=True) as conn:
             conn.execute("SET lock_timeout='1s'")
@@ -282,7 +285,8 @@ def test_health_read_does_not_hold_selection_lock_and_discards_revoked_snapshot(
                 expected_generation=1,idempotency_key=str(uuid4())))
         return data
     monkeypatch.setattr(operational_admin,"_health",switch_after_read)
-    assert invoke(app,cred,"operational_admin_health")=={"type":"error","code":"NOT_AUTHORIZED"}
+    fields={"after_grant":str(cursor)} if paginated else {}
+    assert invoke(app,cred,"operational_admin_health",**fields)=={"type":"error","code":"NOT_AUTHORIZED"}
     with psycopg.connect(dsn,autocommit=True) as conn:
         assert conn.execute("SELECT instance_id,generation FROM persona_selection WHERE user_id=%s",
                             (uid,)).fetchone()==(other,2)
