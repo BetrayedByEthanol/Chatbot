@@ -209,11 +209,11 @@ def test_f7_live_deployment(isolated_db):
                          capabilities=("TEXT",),allowed_workloads=("CONVERSATION",),
                          max_context_chars=48000,max_output_tokens=96)
     summary=ModelProfile(profile_id=uuid4(),provider_id=provider.provider_id,model=model,
-                         capabilities=("TEXT",),allowed_workloads=("SUMMARY_SHORT",),
+                         capabilities=("TEXT",),allowed_workloads=("SHORT_SUMMARY",),
                          max_context_chars=48000,max_output_tokens=96)
     spec=RegistrySpec(providers=(provider,),profiles=(profile,summary),policies=(
         RoutingPolicy(workload="CONVERSATION",mode="FIXED",profile_ids=(profile.profile_id,)),
-        RoutingPolicy(workload="SUMMARY_SHORT",mode="FIXED",profile_ids=(summary.profile_id,))))
+        RoutingPolicy(workload="SHORT_SUMMARY",mode="FIXED",profile_ids=(summary.profile_id,))))
     config.prepare("REPLACE_REGISTRY",spec.model_dump(mode="json"),0)
     registry=config.apply(confirmed=True)
     assert registry["owner_revision"]==1
@@ -230,7 +230,9 @@ def test_f7_live_deployment(isolated_db):
         "model":model,"host":{"machine":platform.machine(),"logical_cpus":os.cpu_count(),
             "kernel":platform.release()},"gates":{},"pairs_requested":pairs,"samples":[],
         "measurement_semantics":"ERROR/no collector vs DEBUG/collector; not full tracing-off; supervisor RSS only; no model queue metric or measured provider overlap",
-        "target_host_thresholds":"NOT_AGREED","cloud_live":"BLOCKED","passed":False}
+        "target_host_thresholds":"NOT_AGREED","cloud_live":"BLOCKED","passed":False,
+        "queue_wait_ms":None,"queue_wait_reason":"NO_MEASURED_MODEL_QUEUE_TIMESTAMP",
+        "physical_contention":"NOT_RUN","full_phase_acceptance":False}
     stage="startup"
     # Short unique path under sticky /tmp (Unix socket path bound).
     with tempfile.TemporaryDirectory(prefix="p35f7-",dir="/tmp") as raw_dir:
@@ -330,6 +332,13 @@ def test_f7_live_deployment(isolated_db):
                     command(directory,"stop",env)
                 report["samples"].append(pair)
             report["summaries"]={name:stats([p[name] for p in report["samples"]]) for name in ("minimal","collected")}
+            report["paired_deltas"]={}
+            for key in ("response_ms","output_ready_ms","provider_ms","runtime_rss_kib"):
+                deltas=sorted(round(p["collected"][key]-p["minimal"][key],2)
+                    for p in report["samples"] if p["collected"][key] is not None and p["minimal"][key] is not None)
+                report["paired_deltas"][key]={"n":len(deltas),
+                    "p50":deltas[math.ceil(.5*len(deltas))-1] if deltas else None,
+                    "p95":deltas[math.ceil(.95*len(deltas))-1] if deltas else None}
             report["gates"]["paired_observation"]="PASS"
             stage="budget_and_lifecycle"
             command(directory,"start",on)
@@ -371,7 +380,14 @@ def test_f7_live_deployment(isolated_db):
             # Only this unique private runtime's control socket; no PID
             # signalling, database deletion, or provider shutdown.
             try:
-                if ready(directory) is not None:
+                try:
+                    control(directory,"status",timeout=1)
+                except (OSError,LocalUnavailable):
+                    # An unresponsive runtime is not proof of process exit.
+                    # Refuse to claim cleanup unless the ownership lock is free.
+                    fd=_lock(directory)
+                    os.close(fd)
+                else:
                     command(directory,"stop",on,force=True)
             finally:
                 if not report["passed"]:

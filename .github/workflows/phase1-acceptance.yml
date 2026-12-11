@@ -20,6 +20,9 @@ on:
       - "tests/test_phase3_integrated_acceptance.py"
       - "tests/test_phase4_integrated_acceptance.py"
       - "scripts/phase1_live_acceptance.py"
+      - "tests/test_p35_f7_*.py"
+      - "docs/p35-f7-*.md"
+      - "docs/phase3-5-*.md"
       - "scripts/mvp00a_baseline.py"
       - "scripts/mvp01b_probe.py"
       - "tests/test_mvp01b_model_intent.py"
@@ -174,6 +177,31 @@ jobs:
         with:
           name: p2-f34-live-performance
           path: p2-f34-live.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: F7 isolated actual launcher and durable worker recovery
+        env:
+          P35_F7_RUN: "1"
+          P35_F7_DB: postgresql://postgres:postgres@localhost:5432/phase35_f7_ci
+          P35_F7_REPORT: ${{ github.workspace }}/p35-f7-live.json
+          P35_F7_CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          P35_F7_PAIRS: 2
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["ACCEPTANCE_DATABASE_URL"], autocommit=True) as conn:
+              conn.execute("CREATE DATABASE phase35_f7_ci")
+          PY
+          P35_F7_MODEL="$ACCEPTANCE_MODEL" python -m pytest -q tests/test_p35_f7_live_deployment.py --junitxml=p35-f7-live.xml -o junit_family=xunit1
+      - name: Archive F7 isolated live evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p35-f7-live
+          path: |
+            p35-f7-live.json
+            p35-f7-live.xml
           if-no-files-found: warn
           retention-days: 7
       - name: Report Ollama diagnostics on failure
