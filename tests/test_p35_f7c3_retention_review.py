@@ -50,7 +50,9 @@ def test_review_is_scoped_versioned_and_never_certifies_erasure(dsn):
     before=snapshot(dsn,uid)
     r=call(dsn,apply_retention_review,auth,cmd,confirmed_sha256=draft["approval_sha256"])
     assert r["review_revision"]==1 and not r["erasure_confirmed"] and not r["policy_enforced"]
-    assert snapshot(dsn,uid)==before
+    after=snapshot(dsn,uid)
+    assert after[:2]==before[:2] and after[3:]==before[3:]
+    assert after[2][0]==before[2][0]+1  # one durable governance event, no execution
     assert call(dsn,apply_retention_review,auth,cmd,confirmed_sha256=draft["approval_sha256"])["replayed"]
     with pytest.raises(PermissionDenied):
         call(dsn,read_retention_receipt,replace(auth,principal_id=uuid4()),cmd.request_id)
@@ -79,7 +81,9 @@ def test_review_is_scoped_versioned_and_never_certifies_erasure(dsn):
     assert call(dsn,read_retention_receipt,auth,cmd.request_id)["current_review_revision"]==2
     assert call(dsn,read_operator_health,auth)["mode"]=="INACTIVE"
     assert call(dsn,read_operator_health,replace(auth,instance_id=other))["mode"]=="FOREGROUND"
-    assert snapshot(dsn,uid)==before
+    after=snapshot(dsn,uid)
+    assert after[:2]==before[:2] and after[3:]==before[3:]
+    assert after[2][0]==before[2][0]+1  # one durable governance event, no execution
     with psycopg.connect(dsn,autocommit=True) as conn:
         assert conn.execute("SELECT count(*) FROM memory_revisions WHERE memory_id=%s",(saved.memory_id,)).fetchone()==(2,)
         assert conn.execute("SELECT count(*) FROM conversation_turns WHERE turn_id=%s",(source.turn_id,)).fetchone()==(1,)
