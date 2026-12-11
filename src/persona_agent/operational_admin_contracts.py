@@ -58,7 +58,7 @@ class RenamePersonaChange(Contract):
 class RevokeProcedureGrantChange(Contract):
     action: Literal["REVOKE_PROCEDURE_GRANT"]
     target_id: UUID
-    expected_version: Literal[1]
+    expected_version: int=Field(ge=1,le=1,strict=True)
 
 
 Change=Annotated[CancelTaskChange|CancelOperationChange|ResumeOperationChange|CapabilityChange

@@ -658,7 +658,7 @@ def reconcile_agent_step(connection: Connection, actor: TrustedPlatformActor,
             )
 
 
-def withdraw_agent_grant_in_transaction(cur,actor,instance_id,operation_id,expected_version,request_id,audit):
+def _withdraw_agent_grant_in_transaction(cur,actor,instance_id,operation_id,expected_version,request_id,audit):
     """Negative-only owner transition for one immutable approved AGENT stage.
 
     Caller holds the selected authenticated application fence. Stage lock

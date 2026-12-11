@@ -393,6 +393,10 @@ class AdminWindow:
                 candidates.append({**value["target"],"_kind":value.get("kind")})
             candidates.extend(value.get("operations",{}).get("records",[]) if isinstance(value.get("operations"),dict) else [])
             candidates.extend(value.get("managed_capability_policy",[]))
+            if isinstance(value.get("persona_configuration"),dict):
+                candidates.append({**value["persona_configuration"],"_kind":"PERSONA"})
+            candidates.extend({**row,"_kind":"PROCEDURE_GRANT"}
+                for row in value.get("procedure_grants",{}).get("records",[]))
         for index,row in enumerate(candidates):
             # User target types use the explicit read kind or known owner
             # records. Metadata rows use the view's own identifier, not

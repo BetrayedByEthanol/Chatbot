@@ -33,6 +33,16 @@ _OPERATION_COLUMNS="""operation_id,task_id,operation_type,status,version,origin,
     checkpoint_ref IS NOT NULL AS has_checkpoint,result_ref IS NOT NULL AS has_result,
     last_error IS NOT NULL AS has_error,created_at,updated_at"""
 _TASK_COLUMNS="""task_id,goal_id,status,version,executor,suspended,exclusive_only,deadline,updated_at"""
+_GRANT_SELECT="""SELECT a.operation_id AS target_id,a.run_id,a.task_id,a.step_id,a.capability,
+                       a.selection_generation,a.approved_background_epoch,a.state AS status,
+                       CASE WHEN a.state='AUTHORIZED' THEN 1 ELSE 2 END AS version,
+                       o.status AS operation_status,w.request_id AS withdrawal_request_id
+                       FROM procedure_agent_operation_authorizations a
+                       LEFT JOIN operations o ON o.operation_id=a.operation_id
+                           AND o.user_id=a.user_id AND o.instance_id=a.instance_id
+                       LEFT JOIN procedure_admin_grant_withdrawals w ON w.operation_id=a.operation_id
+                           AND w.user_id=a.user_id AND w.instance_id=a.instance_id
+                       WHERE a.user_id=%s AND a.instance_id=%s"""
 
 
 def _public(row):
@@ -73,17 +83,7 @@ def _target(cur,identity,kind,target_id):
             raise PermissionDenied("persona configuration unavailable")
         return row
     if kind=="PROCEDURE_GRANT":
-        cur.execute("""SELECT a.operation_id AS target_id,a.run_id,a.task_id,a.step_id,a.capability,
-                       a.selection_generation,a.approved_background_epoch,a.state AS status,
-                       CASE WHEN a.state='AUTHORIZED' THEN 1 ELSE 2 END AS version,
-                       o.status AS operation_status,w.request_id AS withdrawal_request_id
-                       FROM procedure_agent_operation_authorizations a
-                       LEFT JOIN operations o ON o.operation_id=a.operation_id
-                           AND o.user_id=a.user_id AND o.instance_id=a.instance_id
-                       LEFT JOIN procedure_admin_grant_withdrawals w ON w.operation_id=a.operation_id
-                           AND w.user_id=a.user_id AND w.instance_id=a.instance_id
-                       WHERE a.user_id=%s AND a.instance_id=%s AND a.operation_id=%s""",
-                    (*_scope(identity),target_id))
+        cur.execute(_GRANT_SELECT+" AND a.operation_id=%s",(*_scope(identity),target_id))
         row=cur.fetchone()
         if row is None:
             raise PermissionDenied("procedure grant unavailable")
@@ -225,8 +225,8 @@ def _approve(cur,identity,request):
             raise IdempotencyConflict("owner receipt exists without approval")
         status,event,version="CONFIGURED",result.event_id,result.new_version
     elif change.action=="REVOKE_PROCEDURE_GRANT":
-        from .procedure_agent_state import withdraw_agent_grant_in_transaction
-        status,event,version=withdraw_agent_grant_in_transaction(cur,identity.actor,identity.instance_id,
+        from .procedure_agent_state import _withdraw_agent_grant_in_transaction
+        status,event,version=_withdraw_agent_grant_in_transaction(cur,identity.actor,identity.instance_id,
             change.target_id,change.expected_version,request.request_id,audit)
     elif change.action in PRIVATE_ACTIONS:
         status,event,version=apply_private_change(cur,identity,change,request.request_id,audit)
@@ -275,9 +275,8 @@ def _health(cur,identity,limit):
                      ON c.user_id=p.user_id AND c.instance_id=p.instance_id AND c.background_epoch=p.background_epoch
                    WHERE p.user_id=%s AND p.instance_id=%s ORDER BY p.background_epoch DESC LIMIT 1""",scope)
     preparation=cur.fetchone()
-    cur.execute("""SELECT operation_id FROM procedure_agent_operation_authorizations
-                   WHERE user_id=%s AND instance_id=%s AND state='AUTHORIZED'
-                   ORDER BY created_at DESC,operation_id LIMIT %s""",(*scope,limit+1))
+    cur.execute(_GRANT_SELECT+""" AND a.state='AUTHORIZED'
+                ORDER BY a.created_at DESC,a.operation_id LIMIT %s""",(*scope,limit+1))
     grants=cur.fetchall()
     return {"type":"operational_admin_health","instance_id":str(identity.instance_id),
             "mode":"FOREGROUND","generation":identity.generation,"operation_counts":counts,
@@ -292,8 +291,7 @@ def _health(cur,identity,limit):
                 "dispatch_authorized":False} for v in CAPABILITIES.values()],
             "managed_capability_policy":[_public(policy_view(cur,*scope,name)) for name in MANAGED_CAPABILITIES],
             "persona_configuration":_public(_target(cur,identity,"PERSONA",identity.instance_id)),
-            "procedure_grants":{"records":[_public(_target(cur,identity,"PROCEDURE_GRANT",g["operation_id"]))
-                                           for g in grants[:limit]],"truncated":len(grants)>limit},
+            "procedure_grants":{"records":[_public(g) for g in grants[:limit]],"truncated":len(grants)>limit},
             "semantics":"Scoped stored metadata; no worker probe, global pool usage or admission grant."}
 
 
