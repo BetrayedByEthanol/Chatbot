@@ -48,7 +48,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: postgres-contracts-report
-          path: artifacts/postgres-contracts.xml
+          path: |
+            artifacts/postgres-contracts.xml
+            artifacts/local-admin-gui-smoke.xml
           if-no-files-found: warn
       - name: P2-F3.1 isolated foreground processing calibration
         run: |

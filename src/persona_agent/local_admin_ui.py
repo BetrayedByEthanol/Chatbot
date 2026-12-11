@@ -345,8 +345,18 @@ class AdminWindow:
         self.result.configure(state="normal")
         self.result.insert("1.0",safe_text(json.dumps(value,ensure_ascii=False,indent=2,allow_nan=False)))
         self.result.configure(state="disabled")
-        self.status.set("Request completed." if value.get("type")!="error"
-                        else "Request rejected: "+str(value.get("code","UNAVAILABLE")))
+        if value.get("type")=="error":
+            self.status.set("Request rejected: "+str(value.get("code","UNAVAILABLE")))
+        elif value.get("expected_version_matches") is False or value.get("expected_revision_matches") is False:
+            self.status.set("Stale preview. Reload current state; this preview cannot be applied.")
+        elif value.get("result_status")=="ERASURE_PENDING":
+            self.status.set("Retention review pending. Physical erasure is not confirmed.")
+        elif value.get("status")=="PENDING" or value.get("owner_validation") in ("PENDING_APPROVAL","PENDING_APPLY"):
+            self.status.set("Pending approval or owner validation; no mutation confirmed.")
+        elif value.get("available") is False:
+            self.status.set("This view is unavailable; see the recorded reason.")
+        else:
+            self.status.set("Request completed. See the owner result for current and historical status.")
         # Expose only identifiers/status/version in the picker. Never promote
         # inspection metadata to a user authority; picker only accepts results
         # obtained through the current user credential.

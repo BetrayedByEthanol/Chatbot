@@ -233,3 +233,16 @@ def test_runtime_workers_do_not_inherit_operator_client_configuration():
     result=service_environment(source)
     assert result=={"PERSONA_APPLICATION_DSN":"runtime-db","PERSONA_APPLICATION_MODEL":"local",
                     "PERSONA_DIAGNOSTIC_COLLECTION_USER_ID":"diagnostic-scope"}
+
+
+def test_verified_scope_mismatch_cannot_authorize():
+    instance,other=uuid4(),uuid4()
+    def send(req):
+        if req["action"]=="operational_admin_health":
+            return {"type":"operational_admin_health","instance_id":str(instance),"generation":1}
+        return valid_preview(req,other)
+    client=UserAdmin(None,"bearer",send=send)
+    client.read("health")
+    with pytest.raises(ClientError):
+        client.prepare("CANCEL_TASK",{"target_id":str(uuid4()),"expected_version":1})
+    assert client.pending.digest is None

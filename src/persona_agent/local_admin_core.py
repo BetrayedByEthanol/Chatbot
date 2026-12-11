@@ -220,6 +220,10 @@ class UserAdmin:
         self.pending=replace(p,digest=None,review_json="{}")
         result=self._request({"action":p.family+"_preview","request_id":p.request_id,"change":p.change})
         if result.get("type")==p.family+"_preview":
+            if self.scope is not None and (
+                    result.get("instance_id")!=self.scope["instance_id"] or
+                    result.get("generation")!=self.scope["generation"]):
+                raise ClientError("Preview does not match the verified application scope.")
             self.pending=_assert_preview(p,result)
         else:
             # Never keep an old approval digest after a failed preview.

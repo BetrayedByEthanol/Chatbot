@@ -35,3 +35,7 @@ Doctor checks DB reachability and required schema feature sentinels, not a compl
 ## Validation
 
 Tests exercise private directory/sockets, exclusive lock, same runtime after multiple client connections, cooperative drain with active work, safe display and uncertain-message idempotency, explicit ACK, configuration, real authenticated socket reconnect/persistent delivery and schema probe. Candidate CI required. Local checkout GitHub DNS and PostgreSQL/Psycopg unavailable; no actual local provider/worker workload or full supervisor crash/recovery integration claimed by these tests. No formal US-151/159/F6 acceptance.
+
+## F6b continuation
+
+The separate native desktop administration client is documented in [F6b](p35-f6b-local-administration-ui.md). Launch with `persona-local open admin`. Existing application-session selection restrictions remain; no formal F6 acceptance is claimed.
