@@ -100,6 +100,8 @@ class CognitiveWork:
     pattern_fence: HistoricalReadFence | None=None
     expectation_plans: tuple[ExpectationPlan,...]=()
     prediction_batch: PredictionBatch=PredictionBatch()
+    role_revision: int=0
+    role_block: str=""
 
 
 @dataclass(frozen=True)

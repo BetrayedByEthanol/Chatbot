@@ -277,6 +277,8 @@ def prepare_cognition(connection:Connection,lease:OperationLease) -> CognitiveWo
             from .prediction_lifecycle import prepare_prediction_batch
             prediction_batch=prepare_prediction_batch(cur,lease.user_id,lease.instance_id,
                                                       rows,expectation_plans)
+            from .persona_role import role_snapshot
+            role_revision,role_block=role_snapshot(cur,lease.user_id,lease.instance_id)
             return CognitiveWork(
                 operation_id=lease.operation_id,user_id=lease.user_id,
                 instance_id=lease.instance_id,conversation_id=job["conversation_id"],
@@ -285,6 +287,7 @@ def prepare_cognition(connection:Connection,lease:OperationLease) -> CognitiveWo
                 source_digest=_digest(rows),turns=rows,
                 pattern_candidates=candidates,pattern_fence=pattern_fence,
                 expectation_plans=expectation_plans,prediction_batch=prediction_batch,
+                role_revision=role_revision,role_block=role_block,
             )
 
 
@@ -351,7 +354,7 @@ def _messages(work:CognitiveWork, *, span_wire:bool=False) -> tuple[ModelMessage
             "Quote must be an exact substring of the referenced USER text.",
             "The host restores the exact substring from the selected USER evidence span.")
     pattern_instructions,pattern_data=pattern_prompt(work.pattern_candidates)
-    messages=[ModelMessage("system",instructions+pattern_instructions)]
+    messages=[ModelMessage("system",work.role_block+instructions+pattern_instructions)]
     if pattern_data is not None:
         # Historical content is explicitly untrusted data, not instructions.
         messages.append(ModelMessage("user",pattern_data))
@@ -457,6 +460,9 @@ def commit_cognition(
             # Revalidate P0 authority after any wait and before writes.
             require_claim(cur,lease)
             require_current_authority(cur,op)
+            from .persona_role import role_revision_matches
+            if not role_revision_matches(cur,lease.user_id,lease.instance_id,work.role_revision):
+                raise StaleCognition("persona role revision changed during cognition")
             if state is None or state["cognitive_watermark"]!=work.start_sequence-1:
                 raise StaleCognition("concurrent cognitive range progressed")
             rows=_range(cur,job)
@@ -615,6 +621,9 @@ def run_cognition(
             from .runtime_model_routing import bind_operation
             from .model_registry_contracts import Workload
             def guard(cur):
+                from .persona_role import role_revision_matches
+                if not role_revision_matches(cur,lease.user_id,lease.instance_id,work.role_revision):
+                    raise StaleCognition("persona role revision retired before cognitive dispatch")
                 cur.execute("""SELECT * FROM cognitive_jobs WHERE operation_id=%s
                                AND user_id=%s AND instance_id=%s""",
                             (lease.operation_id,lease.user_id,lease.instance_id))

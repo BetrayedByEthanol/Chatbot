@@ -13,7 +13,7 @@ from uuid import UUID,uuid4
 
 from .local_admin_core import (
     Inspector,UserAdmin,ConfigurationAdmin,ClientError,METADATA_VIEWS,PRIVATE_VIEWS,
-    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,LifecycleOutcome,ReconciliationAdmin,
+    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,LifecycleOutcome,ReconciliationAdmin,PersonaRoleAdmin,
 )
 from .local_transport import runtime_directory,control,LocalUnavailable
 from .local_chat import safe_text
@@ -117,6 +117,8 @@ class AdminWindow:
         self.inspector=None
         self.user=None
         self.config=None
+        self.role_admin=None
+        self.role_snapshot=None
         self.reconciliation=None
         self.issuer=None
         self.config_snapshot=None
@@ -181,6 +183,7 @@ class AdminWindow:
         self.user_tab=self.tab("User controls")
         self.consent_tab=self.tab("Consent")
         self.config_tab=self.tab("Configuration")
+        self.role_tab=self.tab("Persona role")
         self.issuer_tab=self.tab("Credentials")
         self.lifecycle_tab=self.tab("Lifecycle")
         self.reconciliation_tab=self.tab("Reconciliation")
@@ -189,6 +192,7 @@ class AdminWindow:
         self.build_user()
         self.build_consent()
         self.build_config()
+        self.build_role()
         self.build_issuer()
         self.build_lifecycle()
         self.build_reconciliation()
@@ -899,6 +903,72 @@ class AdminWindow:
             config.discard()
             self.clear_result()
 
+
+    def build_role(self):
+        tab=self.role_tab
+        self.label(tab,"Shared persona definition • changes affect every instance using this definition. Separate PERSONA_ROLE_* trusted host configuration required. Role prose cannot grant capabilities. Existing Background epochs and undelivered old-role output become ineligible; return and depart again to prepare a new epoch.")
+        self.role_scope=self.tk.StringVar(value="Definition operator: not loaded")
+        self.ttk.Label(tab,textvariable=self.role_scope,wraplength=550).pack(anchor="w")
+        self.bar(tab,[("Load approved role",self.role_load)])
+        self.role_editor=self.tk.Text(tab,height=12,wrap="word",undo=False,exportselection=False,font=("TkFixedFont",10))
+        self.role_editor.pack(fill="both",expand=True,pady=5)
+        self.bar(tab,[("Preview new",self.role_prepare),("Retry preview",self.role_preview),
+                      ("Apply exact…",self.role_apply)])
+        self.role_receipt_id=self.tk.StringVar()
+        self.row(tab,"Request UUID",self.role_receipt_id)
+        self.bar(tab,[("Read receipt",self.role_receipt),("Discard draft",self.role_discard)])
+
+    def require_role_admin(self):
+        if self.role_admin is None:
+            self.role_admin=PersonaRoleAdmin(self.env)
+        return self.role_admin
+
+    def role_load(self):
+        admin=self.require_role_admin()
+        def received(value):
+            self.role_snapshot=value
+            self.role_scope.set("Definition: "+value["persona_id"]+" • revision "+str(value["revision"])
+                                +" • affected instances "+str(value["affected_instance_count"]))
+            self.role_editor.delete("1.0","end")
+            self.role_editor.insert("1.0",json.dumps(value["spec"],indent=2,ensure_ascii=True))
+        self.job("Shared definition role",admin.read,after=received)
+
+    def role_prepare(self):
+        admin=self.require_role_admin()
+        if self.role_snapshot is None:
+            raise ClientError("Load current role configuration first.")
+        raw=self.role_editor.get("1.0","end-1c")
+        if len(raw.encode("utf-8"))>16384:
+            raise ClientError("Role configuration exceeds bound.")
+        spec=json.loads(raw)
+        revision=self.role_snapshot["revision"]
+        self.job("Shared role preview",lambda:admin.prepare(spec,revision),after=self.role_remember)
+
+    def role_remember(self,value):
+        if self.role_admin and self.role_admin.pending:
+            self.role_receipt_id.set(self.role_admin.pending.request_id)
+
+    def role_preview(self):
+        self.job("Retry role preview",self.require_role_admin().preview,after=self.role_remember)
+
+    def role_apply(self):
+        admin=self.require_role_admin()
+        pending=admin._pending()
+        if not pending.digest:
+            raise ClientError("No current exact role preview.")
+        if self.confirm_exact("Replace shared persona definition role",json.loads(pending.review_json)):
+            self.job("Commit shared persona role",lambda:admin.apply(confirmed=True),after=self.role_remember)
+
+    def role_receipt(self):
+        admin=self.require_role_admin()
+        rid=self.role_receipt_id.get().strip()
+        self.job("Persona role receipt",lambda:admin.receipt(rid))
+
+    def role_discard(self):
+        if self.dialog.askyesno("Discard role draft","Discard the local draft only? Committed revisions are unaffected.",
+                                parent=self.root,default="no"):
+            self.require_role_admin().discard()
+            self.clear_result()
 
     def build_reconciliation(self):
         tab=self.reconciliation_tab

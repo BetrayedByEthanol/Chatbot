@@ -290,6 +290,10 @@ def enqueue_operation(
             ):
                 raise StaleSelection("enqueue selection generation invalid")
 
+            if is_background_agent_admission or is_goal_evaluation_admission:
+                from .persona_role import epoch_role_current
+                if not epoch_role_current(cur,actor.user_id,command.instance_id,selected["background_epoch"]):
+                    raise PermissionDenied("Background persona role revision retired")
             if is_goal_evaluation_admission:
                 if selected["mode"]!="BACKGROUND":
                     raise PermissionDenied("Goal evaluation requires Background")
@@ -506,6 +510,9 @@ def _eligible_for_policy(cursor, operation: dict, selected: dict | None) -> bool
     if operation["execution_policy"] == Policy.FOREGROUND_ASYNC.value:
         return selected["mode"] in ("FOREGROUND","BACKGROUND")
     if selected["mode"] != "BACKGROUND":
+        return False
+    from .persona_role import epoch_role_current
+    if not epoch_role_current(cursor,operation["user_id"],operation["instance_id"],selected["background_epoch"]):
         return False
     if operation["execution_policy"] == Policy.BACKGROUND_EPHEMERAL.value:
         return operation["background_epoch"] == selected["background_epoch"]

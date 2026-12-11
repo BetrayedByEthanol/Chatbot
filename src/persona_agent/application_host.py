@@ -102,6 +102,11 @@ def _status(connection,identity):
             cur.execute(
                 """SELECT t.turn_id,t.status,r.response_id,r.delivery_status,
                           CASE WHEN r.response_id IS NULL THEN NULL
+                               WHEN r.delivery_status='GENERATED' AND r.role_revision<>(
+                                   SELECT p.role_revision FROM persona_instances i
+                                   JOIN persona_definitions p ON p.id=i.persona_id
+                                   WHERE i.user_id=r.user_id AND i.id=r.instance_id)
+                               THEN 'INVALIDATED'
                                WHEN NOT EXISTS (SELECT 1 FROM conversation_response_lineage l
                                    WHERE l.response_id=r.response_id AND l.user_id=r.user_id
                                      AND l.instance_id=r.instance_id)

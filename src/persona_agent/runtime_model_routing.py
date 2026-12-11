@@ -280,6 +280,9 @@ def bind_conversation(connection,gateway,actor,context,*,context_getter=None):
         if (context.turn_id,context.instance_id)!=(initial.turn_id,initial.instance_id):
             raise StaleConversation("registered response scope changed")
         item=_pending_response_anchor(cur,actor,context.turn_id)
+        from .persona_role import role_revision_matches
+        if not role_revision_matches(cur,actor.user_id,context.instance_id,context.role_revision):
+            raise StaleConversation("persona role revision retired before model dispatch")
         if (item["instance_id"]!=context.instance_id or item["conversation_id"]!=context.conversation_id
             or item["selection_generation"]!=context.selection_generation
             or item["revision"]!=context.conversation_revision):

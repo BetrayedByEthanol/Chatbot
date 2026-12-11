@@ -49,6 +49,9 @@ def dispatch_one_background_step(connection: Connection,
                 or selected["mode"]!="BACKGROUND"
                 or selected["background_epoch"]!=background_epoch):
                 raise StaleSelection("Background epoch no longer selected")
+            from .persona_role import epoch_role_current
+            if not epoch_role_current(cur,actor.user_id,instance_id,background_epoch):
+                return None
             cur.execute(
                 """SELECT e.autonomous_cursor_position
                    FROM background_preparation_epochs e
@@ -221,8 +224,10 @@ def run_autonomous_scan(connection: Connection, *, limit: int=32) -> tuple:
                  AND e.selection_generation=s.generation
                JOIN background_ready_epochs ready ON ready.user_id=e.user_id
                  AND ready.instance_id=e.instance_id AND ready.background_epoch=e.background_epoch
+               JOIN persona_instances i ON i.user_id=s.user_id AND i.id=s.instance_id
+               JOIN persona_definitions p ON p.id=i.persona_id
                WHERE s.mode='BACKGROUND' AND e.status='PENDING'
-                 AND e.preparation_stage='READY'
+                 AND e.preparation_stage='READY' AND e.role_revision=p.role_revision
                ORDER BY e.autonomous_polled_at NULLS FIRST,
                         ready.ready_at,s.user_id
                LIMIT %s""",(limit,),

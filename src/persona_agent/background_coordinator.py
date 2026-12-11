@@ -171,6 +171,11 @@ def advance_background_preparation(
                 or epoch["selection_generation"] != selected["generation"]):
                 raise StaleBackgroundPreparation("preparation epoch revoked")
             stage=epoch["preparation_stage"]
+            from .persona_role import role_revision_matches
+            if not role_revision_matches(cur,actor.user_id,instance_id,epoch["role_revision"]):
+                if stage!="BLOCKED":
+                    _change_stage(cur,epoch,"BLOCKED",reason="PERSONA_ROLE_REVISION_RETIRED")
+                return PreparationProgress("BLOCKED","REQUIRES_OPERATOR")
             if stage == "BLOCKED":
                 return PreparationProgress(stage,"BLOCKED")
             if stage == "READY":

@@ -92,6 +92,8 @@ def require_response_lineage(cur,user_id,instance_id,response_id):
     No locks over model calls, synthesis, client I/O or playback. A denial
     never rewrites response text, receipt or historical delivery status.
     """
+    from .persona_role import require_role_response
+    require_role_response(cur,user_id,instance_id,response_id)
     cur.execute(
         """SELECT historical_revision,next_expiry,preference_keys,
                   preference_revisions,legacy_unbound,predictive_control_version,
