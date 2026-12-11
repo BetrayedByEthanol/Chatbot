@@ -139,7 +139,9 @@ def _receipt(cur,identity,row,*,replayed=False):
             **({"propagation":"OWNER_COMMITTED; derived eligibility rechecked on read; no physical erasure",
                 "erasure_confirmed":False,
                 "erasure_status":target.get("erasure_status"),
-                "erasure_requested_version":target.get("erasure_requested_version")}
+                "erasure_requested_version":target.get("erasure_requested_version"),
+                "erasure_review_revision":target.get("erasure_review_revision"),
+                "erasure_review_blocker":target.get("erasure_review_blocker")}
                 if row["action"] in PRIVATE_ACTIONS else {})}
 
 

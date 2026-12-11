@@ -26,6 +26,12 @@ def private_target(cur,identity,kind,target_id):
                     (SELECT e.requested_version FROM memory_erasure_requests e
                      WHERE e.user_id=m.user_id AND e.instance_id=m.instance_id
                        AND e.memory_id=m.memory_id) AS erasure_requested_version
+                    ,(SELECT r.review_revision FROM memory_retention_reviews r
+                       WHERE r.user_id=m.user_id AND r.instance_id=m.instance_id AND r.memory_id=m.memory_id
+                       ORDER BY r.review_revision DESC LIMIT 1) AS erasure_review_revision
+                    ,(SELECT r.blocker FROM memory_retention_reviews r
+                       WHERE r.user_id=m.user_id AND r.instance_id=m.instance_id AND r.memory_id=m.memory_id
+                       ORDER BY r.review_revision DESC LIMIT 1) AS erasure_review_blocker
                     FROM memory_records m WHERE user_id=%s AND instance_id=%s AND memory_id=%s""",
                     (uid,iid,target_id))
     elif kind=="REFLECTION":
