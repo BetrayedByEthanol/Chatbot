@@ -114,3 +114,7 @@ Sequence F1 → F2 → F3 → F4 → F5 → F6 → F7; independent tests and non
 ### F7a target-host continuation
 
 The F7 candidate merged with both CI gates and actual live deployment evidence passing. [F7a target-host validation](p35-f7a-target-host-validation.md) adds an exact operator-approved protocol and isolated measurement runner; no target host or limits assumed. All E1–E7 requirements above remain controlling, and formal exit remains OPEN/BLOCKED.
+
+### F7b provider continuation
+
+[F7b OpenAI verification or explicit local-only acceptance](p35-f7b-provider-verification.md) provides the operator decision workflow. E4/E7 cloud-live remains BLOCKED pending actual verification or explicit reviewed local-only scope; other exit criteria remain controlling.

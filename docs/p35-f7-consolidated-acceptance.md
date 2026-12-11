@@ -85,3 +85,7 @@ Merge only after exact candidate Phase 0/1 successful and F7 artifact inspection
 ## 7. Merged F7 and F7a continuation (11 December 2026)
 
 PR #271 merged on `4caee746b300936176c40c1022aeb04344945468`; reviewed head `feb6260ac0fbabd950df63ac4586097afa89a117`. Phase 0 48749784396 and Phase 1 48749784279 passed. Actual F7 ZIP artifact 16503092976 inspected (all nine integrated checks PASS, 1 JUnit test with no failure/error/skip). This supersedes historical NOT RUN entries only for the bounded CI scenario, not the formal gate statuses. [F7a target-host validation](p35-f7a-target-host-validation.md) records the verified artifact, explicit protocol and operator runbook. Target evidence, full E5 measurement semantics, manual target deployment and cloud/admin residuals remain open. No formal phase promotion.
+
+## 8. F7b provider verification continuation
+
+F7a PR #272 merged with both CI gates passing; actual target-host measurements remain outstanding. [F7b verification and explicit scope decision](p35-f7b-provider-verification.md) supplies a bounded two-request synthetic OpenAI run or a zero-request operator-declared local-only record. Neither decision is assumed; cloud-live remains BLOCKED pending operator execution/review. No other formal gate promoted.

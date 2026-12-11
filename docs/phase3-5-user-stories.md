@@ -340,3 +340,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F7a target-host continuation
 
 PR #271 passed both CI gates and its actual deployment artifact was inspected. [F7a target-host validation](p35-f7a-target-host-validation.md) provides the operator protocol and threshold runner for US-151/156/159/162. Bounded CI evidence is verified; actual target run, manual deployment, full E5 scope and independent cloud/administrative residuals remain open. No formal promotion.
+
+### F7b provider continuation
+
+[F7b verification and local-only scope](p35-f7b-provider-verification.md) addresses US-152/153/154/162 evidence preparation. Existing fake OpenAI and live local evidence are not live cloud verification. Operator decision or real authorized probe remains outstanding; no formal promotion.

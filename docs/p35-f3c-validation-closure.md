@@ -73,3 +73,7 @@ No authorized real key is available to this implementation turn and no live Open
 | 154 — Versioned routing | Current admission/revision, owner-bound dispatch, deterministic policies, optional enrichment vs required schema, historical attribution and conservative recovery | F3c exact-head CI; adaptive quality and actual usage/accounting deferred; mixed legacy mode not enforced |
 
 Review and merge after exact-head Phase 0/1 CI passes. At that point the bounded local implementation can be closed for continuation only with the explicit outstanding scope decision (authorized real cloud verification or operator-approved local-only scope); record the actual tested head and evidence in the next reconciliation. F4 accounting contracts can be prepared without granting cloud or deployment authority. Formal E4/E7 remain independent, including the cloud-live blocker absent real evidence, target-host resource/latency acceptance and coordinated host rollout. No P4 expansion or formal Phase 3.5 exit is approved here. No canonical story inventory change. Do not reopen F3 for every future provider or workload capability.
+
+## F7b continuation
+
+[F7b operator verification workflow](p35-f7b-provider-verification.md) operationalizes this runbook using an isolated empty database, exact approval, bounded synthetic calls and local reference revocation, or a separately approved local-only decision. Cloud-live remains BLOCKED without actual operator evidence or reviewed scope decision. No private cloud authorization or provider-side key revocation is implied.
