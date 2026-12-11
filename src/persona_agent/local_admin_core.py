@@ -546,3 +546,67 @@ class LifecycleClient:
 
     def discard(self):
         self.pending=None
+
+
+class ReconciliationAdmin:
+    """Trusted local operator, separate from user and inspection credentials."""
+    def __init__(self,env):
+        from .admin_configuration import LocalConfigurationAuthority
+        self._dsn=env.get("PERSONA_ADMIN_DSN")
+        self.authority=LocalConfigurationAuthority(UUID(env["PERSONA_ADMIN_USER_ID"]),
+            UUID(env["PERSONA_ADMIN_INSTANCE_ID"]),UUID(env["PERSONA_ADMIN_PRINCIPAL_ID"]))
+        if not self._dsn:
+            raise ClientError("Operator database configuration is missing.")
+        self.pending=None
+
+    def list(self,*,after=None):
+        from .operator_reconciliation import list_unknown
+        with _connect(self._dsn) as conn:
+            return list_unknown(conn,self.authority,after=UUID(str(after)) if after else None)
+
+    def prepare(self,operation_id,expected_version,outcome,evidence_id):
+        from .operator_reconciliation import ReconcileChange
+        if self.pending is not None:
+            raise ClientError("Resolve or discard the current reconciliation draft.")
+        change=ReconcileChange(request_id=uuid4(),operation_id=UUID(operation_id),
+            expected_version=expected_version,outcome=outcome,evidence_id=UUID(evidence_id))
+        self.pending=PendingApproval("reconciliation",str(change.request_id),_json(change.model_dump(mode="json")))
+        return self.preview()
+
+    def _pending(self):
+        if self.pending is None:
+            raise ClientError("No prepared reconciliation approval.")
+        return self.pending
+
+    def preview(self):
+        from .operator_reconciliation import ReconcileChange,preview_reconciliation
+        p=self._pending()
+        self.pending=replace(p,digest=None,review_json="{}")
+        with _connect(self._dsn) as conn:
+            value=preview_reconciliation(conn,self.authority,ReconcileChange.model_validate_json(p.change_json))
+        auth=self.authority
+        if (value.get("user_id")!=str(auth.user_id) or value.get("instance_id")!=str(auth.instance_id)
+            or value.get("principal_id")!=str(auth.principal_id) or _json(value.get("change"))!=p.change_json
+            or not re.fullmatch(r"[a-f0-9]{64}",value.get("approval_sha256",""))):
+            raise ClientError("Reconciliation preview scope or content mismatch.")
+        if value.get("eligible") is True and value.get("expected_version_matches") is True:
+            self.pending=replace(p,digest=value["approval_sha256"],review_json=_json(value))
+        return value
+
+    def apply(self,*,confirmed=False):
+        from .operator_reconciliation import ReconcileChange,apply_reconciliation
+        p=self._pending()
+        if confirmed is not True or not p.digest:
+            raise ClientError("Exact eligible preview and explicit operator confirmation required.")
+        with _connect(self._dsn) as conn:
+            return apply_reconciliation(conn,self.authority,ReconcileChange.model_validate_json(p.change_json),
+                                        confirmed_sha256=p.digest)
+
+    def receipt(self,request_id=None):
+        from .operator_reconciliation import read_reconciliation_receipt
+        rid=UUID(request_id if request_id else self._pending().request_id)
+        with _connect(self._dsn) as conn:
+            return read_reconciliation_receipt(conn,self.authority,rid)
+
+    def discard(self):
+        self.pending=None

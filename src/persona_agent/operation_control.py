@@ -683,30 +683,43 @@ def reconcile_unknown(
         raise ValueError("provider reconciliation evidence is required")
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cursor:
-            row=lock_operation(cursor,operation_id)
-            if row["user_id"]!=actor.user_id:
-                raise PermissionDenied("cross-user reconciliation forbidden")
-            if row["status"]!="OUTCOME_UNKNOWN":
-                raise InvalidOperation("operation does not have unknown outcome")
-            release_resources(cursor,row)
-            status="COMPLETED" if confirmed else "FAILED"
-            cursor.execute(
-                """
-                UPDATE operations SET status=%s,effect_status=%s,
-                    result_ref=%s,version=version+1,updated_at=clock_timestamp()
-                WHERE operation_id=%s RETURNING *
-                """,
-                (
-                    status,"CONFIRMED" if confirmed else "FAILED",
-                    evidence_ref,operation_id,
-                ),
-            )
-            event_for(cursor,cursor.fetchone(),"operation.reconciled.v1",{
-                "status":status,"evidence_ref":evidence_ref,
-            })
-            return Status(status)
+            status,_,_=_reconcile_unknown_in_transaction(cursor,actor,operation_id,
+                confirmed=confirmed,evidence_ref=evidence_ref)
+            return status
 
 
+def _reconcile_unknown_in_transaction(cursor,actor,operation_id,*,confirmed,evidence_ref,
+                                      instance_id=None,expected_version=None,audit=None):
+    """Existing P0 reconciliation owner; no worker claim or new dispatch."""
+    if type(actor) is not TrustedPlatformActor:
+        raise PermissionDenied("reconciliation requires trusted platform authority")
+    if type(confirmed) is not bool or not evidence_ref or len(evidence_ref)>1000:
+        raise ValueError("provider reconciliation evidence is required")
+    row=lock_operation(cursor,operation_id)
+    if row["user_id"]!=actor.user_id or (instance_id is not None and row["instance_id"]!=instance_id):
+        raise PermissionDenied("reconciliation outside trusted scope")
+    if expected_version is not None and row["version"]!=expected_version:
+        raise StaleOperation("operation version changed")
+    if row["status"]!="OUTCOME_UNKNOWN":
+        raise InvalidOperation("operation does not have unknown outcome")
+    release_resources(cursor,row)
+    status="COMPLETED" if confirmed else "FAILED"
+    cursor.execute(
+        """
+        UPDATE operations SET status=%s,effect_status=%s,
+            result_ref=%s,version=version+1,updated_at=clock_timestamp()
+        WHERE operation_id=%s RETURNING *
+        """,
+        (
+            status,"CONFIRMED" if confirmed else "FAILED",
+            evidence_ref,operation_id,
+        ),
+    )
+    updated=cursor.fetchone()
+    event=event_for(cursor,updated,"operation.reconciled.v1",{
+        "status":status,"evidence_ref":evidence_ref,**(audit or {}),
+    },source_id=actor.source_id if audit is not None else "operation.scheduler")
+    return Status(status),event,updated["version"]
 
 def reap_invalid_background_queue(connection: Connection, *, limit: int=32) -> int:
     """P0 owner retires permanently ineligible, unclaimed P4 operations.
