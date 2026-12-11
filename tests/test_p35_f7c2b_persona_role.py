@@ -143,3 +143,19 @@ def test_native_role_client_requires_separate_authority_and_confirmation(dsn):
     assert admin.apply(confirmed=True)["revision"]==1
     assert admin.receipt()["current_revision"]==1
     assert admin.read()["spec"]["role"]=="Garden coach"
+
+
+@pytest.mark.parametrize("configured",[False,True])
+def test_stable_identity_key_cannot_be_changed(dsn,configured):
+    uid,iid=seed(dsn)
+    auth=authority(dsn,uid,iid)
+    if configured:
+        apply(dsn,auth,change(auth,0))
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        before=conn.execute("SELECT stable_key,role_revision FROM persona_definitions WHERE id=%s",
+                            (auth.persona_id,)).fetchone()
+        with pytest.raises(psycopg.errors.RaiseException,match="stable persona identity cannot change"):
+            conn.execute("UPDATE persona_definitions SET stable_key=%s WHERE id=%s",
+                         ("renamed-"+uuid4().hex,auth.persona_id))
+        assert conn.execute("SELECT stable_key,role_revision FROM persona_definitions WHERE id=%s",
+                            (auth.persona_id,)).fetchone()==before
