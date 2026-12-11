@@ -67,6 +67,7 @@ def test_authenticated_switch_exact_receipt_and_reconnect(dsn,local_dir):
         assert preview(app,a,"SWITCH",other)["code"]=="NOT_AUTHORIZED"
         assert preview(app,a,"SWITCH",second,a.conversation_id)["code"]=="NOT_AUTHORIZED"
         p=client.prepare("SWITCH",str(second))
+        sibling_preview=preview(app,sibling,"SWITCH",second)
         assert snapshot(dsn,uid)==before
         assert receipt(app,a,p)["status"]=="PENDING"
         assert approve(app,sibling,p)["code"]=="NOT_AUTHORIZED"
@@ -94,6 +95,7 @@ def test_authenticated_switch_exact_receipt_and_reconnect(dsn,local_dir):
                 ("resume",{"turn_id":old_reply["turn_id"]})):
             assert invoke(app,a,action,**fields)["code"]=="NOT_AUTHORIZED"
         assert receipt(app,sibling,p)["code"]=="NOT_AUTHORIZED"
+        assert approve(app,sibling,sibling_preview)["code"]=="NOT_AUTHORIZED"
         assert invoke(app,new,"status")["latest"] is None
         assert invoke(app,new,"resume",turn_id=old_reply["turn_id"])["code"]=="NOT_AUTHORIZED"
         with psycopg.connect(dsn,autocommit=True) as conn:
@@ -115,6 +117,8 @@ def test_authenticated_switch_exact_receipt_and_reconnect(dsn,local_dir):
         assert invoke(app,a,"status")["code"]=="NOT_AUTHORIZED"
         assert invoke(app,new,"status")["code"]=="NOT_AUTHORIZED"
         assert len(gateway.calls)==1
+        continued=message(app,final,text="Hello again",key="new-generation")
+        assert continued["type"]=="reply" and len(gateway.calls)==2
     finally:
         runtime.close()
 

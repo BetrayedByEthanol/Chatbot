@@ -338,7 +338,7 @@ class AdminWindow:
                         after(value.receipt)
                     if value.credential is not None:
                         self.show_issued(value.credential)
-                    if not self.closed:
+                    if not self.closed and (self.tabs.tab(self.tabs.select(),"text")=="Lifecycle" or epoch==self.epoch):
                         self.render(title,value.receipt,private=True,source="lifecycle")
                 elif isinstance(value,IssuedCredential):
                     # Only this one-time dialog receives the raw new bearer.

@@ -220,6 +220,9 @@ def test_native_window_does_not_disclose_late_private_read_or_stop_runtime(tmp_p
     finally:
         release.set()
         if window is not None:
+            # Failed assertions must not block headless CI on a modal
+            # close-warning while a synthetic request is still in flight.
+            window.busy=False
             window.close()
 
 
