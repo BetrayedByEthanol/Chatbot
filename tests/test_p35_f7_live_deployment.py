@@ -303,9 +303,18 @@ def test_f7_live_deployment(isolated_db):
     assert 2<=pairs<=20
     uid,iid,other=seed(dsn,two=True)
     foreign,foreign_iid=seed(dsn)
-    a=provision(dsn,uid,iid)
+    # Long target-host runs can exceed the normal one-hour fixture TTL.
+    # Issue explicitly bounded, synthetic-scope credentials through the
+    # existing trusted issuer; do not renew or extend a live user session.
+    if os.environ.get("P35_F7_TREE_SAMPLE")=="1":
+        fixture_issuer=SessionIssuer(issuer_env(dsn,uid,iid))
+        a=fixture_issuer.issue_application(generation=1,ttl_seconds=86400)
+        meta=Inspector(dsn,fixture_issuer.issue_inspection(principal_id=str(uuid4()),
+            role="DEVELOPER",ttl_seconds=86400).token,iid)
+    else:
+        a=provision(dsn,uid,iid)
+        meta=Inspector(dsn,credential(dsn,uid,iid).token,iid)
     foreign_cred=provision(dsn,foreign,foreign_iid)
-    meta=Inspector(dsn,credential(dsn,uid,iid).token,iid)
     inactive=Inspector(dsn,credential(dsn,uid,other).token,other)
     config=ConfigurationAdmin(config_env(dsn,uid,iid))
     provider=ProviderConfig(provider_id=uuid4(),kind="OLLAMA",endpoint="http://127.0.0.1:11434",timeout_seconds=180)

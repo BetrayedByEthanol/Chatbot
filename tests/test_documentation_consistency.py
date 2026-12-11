@@ -274,3 +274,14 @@ def test_phase35_f7_ledger_covers_each_gate_and_supplemental_story():
                 assert (path.parent/unquote(link)).resolve().exists(),(path.name,link)
     for path in (ROADMAP,DOCS/"phase3-5-plan.md",DOCS/"phase3-5-user-stories.md"):
         assert "(p35-f7-consolidated-acceptance.md)" in _text(path)
+
+
+def test_phase35_f7a_protocol_and_runbook_links_are_explicit():
+    path=DOCS/"p35-f7a-target-host-validation.md"
+    content=_text(path)
+    assert "target-host evidence NOT RUN" in content
+    for link in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)",content,re.M):
+        if ":" not in link:
+            assert (path.parent/unquote(link)).resolve().exists(),(path.name,link)
+    for entry in ("p35-f7-consolidated-acceptance.md","phase3-5-plan.md","phase3-5-user-stories.md"):
+        assert "(p35-f7a-target-host-validation.md)" in _text(DOCS/entry)

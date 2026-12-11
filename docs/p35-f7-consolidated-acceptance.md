@@ -81,3 +81,7 @@ The bounded implementation work is not formal closure. Reopen only concrete fail
 ## 6. Review sequence
 
 Merge only after exact candidate Phase 0/1 successful and F7 artifact inspection. Record actual candidate/checkout SHA, results, skips and missing evidence separately in a follow-up acceptance ledger; merge of this harness is not acceptance of its results. Collect target-host performance protocol/evidence and authorized cloud probe or obtain explicit local-only decision, resolve the residual P0 criteria, then seek operator formal acceptance. Do not proceed to P4-F expansion while F7 remains open/blocked. Rollback: this increment changes tests, workflow and documentation only; no runtime or migration changes.
+
+## 7. Merged F7 and F7a continuation (11 December 2026)
+
+PR #271 merged on `4caee746b300936176c40c1022aeb04344945468`; reviewed head `feb6260ac0fbabd950df63ac4586097afa89a117`. Phase 0 48749784396 and Phase 1 48749784279 passed. Actual F7 ZIP artifact 16503092976 inspected (all nine integrated checks PASS, 1 JUnit test with no failure/error/skip). This supersedes historical NOT RUN entries only for the bounded CI scenario, not the formal gate statuses. [F7a target-host validation](p35-f7a-target-host-validation.md) records the verified artifact, explicit protocol and operator runbook. Target evidence, full E5 measurement semantics, manual target deployment and cloud/admin residuals remain open. No formal phase promotion.

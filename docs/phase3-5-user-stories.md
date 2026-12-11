@@ -336,3 +336,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F7 candidate evidence
 
 [F7 consolidated acceptance and residual ledger](p35-f7-consolidated-acceptance.md) verifies merged F6c CI evidence and adds isolated live deployment and per-gate evidence collection. No formal phase or canonical promotion; E1–E7 remain controlling.
+
+### F7a target-host continuation
+
+PR #271 passed both CI gates and its actual deployment artifact was inspected. [F7a target-host validation](p35-f7a-target-host-validation.md) provides the operator protocol and threshold runner for US-151/156/159/162. Bounded CI evidence is verified; actual target run, manual deployment, full E5 scope and independent cloud/administrative residuals remain open. No formal promotion.
