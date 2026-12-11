@@ -22,7 +22,7 @@ psycopg=pytest.importorskip("psycopg")
 
 from persona_agent.local_transport import control,application_request,LocalUnavailable
 from persona_agent.local_runtime import _lock,service_environment
-from persona_agent.local_admin_core import Inspector,UserAdmin,ConfigurationAdmin
+from persona_agent.local_admin_core import Inspector,UserAdmin,ConfigurationAdmin,SessionIssuer
 from persona_agent.model_registry_contracts import ProviderConfig,ModelProfile,RegistrySpec,RoutingPolicy
 from persona_agent.budget_contracts import BudgetSpec,BudgetRule
 from persona_agent.runtime import PermissionDenied
@@ -32,7 +32,9 @@ from test_phase1_conversation import seed,call,actor
 from test_mvp07a_application import provision
 from test_p35_f2a_developer_cli import credential
 from test_p35_f1_inspection import snapshot
-from test_p35_f6b_local_admin_integration import config_env
+from test_p35_f6b_local_admin_integration import config_env,issuer_env
+from test_p35_f5d_private_admin import saved_memory
+from test_phase0_operations import pool,cmd,enqueue,operation
 from test_p35_f3b_runtime_routing import dispatch_rows
 from test_phase1_tools import incoming,configure_tool_pool
 
@@ -252,6 +254,8 @@ def test_f7_live_deployment(isolated_db):
             with pytest.raises(PermissionDenied):
                 meta.read("memory",private=True)
             assert request(directory,foreign_cred,"status")["latest"] is None
+            with pytest.raises(PermissionDenied):
+                Inspector(dsn,meta.token,other).read("instance")
             assert snapshot(dsn,uid)==before
             user=UserAdmin(directory,a.token)
             goal=uuid4()
@@ -274,6 +278,8 @@ def test_f7_live_deployment(isolated_db):
             reply=request(directory,a,"message",**msg)
             assert reply["type"]=="reply" and reply["model_id"]==model and reply["text"].strip()
             assert reply["delivery_status"]=="GENERATED"
+            assert request(directory,foreign_cred,"resume",turn_id=reply["turn_id"])["code"]=="NOT_AUTHORIZED"
+            assert request(directory,foreign_cred,"ack",response_id=reply["response_id"])["code"]=="NOT_AUTHORIZED"
             assert request(directory,a,"status")["latest"]["response_id"]==reply["response_id"]
             rows=dispatch_rows(dsn,uid,iid)
             assert len(rows)==1 and rows[0]["output_tokens_reported"]>0
@@ -293,6 +299,41 @@ def test_f7_live_deployment(isolated_db):
             assert trace["token_usage"]["output_tokens_reported"]>0
             wait_until(lambda:meta.read("diagnostics")["records"])
             report["gates"]["real_model_and_restart"]="PASS"
+            stage="consent_and_cancellation"
+            # Independent trusted fixture source; not a fabricated user turn
+            # inserted by an administrative action.
+            _,saved=saved_memory(dsn,uid,iid,uuid4())
+            user.read("health")
+            principal=uuid4()
+            user.prepare_consent(str(principal),"OBSERVER","MEMORY",300)
+            grant=user.consent(confirmed=True)
+            assert grant["type"]=="inspection_consent"
+            issuer=SessionIssuer(issuer_env(dsn,uid,iid))
+            private=issuer.issue_inspection(principal_id=str(principal),role="OBSERVER",ttl_seconds=120,
+                content_scope="MEMORY",grant_id=grant["grant_id"])
+            private_view=Inspector(dsn,private.token,iid)
+            assert private_view.read("memory",private=True)["records"][0]["content"]["value_text"]=="tea"
+            user.prepare("RETRACT_MEMORY",{"target_id":str(saved.memory_id),"expected_version":1})
+            retracted=user.approve(confirmed=True)
+            assert retracted["result_status"]=="RETRACTED" and not retracted["erasure_confirmed"]
+            assert private_view.read("memory",private=True)["records"][0]["content"] is None
+            user.discard()
+            assert user.revoke_consent(grant["grant_id"],confirmed=True)["type"]=="inspection_consent_revoked"
+            user.discard_consent()
+            with pytest.raises(PermissionDenied):
+                private_view.read("memory",private=True)
+            # The text worker only claims the registered text tool, not this
+            # generic test operation. Cancellation still goes through P0.
+            resource=pool(dsn)
+            op=cmd(iid,resource)
+            enqueue(dsn,uid,op)
+            user.prepare("CANCEL_OPERATION",{"target_id":str(op.operation_id),"expected_version":0})
+            result=user.approve(confirmed=True)
+            assert result["result_status"]=="CANCELLED" and result["operation_stop_confirmed"]
+            assert user.receipt()==result
+            assert operation(dsn,op.operation_id)[0]=="CANCELLED"
+            user.discard()
+            report["gates"]["consent_and_cancellation"]="PASS"
             stage="worker_recovery"
             command(directory,"stop",on)
             # Tool admission is a trusted existing owner ingress; the
@@ -343,6 +384,13 @@ def test_f7_live_deployment(isolated_db):
             stage="budget_and_lifecycle"
             command(directory,"start",on)
             wait_until(lambda:ready(directory))
+            # Verify distinct summary policy selects the intended real local
+            # profile with synthetic data. This is a probe, not summary work.
+            from persona_agent.model_probe import probe_model
+            from persona_agent.model_registry_contracts import Workload
+            from test_p35_f3a_model_registry import operator
+            probe=call(dsn,probe_model,operator(uid),iid,workload=Workload.SHORT_SUMMARY)
+            assert probe.outcome=="SUCCESS" and probe.profile_id==summary.profile_id
             config.prepare("REPLACE_BUDGETS",BudgetSpec(rules=(BudgetRule(scope="INSTANCE",target_id=iid,
                 metric="REQUESTS",window_seconds=2678400,hard_limit=0),)).model_dump(mode="json"),1)
             assert config.apply(confirmed=True)["owner_revision"]==2

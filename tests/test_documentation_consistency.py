@@ -260,3 +260,17 @@ def test_phase35_supplemental_stories_and_exit_gate_stay_separate():
         assert "(p35-f3b-runtime-routing.md)" in _text(path)
         assert "(p35-f3c-validation-closure.md)" in _text(path)
         assert "(p35-f4a-inference-accounting.md)" in _text(path)
+
+
+def test_phase35_f7_ledger_covers_each_gate_and_supplemental_story():
+    ledger=DOCS/"p35-f7-consolidated-acceptance.md"
+    content=_text(ledger)
+    assert re.findall(r"^\| E([1-7]) [^|]+\|",content,re.M)==list("1234567")
+    assert re.findall(r"^\| (1[456]\d) \|",content,re.M)==[str(i) for i in range(145,163)]
+    assert "formal exit BLOCKED / OPEN" in content
+    for path in (ledger,DOCS/"phase3-5-plan.md",DOCS/"phase3-5-user-stories.md"):
+        for link in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)",_text(path)):
+            if ":" not in link:
+                assert (path.parent/unquote(link)).resolve().exists(),(path.name,link)
+    for path in (ROADMAP,DOCS/"phase3-5-plan.md",DOCS/"phase3-5-user-stories.md"):
+        assert "(p35-f7-consolidated-acceptance.md)" in _text(path)
