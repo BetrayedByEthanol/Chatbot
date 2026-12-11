@@ -623,10 +623,13 @@ class AdminWindow:
         self.user_view=self.tk.StringVar(value="health")
         self.user_target=self.tk.StringVar()
         self.user_kind=self.tk.StringVar(value="OPERATION")
+        self.user_grant_cursor=None
+        self.user_grant_client=None
         self.row(tab,"Read",self.user_view,choices=("health","goals","arbitrations","goal-detail","target","status"))
         self.row(tab,"Target kind",self.user_kind,choices=TARGET_KINDS)
         self.row(tab,"Target UUID",self.user_target)
-        self.bar(tab,[("Read",self.user_read),("Use selected record",self.use_record)])
+        self.bar(tab,[("Read",self.user_read),("Next grant page",lambda:self.user_read(True)),
+                      ("Use selected record",self.use_record)])
         self.ttk.Separator(tab).pack(fill="x",pady=6)
         self.action=self.tk.StringVar(value="SET_STATUS")
         picker=self.row(tab,"Action",self.action,choices=USER_ACTIONS)
@@ -655,13 +658,23 @@ class AdminWindow:
             self.field_vars[name]=var
             self.row(self.form,name+(" (optional)" if kind.startswith("optional") else ""),var,choices=choices)
 
-    def user_read(self):
+    def user_read(self,next_grants=False):
         user=self.require_user()
         view,target,kind=self.user_view.get(),self.user_target.get().strip(),self.user_kind.get()
+        cursor=None
+        if next_grants:
+            if view!="health" or self.user_grant_client is not user or self.user_grant_cursor is None:
+                raise ClientError("No next Procedure grant page for this credential.")
+            cursor=self.user_grant_cursor
         def received(value):
             if value.get("type")=="operational_admin_health":
                 self.user_scope.set("Application scope: "+value["instance_id"]+" • generation "+str(value["generation"]))
-        self.job("User read: "+view,lambda:user.read(view,target=target,kind=kind),after=received,source="user",private=True)
+                self.user_grant_client=user
+                self.user_grant_cursor=value.get("procedure_grants",{}).get("next_after")
+            elif view=="health":
+                self.user_grant_cursor=None
+        self.job("User read: "+view,lambda:user.read(view,target=target,kind=kind,after_grant=cursor),
+                 after=received,source="user",private=True)
 
     def use_record(self):
         selected=self.tree.selection()

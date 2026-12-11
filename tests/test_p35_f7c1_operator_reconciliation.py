@@ -91,3 +91,36 @@ def test_trusted_operator_exact_reconciliation_retains_scope_and_releases_only_a
         assert row[3]["evidence_semantics"]=="OPERATOR_ATTESTED"
         with pytest.raises(psycopg.Error):
             conn.execute("DELETE FROM operator_reconciliation_receipts WHERE operation_id=%s",(ext.operation_id,))
+
+
+def test_reconciliation_page_is_scoped_and_versioned(dsn):
+    uid,iid=seed(dsn)
+    foreign,other=seed(dsn)
+    auth=LocalConfigurationAuthority(uid,iid,uuid4())
+    app=AuthenticatedTextApplication(dsn,FakeGateway())
+    key=pool(dsn,capacity=4)
+    ids=[]
+    for owner,instance in ((uid,iid),(uid,iid),(foreign,other)):
+        cred=provision(dsn,owner,instance)
+        ext=cmd(instance,key,effect=EffectClass.EXTERNAL)
+        enqueue(dsn,owner,ext)
+        lease=claim(dsn)
+        assert lease.operation_id==ext.operation_id
+        call(dsn,mark_external_dispatched,lease)
+        version=invoke(app,cred,"operational_admin_read",kind="OPERATION",target_id=str(ext.operation_id))["target"]["version"]
+        assert approve(app,cred,preview(app,cred,change("CANCEL_OPERATION",ext.operation_id,version)))["result_status"]=="OUTCOME_UNKNOWN"
+        if owner==uid:
+            ids.append(str(ext.operation_id))
+    first=call(dsn,list_unknown,auth,limit=1)
+    second=call(dsn,list_unknown,auth,limit=1,after=UUID(first["next_after"]))
+    assert [first["records"][0]["operation_id"],second["records"][0]["operation_id"]]==sorted(ids)
+    assert second["next_after"] is None
+    # Test fixture must not leave the global shared pool quarantined.
+    for owner,instance in ((uid,iid),(foreign,other)):
+        scope=LocalConfigurationAuthority(owner,instance,uuid4())
+        for row in call(dsn,list_unknown,scope)["records"]:
+            command=ReconcileChange(request_id=uuid4(),operation_id=UUID(row["operation_id"]),
+                expected_version=row["version"],outcome="FAILED",evidence_id=uuid4())
+            draft=call(dsn,preview_reconciliation,scope,command)
+            assert call(dsn,apply_reconciliation,scope,command,
+                        confirmed_sha256=draft["approval_sha256"])["result_status"]=="FAILED"

@@ -87,6 +87,7 @@ class ReadOperationalReceipt(Contract):
 class ReadOperationalHealth(Contract):
     action: Literal["operational_admin_health"]
     limit: int=Field(default=50,ge=1,le=100,strict=True)
+    after_grant: UUID|None=None
 
 
 class ReadOperationalTarget(Contract):

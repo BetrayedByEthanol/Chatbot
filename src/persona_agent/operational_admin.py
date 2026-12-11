@@ -250,7 +250,7 @@ def _approve(cur,identity,request):
     return _receipt(cur,identity,committed)
 
 
-def _health(cur,identity,limit):
+def _health(cur,identity,limit,after_grant=None):
     scope=_scope(identity)
     cur.execute("""SELECT status,count(*) AS count FROM operations
                    WHERE user_id=%s AND instance_id=%s GROUP BY status ORDER BY status""",scope)
@@ -276,7 +276,8 @@ def _health(cur,identity,limit):
                    WHERE p.user_id=%s AND p.instance_id=%s ORDER BY p.background_epoch DESC LIMIT 1""",scope)
     preparation=cur.fetchone()
     cur.execute(_GRANT_SELECT+""" AND a.state='AUTHORIZED'
-                ORDER BY a.created_at DESC,a.operation_id LIMIT %s""",(*scope,limit+1))
+                AND (%s::uuid IS NULL OR a.operation_id>%s)
+                ORDER BY a.operation_id LIMIT %s""",(*scope,after_grant,after_grant,limit+1))
     grants=cur.fetchall()
     return {"type":"operational_admin_health","instance_id":str(identity.instance_id),
             "mode":"FOREGROUND","generation":identity.generation,"operation_counts":counts,
@@ -291,7 +292,8 @@ def _health(cur,identity,limit):
                 "dispatch_authorized":False} for v in CAPABILITIES.values()],
             "managed_capability_policy":[_public(policy_view(cur,*scope,name)) for name in MANAGED_CAPABILITIES],
             "persona_configuration":_public(_target(cur,identity,"PERSONA",identity.instance_id)),
-            "procedure_grants":{"records":[_public(g) for g in grants[:limit]],"truncated":len(grants)>limit},
+            "procedure_grants":{"records":[_public(g) for g in grants[:limit]],"truncated":len(grants)>limit,
+                "next_after":str(grants[limit-1]["target_id"]) if len(grants)>limit else None},
             "semantics":"Scoped stored metadata; no worker probe, global pool usage or admission grant."}
 
 
@@ -321,7 +323,7 @@ def _read_only(connection,identity,request):
         cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         cur.execute("SET LOCAL lock_timeout='2s'")
         cur.execute("SET LOCAL statement_timeout='5s'")
-        result=(_health(cur,identity,request.limit) if request.action=="operational_admin_health"
+        result=(_health(cur,identity,request.limit,request.after_grant) if request.action=="operational_admin_health"
                 else _read(cur,identity,request))
     # Ingress authenticated the exact identity. Recheck at disclosure, in a
     # fresh short transaction, not the old read snapshot. A concurrent switch

@@ -124,3 +124,21 @@ def test_withdraw_claimed_grant_fences_completion_without_claiming_physical_stop
     call(dsn,acknowledge_cancel,lease)
     assert operation_row(dsn,cmd.operation_id)[0]=="CANCELLED"
     assert call(dsn,reconcile_agent_step,platform(uid),cmd.operation_id).resolution=="INVALIDATED"
+
+
+def test_withdraw_queued_grant_prevents_claim_and_keeps_other_grant_eligible(dsn):
+    uid,iid,conv,goal,task,run=staged(dsn)
+    command=authorization(dsn,uid,iid,conv,run)
+    call(dsn,schedule_agent_step,actor(uid),command)
+    cred=provision(dsn,uid,iid,conversation_id=conv)
+    app=AuthenticatedTextApplication(dsn,FakeGateway())
+    p=preview(app,cred,change("REVOKE_PROCEDURE_GRANT",command.operation_id,1))
+    assert approve(app,cred,p)["result_status"]=="INVALIDATED"
+    assert call(dsn,claim_operation,worker_id="f7c-revoked-queued",capabilities=(SLOW_TOOL,),
+               operation_types=(PROCEDURE_AGENT_OPERATION,)) is None
+    target=read(app,cred,"OPERATION",command.operation_id)["target"]
+    assert approve(app,cred,preview(app,cred,change("CANCEL_OPERATION",command.operation_id,
+        target["version"])))["result_status"]=="CANCELLED"
+    fresh=authorization(dsn,uid,iid,conv,run)
+    assert call(dsn,schedule_agent_step,actor(uid),fresh).status.value=="QUEUED"
+    assert call(dsn,run_one_agent_step,worker_id="f7c-next-grant").operation_id==fresh.operation_id

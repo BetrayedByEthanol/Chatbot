@@ -196,8 +196,11 @@ class UserAdmin:
         validated=ApplicationEnvelope.model_validate({"token":self._token,"request":request})
         return self._send(validated.request.model_dump(mode="json"))
 
-    def read(self,view,*,target="",kind="OPERATION"):
-        requests={"status":{"action":"status"},"health":{"action":"operational_admin_health","limit":50},
+    def read(self,view,*,target="",kind="OPERATION",after_grant=None):
+        if after_grant is not None and view!="health":
+            raise ClientError("Procedure grant cursor requires the health view.")
+        requests={"status":{"action":"status"},"health":{"action":"operational_admin_health","limit":50,
+            "after_grant":str(UUID(str(after_grant))) if after_grant else None},
             "goals":{"action":"goal_admin_list","limit":50},
             "arbitrations":{"action":"goal_admin_arbitrations","resolved_limit":16}}
         if view=="goal-detail":
