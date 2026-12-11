@@ -189,6 +189,9 @@ class AuthenticatedTextApplication:
                                       "operational_admin_receipt","operational_admin_health","operational_admin_read"):
                     from .operational_admin import handle_operational_admin
                     return handle_operational_admin(conn,envelope.token.get_secret_value(),request)
+                if request.action in ("lifecycle_list","lifecycle_preview","lifecycle_approve","lifecycle_receipt"):
+                    from .lifecycle_admin import handle_lifecycle
+                    return handle_lifecycle(conn,envelope.token.get_secret_value(),request)
                 identity=authenticate_application(conn,envelope.token.get_secret_value())
                 observe(DiagnosticCode.SESSION_AUTHENTICATED,severity=Severity.DEBUG)
                 actor=identity.actor
