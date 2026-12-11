@@ -10,7 +10,7 @@ from persona_agent.conversation_contracts import ModelReply,StaleConversation,In
 from persona_agent.runtime import PermissionDenied,VersionConflict,IdempotencyConflict
 from persona_agent.local_admin_core import PersonaRoleAdmin,ClientError
 from test_phase1_conversation import seed,actor,call,command,FakeGateway
-from test_phase4_preparation import enter,tick,advance_to_readiness
+from test_phase4_preparation import enter,tick,advance_to_readiness,seed as seed_background
 from persona_agent.persona_role import epoch_role_current
 
 def authority(dsn,user,instance):
@@ -111,7 +111,7 @@ def test_delivered_history_and_budget_fallback(dsn):
         call(dsn,prepare_text_context,actor(uid),latest.turn_id,max_context_chars=512)
 
 def test_old_background_readiness_retired(dsn):
-    uid,iid=seed(dsn)
+    uid,iid,_=seed_background(dsn)
     auth=authority(dsn,uid,iid)
     enter(dsn,uid,iid)
     assert tick(dsn,uid,iid).stage=="CRITICAL_PENDING"
@@ -121,6 +121,8 @@ def test_old_background_readiness_retired(dsn):
     with psycopg.connect(dsn,autocommit=True) as conn:
         with conn.transaction(),conn.cursor(row_factory=dict_row) as cur:
             assert not epoch_role_current(cur,uid,iid,1)
+    from persona_agent.background_coordinator import run_preparation_scan
+    assert any(p.stage=="BLOCKED" for p in call(dsn,run_preparation_scan,limit=128))
     assert tick(dsn,uid,iid).stage=="BLOCKED"
     with psycopg.connect(dsn,autocommit=True) as conn:
         assert conn.execute("SELECT role_revision FROM background_preparation_epochs WHERE user_id=%s",(uid,)).fetchone()==(0,)
@@ -140,3 +142,4 @@ def test_native_role_client_requires_separate_authority_and_confirmation(dsn):
         admin.apply()
     assert admin.apply(confirmed=True)["revision"]==1
     assert admin.receipt()["current_revision"]==1
+    assert admin.read()["spec"]["role"]=="Garden coach"

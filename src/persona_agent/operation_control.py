@@ -889,6 +889,12 @@ def reap_stale_operations(connection: Connection, *, limit: int=100) -> int:
                     and row["claimed_at"]+timedelta(
                         seconds=row["timeout_seconds"])<=now
                 )
+                # A retired role prevents future dispatch/commit immediately,
+                # but is not evidence that a live provider call has stopped.
+                # Only after expiry may this recovery path retire that claim.
+                if (expired and not epoch_invalid and row["execution_policy"]!="FOREGROUND_ASYNC"):
+                    from .persona_role import epoch_role_current
+                    epoch_invalid=not epoch_role_current(cursor,row["user_id"],row["instance_id"],row["background_epoch"])
                 deadline_passed=row["deadline"] is not None and row["deadline"]<=now
                 input_invalid=False
                 # Registered P2 deliberately has operations.deadline=NULL.
@@ -1024,6 +1030,12 @@ def reap_stale_operations(connection: Connection, *, limit: int=100) -> int:
                         AND o.background_epoch IS NOT NULL
                         AND (s.mode IS DISTINCT FROM 'BACKGROUND'
                              OR s.background_epoch IS DISTINCT FROM o.background_epoch))
+                    OR (o.execution_policy<>'FOREGROUND_ASYNC' AND s.mode='BACKGROUND'
+                        AND s.background_epoch=o.background_epoch AND EXISTS (
+                            SELECT 1 FROM persona_definitions p WHERE p.id=i.persona_id
+                              AND p.role_revision<>COALESCE((SELECT e.role_revision FROM background_preparation_epochs e
+                                  WHERE e.user_id=o.user_id AND e.instance_id=o.instance_id
+                                    AND e.background_epoch=o.background_epoch),0)))
                   )
                 ORDER BY o.created_at,o.operation_id LIMIT %s
                 """,(limit-processed,),
@@ -1073,6 +1085,11 @@ def reap_stale_operations(connection: Connection, *, limit: int=100) -> int:
                             and (selected is None or selected["mode"]!="BACKGROUND"
                                  or selected["background_epoch"]!=row["background_epoch"])
                         )
+                    if (not epoch_invalid and row["execution_policy"]!="FOREGROUND_ASYNC"
+                            and selected is not None and selected["mode"]=="BACKGROUND"
+                            and selected["background_epoch"]==row["background_epoch"]):
+                        from .persona_role import epoch_role_current
+                        epoch_invalid=not epoch_role_current(cursor,row["user_id"],row["instance_id"],row["background_epoch"])
                     deadline_passed=row["deadline"] is not None and row["deadline"]<=now
                     exhausted=row["attempt_count"]>=row["max_attempts"]
                     input_invalid=False

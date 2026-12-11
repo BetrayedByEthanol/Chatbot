@@ -53,10 +53,11 @@ def _timeouts(cur):
 
 def _view(cur,state):
     cur.execute("SELECT count(*) AS n FROM persona_instances WHERE persona_id=%s",(state["persona_id"],))
+    count=cur.fetchone()["n"]
     return {"scope":"SHARED_PERSONA_DEFINITION","persona_id":str(state["persona_id"]),
             "stable_key":state["stable_key"],"revision":state["role_revision"],
             "spec":role_spec(cur,state).model_dump(mode="json"),
-            "affected_instance_count":cur.fetchone()["n"],
+            "affected_instance_count":count,
             "execution_authorized":False,"selection_changed":False}
 
 

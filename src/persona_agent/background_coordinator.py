@@ -312,8 +312,11 @@ def run_preparation_scan(connection: Connection, *, limit: int = 32
                 AND s.generation=e.selection_generation
                 AND s.background_epoch=e.background_epoch
                 AND s.mode='BACKGROUND'
+               JOIN persona_instances i ON i.user_id=e.user_id AND i.id=e.instance_id
+               JOIN persona_definitions p ON p.id=i.persona_id
                WHERE e.status='PENDING'
-                 AND e.preparation_stage IN ('SUMMARIZE','EVALUATE','CRITICAL_PENDING','ALIGNMENT_PENDING')
+                 AND (e.preparation_stage IN ('SUMMARIZE','EVALUATE','CRITICAL_PENDING','ALIGNMENT_PENDING')
+                      OR (e.preparation_stage='READY' AND e.role_revision<>p.role_revision))
                ORDER BY e.preparation_updated_at,e.user_id,e.background_epoch
                LIMIT %s""",
             (limit,),
