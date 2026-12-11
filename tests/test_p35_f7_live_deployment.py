@@ -18,7 +18,10 @@ import pytest
 
 pytestmark=pytest.mark.skipif(os.environ.get("P35_F7_RUN")!="1",
     reason="explicit isolated F7 live deployment run required")
-psycopg=pytest.importorskip("psycopg")
+if os.environ.get("P35_F7_RUN")=="1":
+    import psycopg  # Explicit live acceptance must not silently skip.
+else:
+    psycopg=pytest.importorskip("psycopg")
 
 from persona_agent.local_transport import control,application_request,LocalUnavailable
 from persona_agent.local_runtime import _lock,service_environment
@@ -75,7 +78,8 @@ def isolated_db():
 
 def environment(dsn,uid,iid,*,diagnostics):
     # Minimal service environment, not arbitrary developer/provider overrides.
-    env={k:v for k,v in os.environ.items() if not k.startswith(("PERSONA_","OPENAI_","OLLAMA_"))}
+    env={k:v for k,v in os.environ.items() if not k.startswith(("PERSONA_","OPENAI_","OLLAMA_","P35_F7_","P2F34_"))
+         and k not in ("TEST_DATABASE_URL","ACCEPTANCE_DATABASE_URL")}
     env.update(PERSONA_APPLICATION_DSN=dsn,PERSONA_MODEL_ROUTING="registry",
                PERSONA_LOCAL_WORKERS="text",PERSONA_DIAGNOSTIC_LEVEL="DEBUG" if diagnostics else "ERROR")
     if diagnostics:
@@ -138,7 +142,8 @@ def sample(directory,dsn,uid,iid,meta):
     assert row["status"]=="SUCCEEDED" and row["owner_result_id"]==reply["response_id"]
     assert row["priority_class"]=="P0" and row["usage_version"]==1
     assert row["output_tokens_reported"] is not None and row["output_tokens_reported"]>0
-    assert text not in repr(trace) and cred.token not in repr(trace)
+    if text in repr(trace) or cred.token in repr(trace):
+        pytest.fail("trace disclosure regression",pytrace=False)
     return {"response_ms":elapsed,"output_ready_ms":trace["turn"]["output_ready_ms"],
             "provider_ms":row["invocation_duration_ms"],"runtime_rss_kib":rss_kib(directory),
             "input_tokens":row["input_tokens_reported"],"output_tokens":row["output_tokens_reported"]}
@@ -206,7 +211,7 @@ def test_f7_live_deployment(isolated_db):
     meta=Inspector(dsn,credential(dsn,uid,iid).token,iid)
     inactive=Inspector(dsn,credential(dsn,uid,other).token,other)
     config=ConfigurationAdmin(config_env(dsn,uid,iid))
-    provider=ProviderConfig(provider_id=uuid4(),kind="OLLAMA",endpoint="http://127.0.0.1:11434")
+    provider=ProviderConfig(provider_id=uuid4(),kind="OLLAMA",endpoint="http://127.0.0.1:11434",timeout_seconds=180)
     profile=ModelProfile(profile_id=uuid4(),provider_id=provider.provider_id,model=model,
                          capabilities=("TEXT",),allowed_workloads=("CONVERSATION",),
                          max_context_chars=48000,max_output_tokens=96)
@@ -437,6 +442,13 @@ def test_f7_live_deployment(isolated_db):
                     os.close(fd)
                 else:
                     command(directory,"stop",on,force=True)
+                report["gates"]["cleanup"]="PASS"
+            except BaseException:
+                report["gates"]["cleanup"]="FAIL"
+                if report["passed"]:
+                    stage="cleanup"
+                report["passed"]=False
+                raise
             finally:
                 if not report["passed"]:
                     report["failed_stage"]=stage
