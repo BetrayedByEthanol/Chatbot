@@ -177,7 +177,8 @@ class TreeSamples:
         self.identity=start_time(self.pid)
         self.stop=threading.Event()
         self.result={"runtime_tree_peak_rss_kib":None,"runtime_tree_samples":0,
-                     "runtime_tree_max_processes":0,"runtime_tree_read_errors":0}
+                     "runtime_tree_max_processes":0,"runtime_tree_min_processes":None,
+                     "runtime_tree_read_errors":0}
     def once(self):
         r=self.result
         try:
@@ -185,6 +186,7 @@ class TreeSamples:
             r["runtime_tree_samples"]+=1
             r["runtime_tree_peak_rss_kib"]=max(rss,r["runtime_tree_peak_rss_kib"] or 0)
             r["runtime_tree_max_processes"]=max(count,r["runtime_tree_max_processes"])
+            r["runtime_tree_min_processes"]=count if r["runtime_tree_min_processes"] is None else min(count,r["runtime_tree_min_processes"])
         except (OSError,ValueError,KeyError,IndexError):
             r["runtime_tree_read_errors"]+=1
     def loop(self):

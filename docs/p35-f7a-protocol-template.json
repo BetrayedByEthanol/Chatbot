@@ -1,6 +1,7 @@
 {
   "schema": "p35-f7a-protocol-v1",
   "checkout_sha": null,
+  "hardware_sha256": null,
   "model": null,
   "model_digest": null,
   "pairs": 20,

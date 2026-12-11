@@ -39,8 +39,8 @@ def finite(value):
     return type(value) in (int,float) and math.isfinite(value)
 
 
-def read_json(path):
-    if path.stat().st_size>8*1024*1024:
+def parse_json(raw):
+    if len(raw)>8*1024*1024:
         raise Rejected("Evidence or protocol exceeds size bound.")
     def pairs(items):
         result={}
@@ -49,8 +49,21 @@ def read_json(path):
                 raise Rejected("Duplicate JSON field.")
             result[key]=value
         return result
-    return json.loads(path.read_text(encoding="utf-8"),object_pairs_hook=pairs,
-                      parse_constant=lambda _: (_ for _ in ()).throw(Rejected("Non-finite JSON.")))
+    def nonfinite(_):
+        raise Rejected("Non-finite JSON.")
+    return json.loads(raw,object_pairs_hook=pairs,parse_constant=nonfinite)
+
+
+def read_bytes(path):
+    with path.open("rb") as source:
+        raw=source.read(8*1024*1024+1)
+    if len(raw)>8*1024*1024:
+        raise Rejected("Evidence or protocol exceeds size bound.")
+    return raw
+
+
+def read_json(path):
+    return parse_json(read_bytes(path))
 
 
 def digest(raw):
@@ -58,13 +71,13 @@ def digest(raw):
 
 
 def protocol(value):
-    fields={"schema","checkout_sha","model","model_digest","pairs","min_overlap_pairs",
+    fields={"schema","checkout_sha","hardware_sha256","model","model_digest","pairs","min_overlap_pairs",
             "min_cognitive_commits","device_mode","limits"}
     if type(value) is not dict or set(value)!=fields or value["schema"]!="p35-f7a-protocol-v1":
         raise Rejected("Protocol fields/schema do not match.")
-    for key,pattern in (("checkout_sha",SHA),("model",MODEL),("model_digest",HEX64)):
+    for key,pattern in (("checkout_sha",SHA),("hardware_sha256",HEX64),("model",MODEL),("model_digest",HEX64)):
         if not isinstance(value[key],str) or not pattern.fullmatch(value[key]):
-            raise Rejected("Set the exact checkout, installed model and model digest.")
+            raise Rejected("Set exact checkout, hardware fingerprint, installed model and model digest.")
     n=value["pairs"]
     # F7 supports at most 20 pairs; smaller CI smoke runs are not target runs.
     if type(n) is not int or n!=20:
@@ -143,7 +156,7 @@ def evaluate(p,live,contention,host,*,returncodes,identity_matches):
           commits,p["min_cognitive_commits"])
     memory_complete=bool(all_live) and all(
         type(row.get("runtime_tree_samples")) is int and row["runtime_tree_samples"]>=2 and
-        type(row.get("runtime_tree_max_processes")) is int and row["runtime_tree_max_processes"]>=2 and
+        type(row.get("runtime_tree_min_processes")) is int and row["runtime_tree_min_processes"]>=2 and
         row.get("runtime_tree_read_errors")==0 for row in all_live)
     check("runtime_memory_coverage",True if memory_complete else None)
     def max_of(values):
@@ -247,10 +260,16 @@ def inventory(model):
     cpu=next((line.partition(":")[2].strip()[:160] for line in Path("/proc/cpuinfo").read_text().splitlines()
               if line.startswith("model name")),"NOT_RECORDED")
     total,_=ram()
+    gpu_rows=gpus()
+    hardware={"machine":platform.machine(),"cpu_model":cpu,"logical_cpus":os.cpu_count(),
+              "available_cpus":len(os.sched_getaffinity(0)),"ram_total_mib":total,
+              "nvidia_devices":[{"name":row["name"],"total_mib":row["total_mib"]}
+                                for row in gpu_rows] if gpu_rows else None}
+    # Configuration fingerprint, not a unique machine ID or attestation.
+    fingerprint=digest(json.dumps(hardware,sort_keys=True,separators=(",",":")).encode())
     return {"checkout_sha":sha,"clean_checkout":clean,"model":model_identity(model),
-            "machine":platform.machine(),"kernel":platform.release(),"python":platform.python_version(),
-            "cpu_model":cpu,"logical_cpus":os.cpu_count(),"available_cpus":len(os.sched_getaffinity(0)),
-            "ram_total_mib":total,"nvidia_devices":gpus(),
+            **hardware,"hardware_sha256":fingerprint,"kernel":platform.release(),
+            "python":platform.python_version(),
             "migration_sha256":digest(b"".join(p.read_bytes() for p in sorted((ROOT/"migrations").glob("*.sql"))))}
 
 
@@ -326,10 +345,16 @@ def check_database(stack,dsn,prefix):
         raise Rejected("Database identity does not match local disposable scope.")
     if not conn.execute("SELECT pg_try_advisory_lock(730051,7)").fetchone()[0]:
         raise Rejected("Another F7a runner holds this database.")
-    if conn.execute("""SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n
-        ON n.oid=c.relnamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema')
-        AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
-        AND c.relkind IN ('r','p','v','m','S','f'))""").fetchone()[0]:
+    if conn.execute("""SELECT
+        EXISTS(SELECT 1 FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public')
+               AND nspname NOT LIKE 'pg_toast%' AND nspname NOT LIKE 'pg_temp_%')
+        OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                  WHERE n.nspname='public')
+        OR EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                  WHERE n.nspname='public')
+        OR EXISTS(SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
+                  WHERE n.nspname='public')
+        OR EXISTS(SELECT 1 FROM pg_extension WHERE extname<>'plpgsql')""").fetchone()[0]:
         raise Rejected("Database is not empty. Refusing migration or test execution.")
     return conn.execute("SHOW server_version").fetchone()[0]
 
@@ -351,19 +376,16 @@ def run_child(test,env):
 def run(args):
     if os.environ.get("GITHUB_ACTIONS")=="true":
         raise Rejected("Hosted CI is not a target-host operator run.")
-    p=protocol(read_json(args.protocol))
-    approved=digest(args.protocol.read_bytes())
+    raw=read_bytes(args.protocol)
+    p=protocol(parse_json(raw))
+    approved=digest(raw)
     if approved!=args.approve_sha256:
         raise Rejected("Approval hash differs from the exact protocol bytes.")
-    # Re-read with the digest-bound bytes, rather than allowing a changed
-    # protocol between parsing, hashing and saving.
-    raw=args.protocol.read_bytes()
-    if digest(raw)!=approved or json.loads(raw)!=p:
-        raise Rejected("Protocol changed during preflight.")
     before=inventory(p["model"])
     if (not before["clean_checkout"] or before["checkout_sha"]!=p["checkout_sha"] or
-        before["model"]["model_digest"]!=p["model_digest"]):
-        raise Rejected("Checkout/model identity differs from approved protocol.")
+        before["model"]["model_digest"]!=p["model_digest"] or
+        before["hardware_sha256"]!=p["hardware_sha256"]):
+        raise Rejected("Checkout/model/hardware differs from approved protocol.")
     if p["device_mode"]=="NVIDIA" and not before["nvidia_devices"]:
         raise Rejected("Approved NVIDIA sampling unavailable.")
     out=args.out_dir
@@ -371,10 +393,12 @@ def run(args):
         raise Rejected("Use a new absolute output directory outside the repository.")
     # Only new private evidence directories; never overwrite existing files.
     out.mkdir(mode=0o700,parents=False,exist_ok=False)
-    save(out/"approved-protocol.json",{"sha256":approved,"protocol":p})
+    with os.fdopen(os.open(out/"approved-protocol.json",os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"wb") as saved:
+        saved.write(raw)  # Preserve the exact bytes covered by the approval hash.
     report={"schema":"p35-f7a-target-v1","protocol_sha256":approved,"before":before,
             "returncodes":[],"full_phase_acceptance":False,"bounded_metrics_status":"BLOCKED"}
     stage="database_preflight"
+    sampler=None
     try:
         dsn=os.environ.get("P35_F7A_DEPLOY_DB")
         contention_dsn=os.environ.get("P35_F7A_CONTENTION_DB")
@@ -408,7 +432,9 @@ def run(args):
             after=inventory(p["model"])
             report["after"]=after
             matches=(after["clean_checkout"] and after["checkout_sha"]==before["checkout_sha"] and
-                     after["model"]==before["model"] and after["migration_sha256"]==before["migration_sha256"])
+                     after["model"]==before["model"] and after["migration_sha256"]==before["migration_sha256"] and
+                     after["hardware_sha256"]==before["hardware_sha256"] and
+                     after["kernel"]==before["kernel"] and after["python"]==before["python"])
             report.update(evaluate(p,read_json(live_path),read_json(cont_path),sampler.result,
                 returncodes=report["returncodes"],identity_matches=matches))
             if len(report["returncodes"])!=2 or any(report["returncodes"]):
@@ -418,6 +444,8 @@ def run(args):
         report["bounded_metrics_status"]="FAIL" if any(report["returncodes"]) else "BLOCKED"
         # No raw exception or DSN in console/report.
     finally:
+        if sampler is not None:
+            report["host_samples"]=sampler.result
         save(out/"target-report.json",report)
     print("Bounded target metrics: "+report["bounded_metrics_status"])
     if "failed_stage" in report:
@@ -444,9 +472,10 @@ def main(argv=None):
             print(json.dumps(inventory(args.model),indent=2,allow_nan=False))
             return 0
         if args.action=="validate-protocol":
-            p=protocol(read_json(args.protocol))
+            raw=read_bytes(args.protocol)
+            p=protocol(parse_json(raw))
             print(json.dumps(p,indent=2))
-            print("Approval SHA256: "+digest(args.protocol.read_bytes()))
+            print("Approval SHA256: "+digest(raw))
             return 0
         return run(args)
     except Rejected as exc:
