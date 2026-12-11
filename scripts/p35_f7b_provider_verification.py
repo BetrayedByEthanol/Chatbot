@@ -127,7 +127,8 @@ def evaluate(report):
     results=report.get("probes",[])
     profile=report.get("profile_id")
     provider=report.get("provider_id")
-    if len(rows)!=2 or len(results)!=2 or not profile or not provider:
+    if (len(rows)!=2 or len(results)!=2 or not profile or not provider
+        or report.get("probe_calls_started")!=2 or report.get("budget_reservation_count")!=2):
         return False
     if (report.get("private_route_denied") is not True or report.get("synthetic_route_exact") is not True
         or report.get("reference_revoked") is not True or report.get("scope_unchanged") is not True):
@@ -139,6 +140,7 @@ def evaluate(report):
             or row.get("source_id")!=probe_id or result.get("profile_id")!=profile
             or row.get("profile_id")!=profile or row.get("provider_id")!=provider
             or result.get("registry_revision")!=1 or row.get("registry_revision")!=1
+            or result.get("workload") is not None or row.get("workload") is not None
             or result.get("capability")!=capability or row.get("capability")!=capability
             or result.get("outcome")!="SUCCESS" or row.get("status")!="SUCCEEDED"
             or row.get("reason")!="COMPLETED" or row.get("source_kind")!="PROBE"
@@ -250,6 +252,9 @@ def verify(conn,model,key,report):
                     not current.spec.providers[0].enabled and ref.credential_id in current.spec.revoked_credentials)
             finally:
                 report["dispatches"]=audit_rows(conn,uid,iid)
+                report["budget_reservation_count"]=conn.execute("""SELECT count(*) FROM model_budget_reservations r
+                    JOIN model_dispatches d ON d.dispatch_id=r.dispatch_id
+                    WHERE d.user_id=%s AND d.instance_id=%s""",(uid,iid)).fetchone()[0]
                 report["scope_unchanged"]=conn.execute("""SELECT
                     NOT EXISTS(SELECT 1 FROM persona_selection WHERE user_id=%s)
                     AND NOT EXISTS(SELECT 1 FROM conversations WHERE user_id=%s)
