@@ -131,9 +131,9 @@ GOAL_ACTIONS=("CREATE_GOAL","SET_STATUS","SET_ARBITRATION")
 OPERATION_ACTIONS=("CANCEL_TASK","CANCEL_OPERATION","RESUME_OPERATION",
     "ENABLE_CAPABILITY","DISABLE_CAPABILITY","RETRACT_MEMORY",
     "CORRECT_MEMORY_FROM_TURN","REJECT_REFLECTION","DISMISS_AFFECT","REQUEST_MEMORY_ERASURE",
-    "RENAME_PERSONA","REVOKE_PROCEDURE_GRANT")
+    "RENAME_PERSONA","REVOKE_PROCEDURE_GRANT","REVOKE_RESEARCH_GRANT","REVOKE_SYNTHESIS_GRANT")
 USER_ACTIONS=GOAL_ACTIONS+OPERATION_ACTIONS
-TARGET_KINDS=("TASK","OPERATION","CAPABILITY","MEMORY","REFLECTION","AFFECT","PERSONA","PROCEDURE_GRANT")
+TARGET_KINDS=("TASK","OPERATION","CAPABILITY","MEMORY","REFLECTION","AFFECT","PERSONA","PROCEDURE_GRANT","RESEARCH_GRANT","SYNTHESIS_GRANT")
 
 
 def normalized_change(action,fields):
@@ -196,11 +196,12 @@ class UserAdmin:
         validated=ApplicationEnvelope.model_validate({"token":self._token,"request":request})
         return self._send(validated.request.model_dump(mode="json"))
 
-    def read(self,view,*,target="",kind="OPERATION",after_grant=None):
-        if after_grant is not None and view!="health":
-            raise ClientError("Procedure grant cursor requires the health view.")
+    def read(self,view,*,target="",kind="OPERATION",after_grant=None,after_research_grant=None):
+        if (after_grant is not None or after_research_grant is not None) and view!="health":
+            raise ClientError("Grant cursors require the health view.")
         requests={"status":{"action":"status"},"health":{"action":"operational_admin_health","limit":50,
-            "after_grant":str(UUID(str(after_grant))) if after_grant else None},
+            "after_grant":str(UUID(str(after_grant))) if after_grant else None,
+            "after_research_grant":after_research_grant},
             "goals":{"action":"goal_admin_list","limit":50},
             "arbitrations":{"action":"goal_admin_arbitrations","resolved_limit":16}}
         if view=="goal-detail":
