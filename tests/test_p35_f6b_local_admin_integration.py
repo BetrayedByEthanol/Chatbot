@@ -201,3 +201,37 @@ def test_credential_issuer_is_separate_and_revocation_user_scoped(dsn,local_dir)
         assert snapshot(dsn,uid)==before
     finally:
         runtime.close()
+
+
+def test_collected_diagnostic_pages_and_live_refresh(dsn):
+    from persona_agent.diagnostic_collection import collect_diagnostics
+    from persona_agent.diagnostics import (
+        DiagnosticBuffer,DiagnosticEvent,Severity,DiagnosticDomain,DiagnosticCode,
+        DiagnosticOutcome,DiagnosticReason,
+    )
+    from test_p35_f1_inspection import operator
+    uid,iid=seed(dsn)
+    meta=credential(dsn,uid,iid)
+    inspector=Inspector(dsn,meta.token,iid)
+    buffer=DiagnosticBuffer()
+    def collect(count):
+        for _ in range(count):
+            assert buffer.emit(DiagnosticEvent(uid,iid,uuid4(),Severity.INFO,
+                DiagnosticDomain.CONVERSATION,DiagnosticCode.DECISION,
+                DiagnosticOutcome.SUCCESS,DiagnosticReason.COMPLETED))
+        result=call(dsn,collect_diagnostics,operator(uid),iid,buffer,limit=200)
+        assert result.inserted==count
+    collect(105)
+    first=inspector.read("diagnostics")
+    second=inspector.read("diagnostics",after=first["next_after"])
+    third=inspector.read("diagnostics",after=second["next_after"])
+    assert [len(p["records"]) for p in (first,second,third)]==[50,50,5]
+    assert [p["has_more"] for p in (first,second,third)]==[True,True,False]
+    assert [row["collection_sequence"] for p in (first,second,third)
+            for row in p["records"]]==list(range(1,106))
+    empty=inspector.read("diagnostics",after=third["next_after"])
+    assert empty["records"]==[] and empty["next_after"]==105
+    collect(2)
+    recent=inspector.read("diagnostics",after=empty["next_after"])
+    assert [row["collection_sequence"] for row in recent["records"]]==[106,107]
+    assert recent["next_after"]==107 and not recent["has_more"]
