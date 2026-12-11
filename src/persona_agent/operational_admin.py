@@ -134,6 +134,7 @@ def _preview(cur,identity,request):
         raise PermissionDenied("operational preview expired")
     _fence(cur,identity)
     return {"type":"operational_admin_preview","request_id":str(request.request_id),
+            "instance_id":str(identity.instance_id),"generation":identity.generation,
             "change":change.model_dump(mode="json"),"target":_public(target),
             "approval_sha256":digest,"expires_at":row["expires_at"].isoformat(),
             "status":"PENDING","expected_version_matches":target["version"]==change.expected_version,

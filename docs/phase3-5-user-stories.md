@@ -95,7 +95,7 @@ As a developer, I want live logs, traces and state commands with text and JSON o
 
 ### PPA-US-151 — Launch and manage a persistent local application safely
 
-**Checkpoint:** P3.5-F6 · **Priority:** P0 · **Owner:** Runtime Infrastructure / Persona Runtime · **Authority:** Planned / proposed detail · **Implementation:** F6a candidate: Linux private launcher, supervised existing workers, dependency checks and authenticated terminal chat; admin UI, explicit lifecycle controls and live restart/health acceptance outstanding
+**Checkpoint:** P3.5-F6 · **Priority:** P0 · **Owner:** Runtime Infrastructure / Persona Runtime · **Authority:** Planned / proposed detail · **Implementation:** F6a/F6b candidate: Linux private launcher, supervised existing workers, dependency checks, authenticated terminal chat, separate administration UI and explicit presence/provisioning controls; authenticated persona selection and live restart/health acceptance outstanding
 
 As a local operator, I want reproducible startup, dependency health and controlled stop/restart, so that normal interaction and background work are not tied to a UI window.
 
@@ -199,7 +199,7 @@ As an administrator, I want controlled configuration and operational actions, so
 
 ### PPA-US-159 — Provide a functional separate local administration UI
 
-**Checkpoint:** P3.5-F6 · **Priority:** P0 · **Owner:** Application / Administration · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F6 · **Priority:** P0 · **Owner:** Application / Administration · **Authority:** Planned / proposed detail · **Implementation:** F6b candidate: separate native administration client, fixed metadata/private views, user/owner approvals, model/budget editor and optional trusted credential issuance; exact-head CI, selected-persona control and live acceptance outstanding
 
 As an administrator, I want a simple local UI for configuration, state and usage, so that I can manage the agent without using developer commands for routine work.
 
@@ -324,3 +324,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F6a continuation
 
 [F6a persistent local runtime and conversation client](p35-f6a-local-runtime-launcher.md) records bounded US-151 coverage. F6b administration UI remains open; F5/F7 residuals retained.
+
+### F6b continuation / bounded client candidate
+
+[F6b functional local administration UI](p35-f6b-local-administration-ui.md) records US-151/159 coverage and the distinct authenticated selection/receipt gap. No formal F6 acceptance; F5 and F7 residuals remain.

@@ -98,8 +98,9 @@ def check_dependencies(settings,*,probe=True):
 def service_environment(env):
     # Application and inspection bearers belong only to clients, not the
     # runtime and child processes. Keep operator DB/provider configuration.
-    return {k:v for k,v in env.items() if k not in (
-        "PERSONA_APPLICATION_TOKEN","PERSONA_INSPECTION_TOKEN")}
+    return {k:v for k,v in env.items() if k!="PERSONA_APPLICATION_TOKEN"
+            and not k.startswith(("PERSONA_INSPECTION_","PERSONA_ADMIN_",
+                                  "PERSONA_SESSION_ISSUER_","PERSONA_MODEL_ADMIN_"))}
 
 
 def _ready(report):
@@ -378,13 +379,16 @@ def main(argv=None):
         if action in ("stop","restart"):
             cmd.add_argument("--force",action="store_true",help="explicit crash-style stop; durable recovery on restart")
         if action=="open":
-            cmd.add_argument("client",choices=("chat",))
+            cmd.add_argument("client",choices=("chat","admin"))
     args=parser.parse_args(argv)
     try:
         directory=runtime_directory(args.runtime_dir,create=args.action in ("start","restart","_serve","doctor"))
         if args.action=="_serve":
             return serve(directory,Settings.from_env(os.environ))
         if args.action=="open":
+            if args.client=="admin":
+                from .local_admin_ui import main as admin
+                return admin(["--runtime-dir",str(directory)])
             from .local_chat import main as chat
             return chat(["--runtime-dir",str(directory)])
         if args.action=="doctor":
