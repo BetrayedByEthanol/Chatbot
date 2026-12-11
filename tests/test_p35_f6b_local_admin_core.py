@@ -185,8 +185,13 @@ def test_native_window_does_not_disclose_late_private_read_or_stop_runtime(tmp_p
         assert calls==[]
         # Merely visiting the new trusted-operator page must not connect,
         # load a shared definition, or acquire configuration authority.
-        window.tabs.select(window.role_tab)
+        # AdminWindow.tab() returns the nested content frame, not the
+        # direct Notebook child. Resolve the real managed tab identifier.
+        role_tab=next(tab for tab in window.tabs.tabs()
+                      if window.tabs.tab(tab,"text")=="Persona role")
+        window.tabs.select(role_tab)
         root.update()
+        assert window.tabs.select()==role_tab
         assert window.role_admin is None and window.role_snapshot is None
         assert window.role_scope.get()=="Definition operator: not loaded"
         assert not window.busy and calls==[]
