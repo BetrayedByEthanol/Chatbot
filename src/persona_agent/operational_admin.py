@@ -278,12 +278,16 @@ def _health(cur,identity,limit,after_grant=None,after_research_grant=None):
                    FROM operations WHERE user_id=%s AND instance_id=%s
                      AND status IN ('RUNNING','CANCEL_REQUESTED','SUSPEND_REQUESTED')""",scope)
     leases=cur.fetchone()
-    cur.execute("""SELECT p.background_epoch,p.selection_generation,p.status,p.preparation_stage,
+    cur.execute("""SELECT p.background_epoch,p.selection_generation,p.status,p.preparation_stage,p.role_revision,
                    p.preparation_updated_at,c.checked_tasks,c.eligible_tasks,c.blocked_tasks,c.review_tasks
                    FROM background_preparation_epochs p LEFT JOIN background_alignment_certificates c
                      ON c.user_id=p.user_id AND c.instance_id=p.instance_id AND c.background_epoch=p.background_epoch
                    WHERE p.user_id=%s AND p.instance_id=%s ORDER BY p.background_epoch DESC LIMIT 1""",scope)
     preparation=cur.fetchone()
+    from .persona_role import role_state
+    role=role_state(cur,*scope,lock=None)
+    if preparation is not None:
+        preparation["role_current"]=preparation["role_revision"]==role["role_revision"]
     cur.execute(_GRANT_SELECT+""" AND a.state='AUTHORIZED'
                 AND (%s::uuid IS NULL OR a.operation_id>%s)
                 ORDER BY a.operation_id LIMIT %s""",(*scope,after_grant,after_grant,limit+1))
@@ -305,6 +309,7 @@ def _health(cur,identity,limit,after_grant=None,after_research_grant=None):
                 "dispatch_authorized":False} for v in CAPABILITIES.values()],
             "managed_capability_policy":[_public(policy_view(cur,*scope,name)) for name in MANAGED_CAPABILITIES],
             "persona_configuration":_public(_target(cur,identity,"PERSONA",identity.instance_id)),
+            "persona_role":_public(role),
             "procedure_grants":{"records":[_public(g) for g in grants[:limit]],"truncated":len(grants)>limit,
                 "next_after":str(grants[limit-1]["target_id"]) if len(grants)>limit else None},
             "research_grants":{"records":[_public(g) for g in research[:limit]],"truncated":len(research)>limit,

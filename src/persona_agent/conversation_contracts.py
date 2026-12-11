@@ -148,6 +148,7 @@ class ResponseContext:
     cognitive_goal_fence: HistoricalReadFence | None = None
     reaction_hint: Literal["WARMTH","CONCERN","ENTHUSIASM","APPRECIATION","REPAIR","ACKNOWLEDGE_CORRECTION"] | None = None
     processing_observations: tuple[ProcessingObservation,...] = ()
+    role_revision: int = 0
 
 
 class TextModelGateway(Protocol):

@@ -181,8 +181,20 @@ def test_native_window_does_not_disclose_late_private_read_or_stop_runtime(tmp_p
         window=AdminWindow(root,tmp_path,env={})
         root.update()
         assert [window.tabs.tab(tab,"text") for tab in window.tabs.tabs()]==[
-            "Runtime","Inspection","User controls","Consent","Configuration","Credentials","Lifecycle","Reconciliation"]
+            "Runtime","Inspection","User controls","Consent","Configuration","Persona role","Credentials","Lifecycle","Reconciliation"]
         assert calls==[]
+        # Merely visiting the new trusted-operator page must not connect,
+        # load a shared definition, or acquire configuration authority.
+        # AdminWindow.tab() returns the nested content frame, not the
+        # direct Notebook child. Resolve the real managed tab identifier.
+        role_tab=next(tab for tab in window.tabs.tabs()
+                      if window.tabs.tab(tab,"text")=="Persona role")
+        window.tabs.select(role_tab)
+        root.update()
+        assert window.tabs.select()==role_tab
+        assert window.role_admin is None and window.role_snapshot is None
+        assert window.role_scope.get()=="Definition operator: not loaded"
+        assert not window.busy and calls==[]
         window.tabs.select(2)
         root.update()
         for action in USER_ACTIONS:
@@ -232,6 +244,9 @@ def test_runtime_workers_do_not_inherit_operator_client_configuration():
             "PERSONA_APPLICATION_TOKEN":"user-token","PERSONA_INSPECTION_DSN":"inspection-db",
             "PERSONA_INSPECTION_TOKEN":"inspection-token","PERSONA_ADMIN_DSN":"admin-db",
             "PERSONA_SESSION_ISSUER_DSN":"issuer-db","PERSONA_MODEL_ADMIN_DSN":"model-admin-db",
+            "PERSONA_ROLE_DSN":"role-db","PERSONA_ROLE_DEFINITION_ID":"definition",
+            "PERSONA_ROLE_AUDIT_USER_ID":"audit-user","PERSONA_ROLE_AUDIT_INSTANCE_ID":"audit-instance",
+            "PERSONA_ROLE_PRINCIPAL_ID":"role-principal",
             "PERSONA_DIAGNOSTIC_COLLECTION_USER_ID":"diagnostic-scope"}
     result=service_environment(source)
     assert result=={"PERSONA_APPLICATION_DSN":"runtime-db","PERSONA_APPLICATION_MODEL":"local",

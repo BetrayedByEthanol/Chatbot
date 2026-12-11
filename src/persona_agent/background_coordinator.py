@@ -171,6 +171,11 @@ def advance_background_preparation(
                 or epoch["selection_generation"] != selected["generation"]):
                 raise StaleBackgroundPreparation("preparation epoch revoked")
             stage=epoch["preparation_stage"]
+            from .persona_role import role_revision_matches
+            if not role_revision_matches(cur,actor.user_id,instance_id,epoch["role_revision"]):
+                if stage!="BLOCKED":
+                    _change_stage(cur,epoch,"BLOCKED",reason="PERSONA_ROLE_REVISION_RETIRED")
+                return PreparationProgress("BLOCKED","REQUIRES_OPERATOR")
             if stage == "BLOCKED":
                 return PreparationProgress(stage,"BLOCKED")
             if stage == "READY":
@@ -307,8 +312,11 @@ def run_preparation_scan(connection: Connection, *, limit: int = 32
                 AND s.generation=e.selection_generation
                 AND s.background_epoch=e.background_epoch
                 AND s.mode='BACKGROUND'
+               JOIN persona_instances i ON i.user_id=e.user_id AND i.id=e.instance_id
+               JOIN persona_definitions p ON p.id=i.persona_id
                WHERE e.status='PENDING'
-                 AND e.preparation_stage IN ('SUMMARIZE','EVALUATE','CRITICAL_PENDING','ALIGNMENT_PENDING')
+                 AND (e.preparation_stage IN ('SUMMARIZE','EVALUATE','CRITICAL_PENDING','ALIGNMENT_PENDING')
+                      OR (e.preparation_stage='READY' AND e.role_revision<>p.role_revision))
                ORDER BY e.preparation_updated_at,e.user_id,e.background_epoch
                LIMIT %s""",
             (limit,),

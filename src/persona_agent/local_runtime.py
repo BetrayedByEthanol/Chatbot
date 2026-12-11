@@ -23,7 +23,7 @@ from .local_worker import CORE_WORKERS,OPTIONAL_WORKERS,WORKERS
 
 # Schema feature sentinels, not a full migration journal/checksum proof.
 SCHEMA_TABLES=("persona_selection","application_sessions","operations","outbox",
-               "model_registry_revisions","operational_capability_policy","memory_erasure_requests","application_lifecycle_approvals","application_lifecycle_denials","procedure_admin_grant_withdrawals","operator_reconciliation_receipts","research_admin_grant_withdrawals")
+               "model_registry_revisions","operational_capability_policy","memory_erasure_requests","application_lifecycle_approvals","application_lifecycle_denials","procedure_admin_grant_withdrawals","operator_reconciliation_receipts","research_admin_grant_withdrawals","persona_role_revisions")
 
 
 @dataclass(frozen=True)
@@ -100,7 +100,7 @@ def service_environment(env):
     # runtime and child processes. Keep operator DB/provider configuration.
     return {k:v for k,v in env.items() if k!="PERSONA_APPLICATION_TOKEN"
             and not k.startswith(("PERSONA_INSPECTION_","PERSONA_ADMIN_",
-                                  "PERSONA_SESSION_ISSUER_","PERSONA_MODEL_ADMIN_"))}
+                                  "PERSONA_SESSION_ISSUER_","PERSONA_MODEL_ADMIN_","PERSONA_ROLE_"))}
 
 
 def _ready(report):

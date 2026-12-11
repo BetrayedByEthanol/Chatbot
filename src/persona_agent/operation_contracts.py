@@ -373,6 +373,10 @@ def require_current_authority(cursor, row: dict) -> None:
         or state["background_epoch"] != row["background_epoch"]
     ):
         raise StaleOperation("background epoch or mode invalidated")
+    if row["execution_policy"] != Policy.FOREGROUND_ASYNC.value:
+        from .persona_role import epoch_role_current
+        if not epoch_role_current(cursor,row["user_id"],row["instance_id"],row["background_epoch"]):
+            raise StaleOperation("Background persona role revision retired")
     if "persona_instance" in row["input_versions"]:
         cursor.execute(
             """

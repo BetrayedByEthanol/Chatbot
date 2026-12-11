@@ -614,3 +614,73 @@ class ReconciliationAdmin:
 
     def discard(self):
         self.pending=None
+
+
+class PersonaRoleAdmin:
+    """Explicit shared-definition operator scope; no fallback to user/admin credentials."""
+    def __init__(self,env):
+        from .persona_role_contracts import PersonaRoleAuthority
+        self._dsn=env.get("PERSONA_ROLE_DSN")
+        self.authority=PersonaRoleAuthority(UUID(env["PERSONA_ROLE_DEFINITION_ID"]),
+            UUID(env["PERSONA_ROLE_AUDIT_USER_ID"]),UUID(env["PERSONA_ROLE_AUDIT_INSTANCE_ID"]),
+            UUID(env["PERSONA_ROLE_PRINCIPAL_ID"]))
+        if not self._dsn:
+            raise ClientError("Definition operator configuration is missing.")
+        self.pending=None
+
+    def read(self):
+        from .operator_persona_role import read_role_configuration
+        with _connect(self._dsn) as conn:
+            return read_role_configuration(conn,self.authority)
+
+    def prepare(self,spec,revision):
+        from .persona_role_contracts import ReplacePersonaRole
+        if self.pending is not None:
+            raise ClientError("Resolve or discard the prior role approval first.")
+        change=ReplacePersonaRole(persona_id=self.authority.persona_id,request_id=uuid4(),
+                                  expected_revision=revision,spec=spec)
+        self.pending=PendingApproval("persona_role",str(change.request_id),_json(change.model_dump(mode="json")))
+        return self.preview()
+
+    def _pending(self):
+        if self.pending is None:
+            raise ClientError("No prepared role configuration approval.")
+        return self.pending
+
+    def preview(self):
+        from .persona_role_contracts import ReplacePersonaRole
+        from .operator_persona_role import preview_role_configuration
+        p=self._pending()
+        self.pending=replace(p,digest=None,review_json="{}")
+        with _connect(self._dsn) as conn:
+            result=preview_role_configuration(conn,self.authority,ReplacePersonaRole.model_validate_json(p.change_json))
+        if (result.get("scope")!="SHARED_PERSONA_DEFINITION"
+            or result.get("type")!="persona_role_preview"
+            or result.get("persona_id")!=str(self.authority.persona_id)
+            or result.get("principal_id")!=str(self.authority.principal_id)
+            or result.get("audit_user_id")!=str(self.authority.user_id)
+            or result.get("audit_instance_id")!=str(self.authority.instance_id)
+            or _json(result.get("change"))!=p.change_json):
+            raise ClientError("Role preview does not match exact operator scope and change.")
+        digest=_digest(result.get("approval_sha256")) if result.get("expected_revision_matches") is True else None
+        self.pending=replace(p,digest=digest,review_json=_json(result))
+        return result
+
+    def apply(self,*,confirmed=False):
+        from .persona_role_contracts import ReplacePersonaRole
+        from .operator_persona_role import apply_role_configuration
+        p=self._pending()
+        if confirmed is not True or p.digest is None:
+            raise ClientError("Exact shared-definition confirmation required.")
+        with _connect(self._dsn) as conn:
+            return apply_role_configuration(conn,self.authority,ReplacePersonaRole.model_validate_json(p.change_json),
+                                            confirmed_sha256=p.digest)
+
+    def receipt(self,request_id=None):
+        from .operator_persona_role import role_configuration_receipt
+        rid=UUID(request_id if request_id is not None else self._pending().request_id)
+        with _connect(self._dsn) as conn:
+            return role_configuration_receipt(conn,self.authority,rid)
+
+    def discard(self):
+        self.pending=None

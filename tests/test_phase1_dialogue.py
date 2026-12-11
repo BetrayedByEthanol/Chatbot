@@ -36,14 +36,14 @@ from persona_agent.tool_gateway import (
 )
 
 
-def seed(dsn,two=False):
+def seed(dsn,two=False,*,stable_key=None):
     user,persona,instance=uuid4(),uuid4(),uuid4()
     with psycopg.connect(dsn,autocommit=True) as conn:
         with conn.transaction():
             conn.execute("INSERT INTO users(id) VALUES (%s)",(user,))
             conn.execute(
                 "INSERT INTO persona_definitions(id,stable_key) VALUES (%s,%s)",
-                (persona,f"p103-{persona}"),
+                (persona,stable_key if stable_key is not None else f"p103-{persona}"),
             )
             conn.execute(
                 "INSERT INTO persona_instances(id,user_id,persona_id,label) "
@@ -511,13 +511,8 @@ def test_competing_dialogue_commands_use_conversation_revision_cas(dsn):
 
 def test_small_context_budget_omits_metadata_without_losing_latest_input(dsn):
     """Optional active-state metadata cannot overflow a valid 512-char budget."""
-    user,instance=seed(dsn)
-    with psycopg.connect(dsn,autocommit=True) as conn:
-        conn.execute(
-            "UPDATE persona_definitions SET stable_key=%s "
-            "WHERE id=(SELECT persona_id FROM persona_instances WHERE id=%s)",
-            ("s"+uuid4().hex[:8],instance),
-        )
+    # The short identity key is part of fixture creation, not a role edit.
+    user,instance=seed(dsn,stable_key="s"+uuid4().hex[:8])
     conv=uuid4()
     first=incoming(dsn,user,instance,conv,"First request")
     before=call(

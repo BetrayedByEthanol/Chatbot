@@ -14,14 +14,16 @@ def begin_background_epoch(
     background_epoch: int, presence_revision: int,
 ) -> None:
     """Create a unique PENDING epoch, atomically with Background transition."""
+    from .persona_role import role_state
+    revision=role_state(cursor,user_id,instance_id)["role_revision"]
     cursor.execute(
         """
         INSERT INTO background_preparation_epochs (
             user_id, instance_id, background_epoch,
-            selection_generation, presence_revision
-        ) VALUES (%s, %s, %s, %s, %s)
+            selection_generation, presence_revision, role_revision
+        ) VALUES (%s, %s, %s, %s, %s, %s)
         """,
-        (user_id, instance_id, background_epoch, generation, presence_revision),
+        (user_id, instance_id, background_epoch, generation, presence_revision, revision),
     )
     # The active-selection lock held by enter_background() serializes with
     # primary-user ingress. Capture all pre-departure conversations atomically;

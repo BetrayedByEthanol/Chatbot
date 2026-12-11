@@ -433,6 +433,8 @@ def prepare_direct_tool_context(
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cursor:
             item=_pending_response_anchor(cursor,actor,turn_id)
+            from .persona_role import role_state
+            revision=role_state(cursor,actor.user_id,item["instance_id"])["role_revision"]
             cursor.execute(
                 """SELECT turn_id,input_text FROM conversation_turns
                    WHERE conversation_id=%s AND user_id=%s AND instance_id=%s
@@ -455,7 +457,7 @@ def prepare_direct_tool_context(
                 instance_id=item["instance_id"],
                 selection_generation=item["selection_generation"],
                 conversation_revision=item["revision"],messages=messages,
-                temporal_context=_temporal_from_anchor(cursor,actor,item,turn_id),
+                temporal_context=_temporal_from_anchor(cursor,actor,item,turn_id),role_revision=revision,
             )
 
 
@@ -479,6 +481,25 @@ def prepare_text_context(
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cursor:
             item=_pending_response_anchor(cursor,actor,turn_id)
+            from .persona_role import role_snapshot
+            role_revision,role_block=role_snapshot(cursor,actor.user_id,item["instance_id"])
+            full_budget=max_context_chars
+            # Reserve mandatory role text before any optional context assembly.
+            # Do not silently drop it on specialized or reduced-budget paths.
+            max_context_chars-=len(role_block)
+            if max_context_chars<512:
+                raise ModelUnavailable("configured persona role exceeds available context budget")
+
+            def make_context(**kwargs):
+                messages=kwargs["messages"]
+                if role_block:
+                    if not messages or messages[0].role!="system":
+                        raise ModelUnavailable("configured persona role requires system context")
+                    messages=(ModelMessage("system",role_block+messages[0].content),*messages[1:])
+                    if sum(len(m.content) for m in messages)>full_budget:
+                        raise ModelUnavailable("configured persona role and required input exceed context budget")
+                return ResponseContext(**{**kwargs,"messages":messages,"role_revision":role_revision})
+
             # Observe the scope dependency BEFORE any model-context recall.
             # Canonical personal-fact replies instead re-read their exact
             # slot inside the existing response commit.
@@ -502,7 +523,7 @@ def prepare_text_context(
                     source=None
                     messages=(ModelMessage("system","No eligible Goal discovery observation."),
                               ModelMessage("user",item["input_text"]))
-                return ResponseContext(
+                return make_context(
                     conversation_id=item["conversation_id"],turn_id=turn_id,
                     instance_id=item["instance_id"],selection_generation=item["selection_generation"],
                     conversation_revision=item["revision"],messages=messages,
@@ -514,7 +535,7 @@ def prepare_text_context(
                 # The candidate is constructed only from authenticated text
                 # at commit. A diagnostic model may see the input, never
                 # the approval authority or a writable candidate payload.
-                return ResponseContext(
+                return make_context(
                     conversation_id=item["conversation_id"],turn_id=turn_id,
                     instance_id=item["instance_id"],selection_generation=item["selection_generation"],
                     conversation_revision=item["revision"],
@@ -527,7 +548,7 @@ def prepare_text_context(
             if should_route_guidance(cursor,user_id=actor.user_id,instance_id=item["instance_id"],
                     conversation_id=item["conversation_id"],turn_id=turn_id,
                     generation=item["selection_generation"],text=item["input_text"]):
-                return ResponseContext(
+                return make_context(
                     conversation_id=item["conversation_id"],turn_id=turn_id,
                     instance_id=item["instance_id"],selection_generation=item["selection_generation"],
                     conversation_revision=item["revision"],
@@ -540,7 +561,7 @@ def prepare_text_context(
             if knowledge_reference(item["input_text"]) is not None:
                 # Canonical excerpts are read at commit, not injected into an
                 # LLM prompt. Even forced-model recall cannot see document data.
-                return ResponseContext(
+                return make_context(
                     conversation_id=item["conversation_id"],turn_id=turn_id,
                     instance_id=item["instance_id"],selection_generation=item["selection_generation"],
                     conversation_revision=item["revision"],
@@ -555,7 +576,7 @@ def prepare_text_context(
                 from .personal_meaning import has_meaning_change_notice
                 if has_meaning_change_notice(cursor,user_id=actor.user_id,
                         instance_id=item["instance_id"],turn_id=turn_id,topic=changed_topic):
-                    return ResponseContext(
+                    return make_context(
                         conversation_id=item["conversation_id"],turn_id=turn_id,
                         instance_id=item["instance_id"],selection_generation=item["selection_generation"],
                         conversation_revision=item["revision"],
@@ -576,7 +597,7 @@ def prepare_text_context(
                 prompt+=meaning_context(cursor,user_id=actor.user_id,instance_id=item["instance_id"],
                     topic=definition_topic,before_at=item["turn_at"],
                     max_chars=min(1000,max_context_chars-len(prompt)-len(current.content)))
-                return ResponseContext(
+                return make_context(
                     conversation_id=item["conversation_id"],turn_id=turn_id,
                     instance_id=item["instance_id"],selection_generation=item["selection_generation"],
                     conversation_revision=item["revision"],
@@ -590,7 +611,7 @@ def prepare_text_context(
                         instance_id=item["instance_id"],topic=routine_topic):
                     # Do not offer stale recent replies, summaries or raw
                     # transcripts as a substitute for the unresolved owner slot.
-                    return ResponseContext(
+                    return make_context(
                         conversation_id=item["conversation_id"],turn_id=turn_id,
                         instance_id=item["instance_id"],selection_generation=item["selection_generation"],
                         conversation_revision=item["revision"],
@@ -614,7 +635,7 @@ def prepare_text_context(
                 view=pattern_context(cursor,actor.user_id,item["instance_id"],pattern_topic,
                     before_at=item["turn_at"],
                     max_chars=min(3000,max_context_chars-len(prompt)-len(current.content)))
-                return ResponseContext(
+                return make_context(
                     conversation_id=item["conversation_id"],turn_id=turn_id,
                     instance_id=item["instance_id"],selection_generation=item["selection_generation"],
                     conversation_revision=item["revision"],
@@ -653,7 +674,7 @@ def prepare_text_context(
                         cursor,actor.user_id,item["instance_id"],affect_room,historical_fence,
                     )
                     prompt+=affect_block
-                return ResponseContext(
+                return make_context(
                     conversation_id=item["conversation_id"],turn_id=turn_id,
                     instance_id=item["instance_id"],selection_generation=item["selection_generation"],
                     conversation_revision=item["revision"],
@@ -666,7 +687,7 @@ def prepare_text_context(
             # Do not combine their owner writes with a raw read fence.
             from .entity_reference import entity_report
             if entity_report(item["input_text"]) is not None:
-                return ResponseContext(
+                return make_context(
                     conversation_id=item["conversation_id"],turn_id=turn_id,
                     instance_id=item["instance_id"],selection_generation=item["selection_generation"],
                     conversation_revision=item["revision"],
@@ -1335,7 +1356,7 @@ def prepare_text_context(
                     max_context_chars-len(prompt),decision=Decision.TRUNCATED
                     if len(kept[-1].content)<len(history[-1].content) else None)
             system=ModelMessage("system",prompt)
-            return ResponseContext(
+            return make_context(
                 conversation_id=item["conversation_id"],turn_id=turn_id,
                 instance_id=item["instance_id"],
                 selection_generation=item["selection_generation"],
@@ -1394,6 +1415,9 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             if scoped["instance_id"]!=context.instance_id:
                 raise PermissionDenied("response instance mismatch")
             _selection(cursor,actor,context.instance_id,context.selection_generation,context.conversation_id)
+            from .persona_role import role_revision_matches
+            if not role_revision_matches(cursor,actor.user_id,context.instance_id,context.role_revision):
+                raise StaleConversation("persona role revision changed during response generation")
             from .tool_contracts import TIME_TOOL
             if generated.model_id==TIME_TOOL and not model_generated:
                 from .capability_policy import require_enabled
@@ -1877,14 +1901,14 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
                 INSERT INTO conversation_responses(
                     response_id,conversation_id,turn_id,user_id,instance_id,
                     selection_generation,context_revision,model_id,response_text,knowledge_excerpt,
-                    approach_capture_origin,reaction_hint
-                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    approach_capture_origin,reaction_hint,role_revision
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 """,
                 (response_id,context.conversation_id,context.turn_id,
                  actor.user_id,context.instance_id,
                  context.selection_generation,context.conversation_revision,
                  generated.model_id,text,knowledge_answered,approach_origin,
-                 context.reaction_hint if model_generated else None),
+                 context.reaction_hint if model_generated else None,context.role_revision),
             )
             if context.subjective_projection is not None and (
                 context.predictive_fence!=context.subjective_projection.fence
