@@ -18,6 +18,7 @@ persona-model-admin = "persona_agent.model_admin_cli:main"
 persona-admin = "persona_agent.admin_cli:main"
 persona-local = "persona_agent.local_runtime:main"
 persona-chat = "persona_agent.local_chat:main"
+persona-admin-ui = "persona_agent.local_admin_ui:main"
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10"]
