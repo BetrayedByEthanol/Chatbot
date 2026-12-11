@@ -111,3 +111,54 @@ def test_publisher_withdrawal_scoped_exact_and_preserves_history(dsn):
             conn.execute("UPDATE procedure_publish_grants SET active=true WHERE user_id=%s AND persona_id=%s",(uid,persona))
         with pytest.raises(psycopg.Error):
             conn.execute("DELETE FROM procedure_publish_grant_withdrawals WHERE user_id=%s AND persona_id=%s",(uid,persona))
+
+
+def test_publication_waiting_for_withdrawal_cannot_commit(dsn,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    import time
+    import persona_agent.operator_publish_grant as owner
+    uid,persona,iid=seed(dsn,grant=True)
+    publication_cmd=publication(dsn,uid,persona,iid,uuid4(),uuid4(),0,definition())
+    auth=LocalConfigurationAuthority(uid,iid,uuid4())
+    current=call(dsn,read_publish_grant,auth)
+    cmd=WithdrawPublishGrant(request_id=uuid4(),persona_id=persona,
+                             grant_id=UUID(current["target"]["grant_id"]),expected_version=1)
+    preview=call(dsn,preview_publish_grant,auth,cmd)
+    held,release=Event(),Event()
+    original=owner._publish
+    def pause_after_negative_state(*args,**kwargs):
+        held.set()
+        if not release.wait(10):
+            raise AssertionError("withdrawal test barrier expired")
+        return original(*args,**kwargs)
+    monkeypatch.setattr(owner,"_publish",pause_after_negative_state)
+    app_name="publisher-race-"+uuid4().hex
+    def publish():
+        with psycopg.connect(dsn,autocommit=True,application_name=app_name) as conn:
+            return publish_shared_procedure(conn,actor(uid),publication_cmd)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        withdrawing=pool.submit(call,dsn,apply_publish_grant_withdrawal,auth,cmd,
+                                confirmed_sha256=preview["approval_sha256"])
+        try:
+            assert held.wait(5)
+            publishing=pool.submit(publish)
+            blocked=False
+            deadline=time.monotonic()+5
+            with psycopg.connect(dsn,autocommit=True) as conn:
+                while time.monotonic()<deadline:
+                    blocked=conn.execute("""SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                        WHERE application_name=%s AND wait_event_type='Lock'
+                          AND query LIKE '%%FROM procedure_publish_grants%%')""",(app_name,)).fetchone()[0]
+                    if blocked or publishing.done():
+                        break
+                    time.sleep(.025)
+            assert blocked, "publisher must wait on the exact grant row"
+        finally:
+            release.set()
+        assert withdrawing.result(timeout=10)["result_status"]=="WITHDRAWN"
+        with pytest.raises(PermissionDenied,match="grant"):
+            publishing.result(timeout=10)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM procedure_templates WHERE template_id=%s",
+                            (publication_cmd.template_id,)).fetchone()==(0,)

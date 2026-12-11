@@ -695,13 +695,18 @@ def _local_governance_authority(env):
         UUID(env["PERSONA_ADMIN_INSTANCE_ID"]),UUID(env["PERSONA_ADMIN_PRINCIPAL_ID"]))
 
 
-def _governance_preview(pending,value,auth,kind,*,eligible):
+def _governance_scope(value,auth,kind):
     if (value.get("type")!=kind or value.get("user_id")!=str(auth.user_id)
         or value.get("instance_id")!=str(auth.instance_id)
         or value.get("principal_id")!=str(auth.principal_id)
-        or _json(value.get("change"))!=pending.change_json
         or value.get("execution_authorized") is not False):
-        raise ClientError("Operator preview scope or content mismatch.")
+        raise ClientError("Operator response scope mismatch.")
+
+
+def _governance_preview(pending,value,auth,kind,*,eligible):
+    _governance_scope(value,auth,kind)
+    if _json(value.get("change"))!=pending.change_json:
+        raise ClientError("Operator preview content mismatch.")
     digest=_digest(value.get("approval_sha256"))
     return replace(pending,digest=digest if eligible else None,review_json=_json(value))
 
@@ -715,7 +720,9 @@ class RetentionAdmin:
     def list(self,*,after=None):
         from .operator_retention import list_retention_requests
         with _connect(self._dsn) as conn:
-            return list_retention_requests(conn,self.authority,after=UUID(str(after)) if after else None)
+            value=list_retention_requests(conn,self.authority,after=UUID(str(after)) if after else None)
+        _governance_scope(value,self.authority,"retention_requests")
+        return value
 
     def prepare(self,memory_id,erasure_request_id,requested_version,review_revision,blocker,
                 policy_ref=None,inventory_ref=None):
@@ -778,7 +785,9 @@ class PublishGrantAdmin:
     def read(self):
         from .operator_publish_grant import read_publish_grant
         with _connect(self._dsn) as conn:
-            return read_publish_grant(conn,self.authority)
+            value=read_publish_grant(conn,self.authority)
+        _governance_scope(value,self.authority,"publish_grant")
+        return value
 
     def prepare(self,persona_id,grant_id,expected_version):
         from .publish_grant_contracts import WithdrawPublishGrant

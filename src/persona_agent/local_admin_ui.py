@@ -290,6 +290,17 @@ class AdminWindow:
         self.clear_result()
         self.page_cursor=None
         self.page_query=None
+        # The retention picker holds private scoped metadata; do not retain
+        # the list or opaque references across navigation. A frozen pending
+        # draft is deliberately retained for exact retry/receipt.
+        self.retention_cursor=None
+        self.retention_records={}
+        self.retention_picker.configure(values=("",))
+        self.retention_choice.set("")
+        self.retention_select()
+        self.publish_grant_snapshot=None
+        self.publish_grant_scope.set("Trusted publishing operator: read scoped grant" if self.publish_grant_admin
+                                     else "Trusted publishing operator: not loaded")
 
     def close(self):
         if self.busy and not self.dialog.askyesno("Request in progress",
