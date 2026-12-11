@@ -146,7 +146,7 @@ def require_synthesis_stage(cur,op):
         """SELECT j.*,e.event_type,e.trust_level,e.payload
            FROM research_synthesis_jobs j JOIN events e ON e.event_id=j.event_id
              AND e.user_id=j.user_id AND e.instance_id=j.instance_id
-           WHERE j.synthesis_id=%s AND j.user_id=%s AND j.instance_id=%s""",
+           WHERE j.synthesis_id=%s AND j.user_id=%s AND j.instance_id=%s FOR SHARE OF j""",
         (op["operation_id"],op["user_id"],op["instance_id"]))
     job=cur.fetchone()
     if (job is None or op["operation_type"]!=SYNTHESIS_OPERATION
@@ -154,6 +154,8 @@ def require_synthesis_stage(cur,op):
             or job["event_type"]!="goal.research_synthesis.staged.v1"
             or job["trust_level"]!="AUTHENTICATED_USER"):
         raise PermissionDenied("research synthesis lacks exact approved stage")
+    from .research_grant_admin import require_grant_active
+    require_grant_active(cur,job["user_id"],job["instance_id"],"SYNTHESIS_GRANT",job["synthesis_id"])
     expected={"synthesis_id":str(job["synthesis_id"]),"goal_id":str(job["goal_id"]),
               "goal_version":job["goal_version"],"input_sha256":job["input_sha256"],
               "source_turn_id":str(job["source_turn_id"]),"approval_turn_id":str(job["approval_turn_id"]),

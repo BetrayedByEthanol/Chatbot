@@ -400,6 +400,8 @@ class AdminWindow:
                 candidates.append({**value["persona_configuration"],"_kind":"PERSONA"})
             candidates.extend({**row,"_kind":"PROCEDURE_GRANT"}
                 for row in value.get("procedure_grants",{}).get("records",[]))
+            candidates.extend({**row,"_kind":row["kind"]}
+                for row in value.get("research_grants",{}).get("records",[]))
         for index,row in enumerate(candidates):
             # User target types use the explicit read kind or known owner
             # records. Metadata rows use the view's own identifier, not
@@ -624,11 +626,13 @@ class AdminWindow:
         self.user_target=self.tk.StringVar()
         self.user_kind=self.tk.StringVar(value="OPERATION")
         self.user_grant_cursor=None
+        self.user_research_grant_cursor=None
         self.user_grant_client=None
         self.row(tab,"Read",self.user_view,choices=("health","goals","arbitrations","goal-detail","target","status"))
         self.row(tab,"Target kind",self.user_kind,choices=TARGET_KINDS)
         self.row(tab,"Target UUID",self.user_target)
         self.bar(tab,[("Read",self.user_read),("Next grant page",lambda:self.user_read(True)),
+                      ("Next research grants",lambda:self.user_read(next_research=True)),
                       ("Use selected record",self.use_record)])
         self.ttk.Separator(tab).pack(fill="x",pady=6)
         self.action=self.tk.StringVar(value="SET_STATUS")
@@ -658,10 +662,15 @@ class AdminWindow:
             self.field_vars[name]=var
             self.row(self.form,name+(" (optional)" if kind.startswith("optional") else ""),var,choices=choices)
 
-    def user_read(self,next_grants=False):
+    def user_read(self,next_grants=False,*,next_research=False):
         user=self.require_user()
         view,target,kind=self.user_view.get(),self.user_target.get().strip(),self.user_kind.get()
         cursor=None
+        research_cursor=None
+        if next_research:
+            if view!="health" or self.user_grant_client is not user or self.user_research_grant_cursor is None:
+                raise ClientError("No next research grant page for this credential.")
+            research_cursor=self.user_research_grant_cursor
         if next_grants:
             if view!="health" or self.user_grant_client is not user or self.user_grant_cursor is None:
                 raise ClientError("No next Procedure grant page for this credential.")
@@ -671,9 +680,11 @@ class AdminWindow:
                 self.user_scope.set("Application scope: "+value["instance_id"]+" • generation "+str(value["generation"]))
                 self.user_grant_client=user
                 self.user_grant_cursor=value.get("procedure_grants",{}).get("next_after")
+                self.user_research_grant_cursor=value.get("research_grants",{}).get("next_after")
             elif view=="health":
                 self.user_grant_cursor=None
-        self.job("User read: "+view,lambda:user.read(view,target=target,kind=kind,after_grant=cursor),
+                self.user_research_grant_cursor=None
+        self.job("User read: "+view,lambda:user.read(view,target=target,kind=kind,after_grant=cursor,after_research_grant=research_cursor),
                  after=received,source="user",private=True)
 
     def use_record(self):
@@ -687,7 +698,8 @@ class AdminWindow:
              "ENABLE_CAPABILITY":"CAPABILITY","DISABLE_CAPABILITY":"CAPABILITY","RETRACT_MEMORY":"MEMORY",
              "CORRECT_MEMORY_FROM_TURN":"MEMORY","REQUEST_MEMORY_ERASURE":"MEMORY",
              "REJECT_REFLECTION":"REFLECTION","DISMISS_AFFECT":"AFFECT",
-             "RENAME_PERSONA":"PERSONA","REVOKE_PROCEDURE_GRANT":"PROCEDURE_GRANT"}.get(action))
+             "RENAME_PERSONA":"PERSONA","REVOKE_PROCEDURE_GRANT":"PROCEDURE_GRANT",
+             "REVOKE_RESEARCH_GRANT":"RESEARCH_GRANT","REVOKE_SYNTHESIS_GRANT":"SYNTHESIS_GRANT"}.get(action))
         if expected!=kind:
             raise ClientError("Selected record does not match the current action.")
         self.field_vars["goal_id" if kind=="GOAL" else "target_id"].set(target)

@@ -82,6 +82,9 @@ def _target(cur,identity,kind,target_id):
         if row is None:
             raise PermissionDenied("persona configuration unavailable")
         return row
+    if kind in ("RESEARCH_GRANT","SYNTHESIS_GRANT"):
+        from .research_grant_admin import research_grant_target
+        return research_grant_target(cur,*_scope(identity),kind,target_id)
     if kind=="PROCEDURE_GRANT":
         cur.execute(_GRANT_SELECT+" AND a.operation_id=%s",(*_scope(identity),target_id))
         row=cur.fetchone()
@@ -104,6 +107,8 @@ def _kind(action):
         return PRIVATE_ACTIONS[action]
     if action=="RENAME_PERSONA":
         return "PERSONA"
+    if action in ("REVOKE_RESEARCH_GRANT","REVOKE_SYNTHESIS_GRANT"):
+        return action.removeprefix("REVOKE_")
     if action=="REVOKE_PROCEDURE_GRANT":
         return "PROCEDURE_GRANT"
     return ("TASK" if action=="CANCEL_TASK" else "CAPABILITY"
@@ -176,7 +181,7 @@ def _preview(cur,identity,request):
                          "LABEL_ONLY; stable identity, role and selection unchanged"
                          if change.action=="RENAME_PERSONA" else
                          "GRANT_WITHDRAWAL_ONLY; no physical stop; linked operation cancellation separate"
-                         if change.action=="REVOKE_PROCEDURE_GRANT" else
+                         if change.action in ("REVOKE_PROCEDURE_GRANT","REVOKE_RESEARCH_GRANT","REVOKE_SYNTHESIS_GRANT") else
                          "ERASURE_REQUEST_ONLY; retract first; retention review pending"
                          if change.action=="REQUEST_MEMORY_ERASURE" else
                          "PRIVATE_OWNER_CORRECTION; genuine evidence or scoped invalidation; no erasure"
@@ -228,6 +233,10 @@ def _approve(cur,identity,request):
         from .procedure_agent_state import _withdraw_agent_grant_in_transaction
         status,event,version=_withdraw_agent_grant_in_transaction(cur,identity.actor,identity.instance_id,
             change.target_id,change.expected_version,request.request_id,audit)
+    elif change.action in ("REVOKE_RESEARCH_GRANT","REVOKE_SYNTHESIS_GRANT"):
+        from .research_grant_admin import withdraw_research_grant
+        status,event,version=withdraw_research_grant(cur,identity.actor,identity.instance_id,
+            _kind(change.action),change.target_id,change.expected_version,request.request_id,audit)
     elif change.action in PRIVATE_ACTIONS:
         status,event,version=apply_private_change(cur,identity,change,request.request_id,audit)
     elif _kind(change.action)=="CAPABILITY":
@@ -250,7 +259,7 @@ def _approve(cur,identity,request):
     return _receipt(cur,identity,committed)
 
 
-def _health(cur,identity,limit,after_grant=None):
+def _health(cur,identity,limit,after_grant=None,after_research_grant=None):
     scope=_scope(identity)
     cur.execute("""SELECT status,count(*) AS count FROM operations
                    WHERE user_id=%s AND instance_id=%s GROUP BY status ORDER BY status""",scope)
@@ -279,6 +288,10 @@ def _health(cur,identity,limit,after_grant=None):
                 AND (%s::uuid IS NULL OR a.operation_id>%s)
                 ORDER BY a.operation_id LIMIT %s""",(*scope,after_grant,after_grant,limit+1))
     grants=cur.fetchall()
+    from .research_grant_admin import list_research_grants
+    research=list_research_grants(cur,*scope,limit,after_research_grant)
+    research_next=({"kind":research[limit-1]["kind"],"target_id":str(research[limit-1]["target_id"])}
+                   if len(research)>limit else None)
     return {"type":"operational_admin_health","instance_id":str(identity.instance_id),
             "mode":"FOREGROUND","generation":identity.generation,"operation_counts":counts,
             "operations":{"records":[_public(r) for r in rows[:limit]],"truncated":len(rows)>limit},
@@ -294,6 +307,8 @@ def _health(cur,identity,limit,after_grant=None):
             "persona_configuration":_public(_target(cur,identity,"PERSONA",identity.instance_id)),
             "procedure_grants":{"records":[_public(g) for g in grants[:limit]],"truncated":len(grants)>limit,
                 "next_after":str(grants[limit-1]["target_id"]) if len(grants)>limit else None},
+            "research_grants":{"records":[_public(g) for g in research[:limit]],"truncated":len(research)>limit,
+                "next_after":research_next},
             "semantics":"Scoped stored metadata; no worker probe, global pool usage or admission grant."}
 
 
@@ -323,7 +338,7 @@ def _read_only(connection,identity,request):
         cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         cur.execute("SET LOCAL lock_timeout='2s'")
         cur.execute("SET LOCAL statement_timeout='5s'")
-        result=(_health(cur,identity,request.limit,request.after_grant) if request.action=="operational_admin_health"
+        result=(_health(cur,identity,request.limit,request.after_grant,request.after_research_grant) if request.action=="operational_admin_health"
                 else _read(cur,identity,request))
     # Ingress authenticated the exact identity. Recheck at disclosure, in a
     # fresh short transaction, not the old read snapshot. A concurrent switch

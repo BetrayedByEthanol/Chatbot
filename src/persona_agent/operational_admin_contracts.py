@@ -61,8 +61,19 @@ class RevokeProcedureGrantChange(Contract):
     expected_version: int=Field(ge=1,le=1,strict=True)
 
 
+class RevokeResearchGrantChange(Contract):
+    action: Literal["REVOKE_RESEARCH_GRANT","REVOKE_SYNTHESIS_GRANT"]
+    target_id: UUID
+    expected_version: int=Field(ge=1,le=1,strict=True)
+
+
+class ResearchGrantCursor(Contract):
+    kind: Literal["RESEARCH_GRANT","SYNTHESIS_GRANT"]
+    target_id: UUID
+
+
 Change=Annotated[CancelTaskChange|CancelOperationChange|ResumeOperationChange|CapabilityChange
-                 |PrivateInvalidationChange|CorrectMemoryFromTurn|RenamePersonaChange|RevokeProcedureGrantChange,
+                 |PrivateInvalidationChange|CorrectMemoryFromTurn|RenamePersonaChange|RevokeProcedureGrantChange|RevokeResearchGrantChange,
                  Field(discriminator="action")]
 CHANGE=TypeAdapter(Change)
 
@@ -88,11 +99,12 @@ class ReadOperationalHealth(Contract):
     action: Literal["operational_admin_health"]
     limit: int=Field(default=50,ge=1,le=100,strict=True)
     after_grant: UUID|None=None
+    after_research_grant: ResearchGrantCursor|None=None
 
 
 class ReadOperationalTarget(Contract):
     action: Literal["operational_admin_read"]
-    kind: Literal["TASK","OPERATION","CAPABILITY","MEMORY","REFLECTION","AFFECT","PERSONA","PROCEDURE_GRANT"]
+    kind: Literal["TASK","OPERATION","CAPABILITY","MEMORY","REFLECTION","AFFECT","PERSONA","PROCEDURE_GRANT","RESEARCH_GRANT","SYNTHESIS_GRANT"]
     target_id: UUID
 
 

@@ -274,9 +274,9 @@ def test_health_read_does_not_hold_selection_lock_and_discards_revoked_snapshot(
     from persona_agent import operational_admin
     original=operational_admin._health
     cursor=uuid4() if paginated else None
-    def switch_after_read(cur,identity,limit,after_grant=None):
+    def switch_after_read(cur,identity,limit,after_grant=None,after_research_grant=None):
         assert after_grant==cursor
-        data=original(cur,identity,limit,after_grant)
+        data=original(cur,identity,limit,after_grant,after_research_grant)
         # Separate connection; must not wait on this read's selection lock.
         with psycopg.connect(dsn,autocommit=True) as conn:
             conn.execute("SET lock_timeout='1s'")

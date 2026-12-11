@@ -21,7 +21,7 @@ def require_external_stage(cur,op):
         """SELECT j.*,e.event_type,e.trust_level,e.payload
            FROM external_strategy_research j JOIN events e ON e.event_id=j.event_id
              AND e.user_id=j.user_id AND e.instance_id=j.instance_id
-           WHERE j.research_id=%s AND j.user_id=%s AND j.instance_id=%s""",
+           WHERE j.research_id=%s AND j.user_id=%s AND j.instance_id=%s FOR SHARE OF j""",
         (op["operation_id"],op["user_id"],op["instance_id"]))
     job=cur.fetchone()
     if (job is None or op["operation_type"]!=RESEARCH_OPERATION
@@ -30,6 +30,8 @@ def require_external_stage(cur,op):
             or job["event_type"]!="goal.external_research.staged.v1"
             or job["trust_level"]!="AUTHENTICATED_USER"):
         raise PermissionDenied("external research lacks exact approved stage")
+    from .research_grant_admin import require_grant_active
+    require_grant_active(cur,job["user_id"],job["instance_id"],"RESEARCH_GRANT",job["research_id"])
     expected={"research_id":str(job["research_id"]),"goal_id":str(job["goal_id"]),
               "goal_version":job["goal_version"],"provider":job["provider"],
               "query_sha256":digest(job["query"]),"source_turn_id":str(job["source_turn_id"]),
