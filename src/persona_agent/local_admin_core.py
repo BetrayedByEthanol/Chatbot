@@ -59,10 +59,19 @@ class Inspector:
     token:str=field(repr=False)
     instance_id:UUID
 
-    def read(self,view,*,private=False,target="",before=None):
+    def read(self,view,*,private=False,target="",before=None,after=None,after_task=None):
         from .developer_cli import build_parser,_execute,_validate,_plain
         if not self.token:
             raise ClientError("Connect an inspection credential first.")
+        # Owner cursors are not interchangeable. In particular diagnostics
+        # can legitimately advance to zero or to a watermark with no rows.
+        if after is not None and (private or view!="diagnostics" or
+                type(after) is not int or not 0<=after<=2**63-1):
+            raise ClientError("Invalid diagnostic continuation cursor.")
+        if after_task is not None and (private or view!="alignment"):
+            raise ClientError("Invalid alignment continuation cursor.")
+        if before is not None and (after is not None or after_task is not None):
+            raise ClientError("Continuation cursor does not match the view.")
         if private:
             if view not in PRIVATE_VIEWS:
                 raise ClientError("Unsupported private view.")
@@ -89,6 +98,8 @@ class Inspector:
             argv=["doctor"]
         elif view=="diagnostics":
             argv=["debug","--limit","50"]
+            if after is not None:
+                argv+=["--after",str(after)]
         elif view in ("trace-turn","trace-operation"):
             argv=["trace",TARGET_OPTIONS[view],str(UUID(target))]
         else:
@@ -98,6 +109,8 @@ class Inspector:
             if view in TARGET_OPTIONS:
                 identifier=str(int(target)) if view=="alignment" else str(UUID(target))
                 argv += [TARGET_OPTIONS[view],identifier]
+            if after_task is not None:
+                argv+=["--after-task",str(UUID(str(after_task)))]
         if target and view not in TARGET_OPTIONS:
             raise ClientError("This page has no target field.")
         if before is not None:

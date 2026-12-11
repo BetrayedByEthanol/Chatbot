@@ -125,6 +125,10 @@ class AdminWindow:
         self.result_queue=queue.Queue(maxsize=1)
         self.page_cursor=None
         self.page_query=None
+        # A diagnostic tail watermark survives navigation within this
+        # inspector connection, including reaching the current end.
+        self.diagnostic_query=None
+        self.diagnostic_after=None
         self.clear_timer=None
         self.rows={}
         self.result_source=None
@@ -500,6 +504,8 @@ class AdminWindow:
             self.clear_result()
             self.page_cursor=None
             self.page_query=None
+            self.diagnostic_query=None
+            self.diagnostic_after=None
             self.inspection_scope.set("Inspection instance: "+str(iid))
 
     def build_inspection(self):
@@ -521,9 +527,24 @@ class AdminWindow:
             self.inspect_target.set("")
             self.tab_changed()
         mode.bind("<<ComboboxSelected>>",mode_changed)
-        self.bar(tab,[("Read selected view",lambda:self.inspect(False)),("Next page",lambda:self.inspect(True))])
+        self.bar(tab,[("Read selected view",lambda:self.inspect(False)),("Next page",lambda:self.inspect(True)),
+                      ("Reset diagnostic tail",self.reset_diagnostic_tail)])
+        self.label(tab,"Diagnostics refresh resumes from the last collection watermark for this credential. Next page drains the remaining backlog; reset explicitly to reread retained history.")
         self.label(tab,"Target is required for trace, context, retrieval, specific status/run/step, prediction and alignment views. Use exact UUID or Background epoch; no arbitrary query.")
         self.label(tab,"Private views are historical snapshots, not continuous authorization. Refresh to revalidate consent and current source eligibility.")
+
+    def reset_diagnostic_tail(self):
+        if not self.dialog.askyesno("Reset diagnostic tail",
+                "Forget the local diagnostic watermark and reread retained history from the beginning? No stored records are changed.",
+                parent=self.root,default="no"):
+            return
+        self.diagnostic_query=None
+        self.diagnostic_after=None
+        if self.page_query is not None and self.page_query[2]=="diagnostics":
+            self.page_query=None
+            self.page_cursor=None
+        self.clear_result()
+        self.status.set("Diagnostic tail reset. Read diagnostics to begin again.")
 
     def inspect(self,next_page):
         if self.inspector is None:
@@ -533,18 +554,36 @@ class AdminWindow:
         view=self.inspect_view.get()
         target=self.inspect_target.get().strip()
         signature=(inspector,private,view,target)
-        before=None
+        cursor=None
         if next_page:
-            if self.page_query!=signature or not self.page_cursor:
+            if self.page_query!=signature or self.page_cursor is None:
                 raise ClientError("No next page for the current query.")
-            before=self.page_cursor
+            cursor=self.page_cursor
+        elif not private and view=="diagnostics" and self.diagnostic_query==signature:
+            # At the end, next_after is still the authoritative refresh
+            # watermark, even for empty pages and retention gaps.
+            cursor=self.diagnostic_after
+        options={"private":private,"target":target}
+        if not private and view=="diagnostics":
+            options["after"]=cursor
+        elif not private and view=="alignment":
+            options["after_task"]=cursor
+        else:
+            options["before"]=cursor
         if private and not self.dialog.askyesno("Explicit private inspection",
                     "Display the consent-gated private "+view+" snapshot? No export.",parent=self.root,default="no"):
             return
         def received(result):
             self.page_query=signature
-            self.page_cursor=result.get("next_before")
-        self.job("Inspection: "+view,lambda:inspector.read(view,private=private,target=target,before=before),
+            if not private and view=="diagnostics":
+                self.diagnostic_query=signature
+                self.diagnostic_after=result["next_after"]
+                self.page_cursor=self.diagnostic_after if result["has_more"] else None
+            elif not private and view=="alignment":
+                self.page_cursor=result.get("next_after_task")
+            else:
+                self.page_cursor=result.get("next_before")
+        self.job("Inspection: "+view,lambda:inspector.read(view,**options),
                  after=received,private=private,source="inspection-private" if private else "inspection-metadata:"+view)
 
     def require_user(self):
@@ -935,6 +974,8 @@ class AdminWindow:
                 self.inspection_scope.set("Inspection instance: "+str(self.issuer.instance_id))
                 self.page_query=None
                 self.page_cursor=None
+                self.diagnostic_query=None
+                self.diagnostic_after=None
             self.epoch+=1
             self.clear_result()
             finish()
