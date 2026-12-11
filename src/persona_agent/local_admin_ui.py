@@ -878,7 +878,8 @@ class AdminWindow:
         self.bar(tab,[("Read owned personas",lambda:self.lifecycle_read(False)),
                       ("Next personas",lambda:self.lifecycle_read(True))])
         self.row(tab,"Action",self.lifecycle_action,choices=("SWITCH","DEPART","RETURN"))
-        self.lifecycle_picker=self.row(tab,"Target instance UUID",self.lifecycle_target)
+        self.lifecycle_picker=self.row(tab,"Target instance UUID",self.lifecycle_target,choices=("",))
+        self.lifecycle_picker.configure(state="normal")
         self.row(tab,"Existing target conversation (optional)",self.lifecycle_conversation)
         self.label(tab,"Switch: enter an owned target UUID; leave conversation blank for a new conversation. Departure/return use the selected persona and exact presence revision. A switch issues a new bearer once; old generation is fenced.")
         self.bar(tab,[("Preview new",self.lifecycle_prepare),("Retry preview",self.lifecycle_preview),
@@ -900,6 +901,10 @@ class AdminWindow:
             if value.get("type")=="lifecycle_list":
                 self.lifecycle_cursor_client=client
                 self.lifecycle_cursor=value["next_after_instance"]
+                self.lifecycle_picker.configure(values=tuple(row["instance_id"] for row in value["records"]
+                    if row["mode"]=="INACTIVE"))
+                if value["mode"]=="BACKGROUND":
+                    self.user.scope=None
                 self.user_scope.set("Application scope: "+value["instance_id"]+" • generation "+
                                     str(value["generation"])+" • "+value["mode"])
             else:
@@ -925,8 +930,10 @@ class AdminWindow:
         if value.get("status")=="COMMITTED":
             self.lifecycle_cursor=None
             self.lifecycle_cursor_client=None
-            self.user_scope.set("Lifecycle committed: "+value["mode"]+" • generation "+str(value["generation"]) +
-                                (" • new bearer required" if value.get("reconnect_required") else ""))
+            self.user.scope=None
+            self.user_scope.set("Historical lifecycle outcome: "+value["mode"]+" • generation "+str(value["generation"]) +
+                                ". Verify current scope before acting." +
+                                (" New bearer required." if value.get("reconnect_required") else ""))
 
     def lifecycle_preview(self):
         client=self.require_user().lifecycle

@@ -461,6 +461,8 @@ class LifecycleClient:
         if after_instance is not None:
             req["after_instance"]=str(UUID(str(after_instance)))
         result=self._send(req)
+        if "successor_credential" in result:
+            raise ClientError("Unexpected secret in lifecycle list.")
         if result.get("type")=="lifecycle_list":
             UUID(result["instance_id"])
             if (type(result["generation"]) is not int or result["generation"]<1 or
@@ -494,6 +496,8 @@ class LifecycleClient:
         p=self._pending()
         self.pending=replace(p,digest=None,review_json="{}")
         result=self._send({"action":"lifecycle_preview","request_id":p.request_id,"change":p.change})
+        if "successor_credential" in result:
+            raise ClientError("Unexpected secret in lifecycle preview.")
         if result.get("type")=="lifecycle_preview":
             if (self.snapshot is None or result.get("instance_id")!=self.snapshot["instance_id"]
                     or result.get("generation")!=self.snapshot["generation"]):

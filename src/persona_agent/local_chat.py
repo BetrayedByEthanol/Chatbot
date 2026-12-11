@@ -60,6 +60,9 @@ class ChatClient:
                 if self.pending_message is not None:
                     self.write("Resolve the uncertain message before changing lifecycle.\n")
                     return
+                if line=="/lifecycle-preview":
+                    self._render(self.lifecycle.preview())
+                    return
                 if line=="/lifecycle-retry":
                     p=self.lifecycle._pending()
                     self._render(json.loads(p.review_json))
@@ -107,9 +110,9 @@ class ChatClient:
             return False
         if line=="/help":
             self.write("/status, /presence, /resume TURN_UUID, /ack RESPONSE_UUID, /retry, /forget-pending, /quit\n")
-            self.write("/personas [AFTER_UUID], /switch INSTANCE_UUID [CONVERSATION_UUID], /depart, /return, /lifecycle-receipt [REQUEST_UUID], /lifecycle-retry, /lifecycle-discard\n")
+            self.write("/personas [AFTER_UUID], /switch INSTANCE_UUID [CONVERSATION_UUID], /depart, /return, /lifecycle-receipt [REQUEST_UUID], /lifecycle-preview, /lifecycle-retry, /lifecycle-discard\n")
             return True
-        if line in ("/personas","/depart","/return","/lifecycle-retry","/lifecycle-receipt","/lifecycle-discard") or line.startswith(("/personas ","/switch ","/lifecycle-receipt ")):
+        if line in ("/personas","/depart","/return","/lifecycle-preview","/lifecycle-retry","/lifecycle-receipt","/lifecycle-discard") or line.startswith(("/personas ","/switch ","/lifecycle-receipt ")):
             self._lifecycle_command(line)
             return True
         if line=="/status":
@@ -144,6 +147,9 @@ class ChatClient:
         elif not line.strip():
             return True
         else:
+            if self.lifecycle.pending is not None:
+                self.write("Resolve the pending lifecycle request before sending a new message. Use /lifecycle-receipt or /lifecycle-discard.\n")
+                return True
             if self.pending_message is not None:
                 self.write("Prior submission may have committed. Use /retry or /status before sending new text.\n")
                 return True
