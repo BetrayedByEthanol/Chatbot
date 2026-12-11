@@ -1,6 +1,6 @@
 # Phase 3.5 — Supplemental debugging and administration user stories
 
-**Status:** Planned for the requested Phase 3.5 implementation checkpoint; new criteria unimplemented/unassessed. **Baseline:** main `83b50105dc1d171a80f669479978ea1b17dafb7e` (9 December 2026). [Phase 3.5 plan](phase3-5-plan.md) · [Roadmap](development-roadmap.md).
+**Status:** F1–F6c merged; [F7 consolidated acceptance candidate and per-story residuals](p35-f7-consolidated-acceptance.md). Formal criteria remain open or blocked; no canonical promotion. **Baseline:** main `83b50105dc1d171a80f669479978ea1b17dafb7e` (9 December 2026). [Phase 3.5 plan](phase3-5-plan.md) · [Roadmap](development-roadmap.md).
 
 18 supplemental stories PPA-US-145–162, deliberately after proposed TDEV 125–144. No canonical story is replaced, promoted, renumbered or moved; existing 124-row matrix and seven architectural phase exits remain intact. Priority P0 is within checkpoint, not original MVP. Authority: requested planning scope; detailed interface/engineering choices proposed for owner review. Existing confirmed architecture invariants remain binding. Do not infer formal architecture amendment, production deployment or TDEV/CRA approval. All stories require automated acceptance and explicit evidence before status changes. Existing partial foundations are reuse evidence, not completion of these criteria.
 
@@ -238,7 +238,7 @@ As an operator, I want to review registered tools, worker status and operation o
 
 ### PPA-US-162 — Demonstrate integrated Phase 3.5 acceptance
 
-**Checkpoint:** P3.5-F7 · **Priority:** P0 · **Owner:** Evaluation / Shared Infrastructure / all owners · **Authority:** Planned / proposed detail · **Implementation:** Not assessed (new criteria)
+**Checkpoint:** P3.5-F7 · **Priority:** P0 · **Owner:** Evaluation / Shared Infrastructure / all owners · **Authority:** Planned / proposed detail · **Implementation:** F7 candidate: verified F6c baseline, isolated real launcher/worker/restart/registered inference acceptance and paired observations; exact-head CI, target-host protocol/evidence, cloud decision and residual acceptance outstanding
 
 As an operator, I want reproducible evidence that diagnostics and administration are safe and usable before expanding autonomy, so that regressions are visible.
 
@@ -332,3 +332,7 @@ For each criterion retain test reference, tested commit, actual result, integrat
 ### F6c continuation / bounded F6 closure candidate
 
 [F6c authenticated persona selection and lifecycle integration](p35-f6c-authenticated-lifecycle.md) addresses the distinct selected-persona control gap. F6a/b/c remain implementation candidates pending exact-head review and F7 consolidated deployment/worker/provider acceptance. No formal promotion.
+
+### F7 candidate evidence
+
+[F7 consolidated acceptance and residual ledger](p35-f7-consolidated-acceptance.md) verifies merged F6c CI evidence and adds isolated live deployment and per-gate evidence collection. No formal phase or canonical promotion; E1–E7 remain controlling.
