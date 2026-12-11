@@ -302,8 +302,13 @@ class AdminWindow:
             # Newly issued secrets cannot be fetched again. Do not lose one
             # just because the user viewed a different page while waiting.
             if isinstance(value,IssuedCredential):
-                self.show_issued(value)
-            self.status.set("Request finished on another page. Reopen its receipt or refresh explicitly.")
+                try:
+                    self.show_issued(value)
+                except Exception:
+                    if not self.closed:
+                        self.status.set("Credential issuance completed; the one-time secret could not be displayed.")
+            if not self.closed:
+                self.status.set("Request finished on another page. Reopen its receipt or refresh explicitly.")
         else:
             try:
                 if isinstance(value,IssuedCredential):
@@ -321,7 +326,8 @@ class AdminWindow:
             except Exception:
                 self.clear_result()
                 self.status.set("Result unavailable. Read the receipt or refresh explicitly.")
-        self.root.after(80,self.poll)
+        if not self.closed:
+            self.root.after(80,self.poll)
 
     def render(self,title,value,*,private=False,source=None):
         self.clear_result()
@@ -459,6 +465,8 @@ class AdminWindow:
         def received(value):
             if value.get("type")=="operational_admin_health":
                 self.user_scope.set("Application scope: "+value["instance_id"]+" • generation "+str(value["generation"]))
+            else:
+                self.user_scope.set("Application credential unavailable or no longer selected.")
         self.job("Authenticated selected scope",lambda:user.read("health"),after=received,source="user")
 
     def connect_inspector(self):
@@ -486,6 +494,7 @@ class AdminWindow:
         self.inspect_target=self.tk.StringVar()
         mode=self.row(tab,"Access",self.inspect_mode,choices=("Metadata","Private (consent required)"))
         self.view_picker=self.row(tab,"View",self.inspect_view,choices=METADATA_VIEWS)
+        self.view_picker.bind("<<ComboboxSelected>>",lambda _:self.tab_changed())
         self.row(tab,"Target UUID / epoch",self.inspect_target)
         def mode_changed(_=None):
             private=self.inspect_mode.get()!="Metadata"
@@ -899,7 +908,13 @@ class AdminWindow:
                 self.user=UserAdmin(self.directory,credential.token)
                 self.user_scope.set("New application bearer loaded; verify scope with Health.")
             else:
-                self.inspector=Inspector(self.issuer._dsn,credential.token,self.issuer.instance_id)
+                dsn=self.env.get("PERSONA_INSPECTION_DSN")
+                if not dsn:
+                    self.dialog.showerror("Inspection configuration",
+                        "Set the separate PERSONA_INSPECTION_DSN before adopting an inspection credential.",
+                        parent=window)
+                    return
+                self.inspector=Inspector(dsn,credential.token,self.issuer.instance_id)
                 self.inspection_scope.set("Inspection instance: "+str(self.issuer.instance_id))
                 self.page_query=None
                 self.page_cursor=None

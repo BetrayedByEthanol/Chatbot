@@ -195,9 +195,10 @@ class UserAdmin:
             if view not in requests:
                 raise ClientError("Unsupported application view.")
             request=requests[view]
-        result=self._request(request)
         if view=="health":
             self.scope=None
+        result=self._request(request)
+        if view=="health":
             if result.get("type")=="operational_admin_health":
                 iid=str(UUID(result["instance_id"]))
                 generation=result["generation"]
