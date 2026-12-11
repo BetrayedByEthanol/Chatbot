@@ -285,3 +285,16 @@ def test_phase35_f7a_protocol_and_runbook_links_are_explicit():
             assert (path.parent/unquote(link)).resolve().exists(),(path.name,link)
     for entry in ("p35-f7-consolidated-acceptance.md","phase3-5-plan.md","phase3-5-user-stories.md"):
         assert "(p35-f7a-target-host-validation.md)" in _text(DOCS/entry)
+
+
+def test_phase35_f7b_scope_is_explicit_and_unaccepted():
+    path=DOCS/"p35-f7b-provider-verification.md"
+    content=_text(path)
+    assert "cloud-live BLOCKED" in content
+    assert "VERIFY_OPENAI_SYNTHETIC" in content and "ACCEPT_LOCAL_ONLY" in content
+    for link in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)",content,re.M):
+        if ":" not in link:
+            assert (path.parent/unquote(link)).resolve().exists(),(path.name,link)
+    for entry in ("p35-f7-consolidated-acceptance.md","p35-f3c-validation-closure.md",
+                  "phase3-5-plan.md","phase3-5-user-stories.md"):
+        assert "(p35-f7b-provider-verification.md)" in _text(DOCS/entry)
