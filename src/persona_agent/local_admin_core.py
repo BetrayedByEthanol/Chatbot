@@ -173,6 +173,7 @@ class UserAdmin:
         self._token=token
         self.pending=None
         self._consent=None
+        self.scope=None
 
     def _request(self,request):
         from .application_contracts import ApplicationEnvelope
@@ -194,7 +195,16 @@ class UserAdmin:
             if view not in requests:
                 raise ClientError("Unsupported application view.")
             request=requests[view]
-        return self._request(request)
+        result=self._request(request)
+        if view=="health":
+            self.scope=None
+            if result.get("type")=="operational_admin_health":
+                iid=str(UUID(result["instance_id"]))
+                generation=result["generation"]
+                if type(generation) is not int or generation<1:
+                    raise ClientError("Invalid authenticated scope.")
+                self.scope={"instance_id":iid,"generation":generation}
+        return result
 
     def prepare(self,action,fields):
         if self.pending is not None:
@@ -240,11 +250,13 @@ class UserAdmin:
         self.pending=None
 
     def presence(self,*,confirmed=False):
-        if confirmed is not True:
-            raise ClientError("Explicit presence confirmation required.")
+        if confirmed is not True or self.scope is None:
+            raise ClientError("Verify the selected scope and confirm explicit presence.")
         return self._request({"action":"presence","idempotency_key":str(uuid4())})
 
     def prepare_consent(self,principal,role,content_scope,ttl_seconds):
+        if self.scope is None:
+            raise ClientError("Verify the selected application scope first.")
         if self._consent is not None:
             raise ClientError("Resolve or discard the prior consent request first.")
         request={"action":"approve_inspection","request_id":str(uuid4()),
@@ -318,6 +330,10 @@ class ConfigurationAdmin:
         self.pending=replace(p,digest=None,review_json="{}")
         with _connect(self._dsn) as conn:
             result=_plain(preview_configuration(conn,self.authority,CHANGE.validate_json(p.change_json)))
+        if (result.get("user_id")!=str(self.authority.user_id)
+                or result.get("audit_instance_id")!=str(self.authority.instance_id)
+                or result.get("principal_id")!=str(self.authority.principal_id)):
+            raise ClientError("Configuration preview has the wrong operator scope.")
         self.pending=_assert_preview(p,result,configuration=True)
         return result
 
@@ -338,3 +354,70 @@ class ConfigurationAdmin:
 
     def discard(self):
         self.pending=None
+
+
+@dataclass(frozen=True)
+class IssuedCredential:
+    """One-time newly minted secret; never passed to generic result renderer."""
+    kind:str
+    session_id:UUID
+    expires_at:datetime
+    token:str=field(repr=False)
+    conversation_id:UUID|None=None
+
+
+class SessionIssuer:
+    """Separate explicitly configured trusted operator provisioning ingress.
+
+    This is not a login, selection command, or promotion of an inspector.
+    Existing owner functions validate scope and consent at commit.
+    """
+    def __init__(self,env):
+        self._dsn=env.get("PERSONA_SESSION_ISSUER_DSN")
+        self.user_id=UUID(env["PERSONA_SESSION_ISSUER_USER_ID"])
+        self.instance_id=UUID(env["PERSONA_SESSION_ISSUER_INSTANCE_ID"])
+        self.principal_id=UUID(env["PERSONA_SESSION_ISSUER_PRINCIPAL_ID"])
+        if not self._dsn:
+            raise ClientError("Explicit session-issuer configuration is missing.")
+
+    def actor(self):
+        from .lifecycle import TrustedPlatformActor
+        return TrustedPlatformActor(user_id=self.user_id,
+            source_id=f"local-session-issuer:{self.principal_id}")
+
+    def issue_application(self,*,generation,conversation_id=None,ttl_seconds):
+        from .application_auth import issue_application_session
+        if type(generation) is not int or generation<1:
+            raise ClientError("A current selected generation is required.")
+        with _connect(self._dsn) as conn:
+            cred=issue_application_session(conn,self.actor(),self.instance_id,generation,
+                conversation_id=UUID(conversation_id) if conversation_id else None,
+                ttl_seconds=ttl_seconds)
+        return IssuedCredential("application",cred.session_id,cred.expires_at,cred.token,cred.conversation_id)
+
+    def issue_inspection(self,*,principal_id,role,ttl_seconds,content_scope=None,grant_id=None):
+        from .inspection import issue_inspection_session,InspectionRole
+        from .application_contracts import InspectionContent
+        if bool(content_scope)!=bool(grant_id):
+            raise ClientError("Private inspection needs a matching content scope and consent grant.")
+        with _connect(self._dsn) as conn:
+            cred=issue_inspection_session(conn,self.actor(),self.instance_id,
+                principal_id=UUID(principal_id),role=InspectionRole(role),ttl_seconds=ttl_seconds,
+                private_read=bool(grant_id),private_export=False,private_capture=False,
+                sensitive_grant_ref=UUID(grant_id) if grant_id else None,
+                content_scope=InspectionContent(content_scope) if content_scope else None)
+        return IssuedCredential("inspection",cred.session_id,cred.expires_at,cred.token)
+
+    def revoke(self,kind,session_id,*,confirmed=False):
+        if confirmed is not True:
+            raise ClientError("Confirm the exact user-wide session withdrawal.")
+        if kind=="application":
+            from .application_auth import revoke_application_session as revoke
+        elif kind=="inspection":
+            from .inspection import revoke_inspection_session as revoke
+        else:
+            raise ClientError("Unsupported credential kind.")
+        with _connect(self._dsn) as conn:
+            changed=revoke(conn,self.actor(),UUID(session_id))
+        return {"type":"session_revoked","kind":kind,"session_id":str(UUID(session_id)),
+                "user_id":str(self.user_id),"replayed":not changed}

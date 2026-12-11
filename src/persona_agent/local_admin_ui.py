@@ -13,7 +13,7 @@ from uuid import UUID,uuid4
 
 from .local_admin_core import (
     Inspector,UserAdmin,ConfigurationAdmin,ClientError,METADATA_VIEWS,PRIVATE_VIEWS,
-    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,
+    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,
 )
 from .local_transport import runtime_directory,control,LocalUnavailable
 from .local_chat import safe_text
@@ -80,10 +80,13 @@ def form_change(action,values,*,new_id=None):
 
 def error_message(exc):
     # Never render repr(exc), Pydantic input, SQL, provider errors or tokens.
-    from .runtime import PermissionDenied,VersionConflict,IdempotencyConflict
     if isinstance(exc,ClientError):
         return str(exc)
-    if isinstance(exc,PermissionDenied):
+    try:
+        from .runtime import PermissionDenied,VersionConflict,IdempotencyConflict,StaleSelection
+    except ImportError:
+        return "Runtime dependencies unavailable. Install the application dependencies."
+    if isinstance(exc,(PermissionDenied,StaleSelection)):
         return "Access denied or target unavailable. Check credential, consent and scope."
     if isinstance(exc,(VersionConflict,IdempotencyConflict)):
         return "Revision or request conflict. Read the receipt and refresh state."
@@ -103,6 +106,7 @@ class AdminWindow:
         self.inspector=None
         self.user=None
         self.config=None
+        self.issuer=None
         self.config_snapshot=None
         self.config_loaded_kind=None
         self.buttons=[]
@@ -152,17 +156,22 @@ class AdminWindow:
         for seq in ("<<Copy>>","<<Cut>>","<<Paste>>","<Control-c>","<Control-x>",
                     "<Control-Insert>","<Button-2>","<Button-3>"):
             self.result.bind(seq,lambda _: "break")
-        self.button(output,"Clear displayed result",self.clear_result).pack(anchor="e",pady=6)
+        actions=ttk.Frame(output)
+        actions.pack(fill="x",pady=6)
+        self.button(actions,"Copy selected metadata UUID",self.copy_metadata_id).pack(side="left")
+        self.button(actions,"Clear displayed result",self.clear_result).pack(side="right")
         self.runtime_tab=self.tab("Runtime")
         self.inspect_tab=self.tab("Inspection")
         self.user_tab=self.tab("User controls")
         self.consent_tab=self.tab("Consent")
         self.config_tab=self.tab("Configuration")
+        self.issuer_tab=self.tab("Credentials")
         self.build_runtime()
         self.build_inspection()
         self.build_user()
         self.build_consent()
         self.build_config()
+        self.build_issuer()
         self.tabs.bind("<<NotebookTabChanged>>",self.tab_changed)
         self.root.after(80,self.poll)
         # Configuration is merely available; never read it or start workers
@@ -179,8 +188,18 @@ class AdminWindow:
                 self.status.set("Invalid preconfigured inspection scope.")
 
     def tab(self,name):
-        frame=self.ttk.Frame(self.tabs,padding=12)
-        self.tabs.add(frame,text=name)
+        # Scrollable forms keep all controls accessible at smaller displays.
+        outer=self.ttk.Frame(self.tabs)
+        self.tabs.add(outer,text=name)
+        canvas=self.tk.Canvas(outer,highlightthickness=0)
+        scroll=self.ttk.Scrollbar(outer,orient="vertical",command=canvas.yview)
+        scroll.pack(side="right",fill="y")
+        canvas.pack(fill="both",expand=True)
+        canvas.configure(yscrollcommand=scroll.set)
+        frame=self.ttk.Frame(canvas,padding=12)
+        item=canvas.create_window((0,0),window=frame,anchor="nw")
+        frame.bind("<Configure>",lambda _:canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>",lambda event:canvas.itemconfigure(item,width=event.width))
         return frame
 
     def button(self,parent,text,command):
@@ -280,12 +299,25 @@ class AdminWindow:
         if error:
             self.status.set(error)
         elif epoch!=self.epoch:
+            # Newly issued secrets cannot be fetched again. Do not lose one
+            # just because the user viewed a different page while waiting.
+            if isinstance(value,IssuedCredential):
+                self.show_issued(value)
             self.status.set("Request finished on another page. Reopen its receipt or refresh explicitly.")
         else:
             try:
-                if after is not None:
-                    after(value)
-                self.render(title,value,private=private,source=source)
+                if isinstance(value,IssuedCredential):
+                    # Only this one-time dialog receives the raw new bearer.
+                    # Never serialize it in the generic result panel.
+                    self.show_issued(value)
+                    self.render(title,{"kind":value.kind,"session_id":str(value.session_id),
+                        "expires_at":value.expires_at.isoformat(),
+                        "conversation_id":str(value.conversation_id) if value.conversation_id else None,
+                        "credential":"ISSUED_ONCE_NOT_RETRIEVABLE"},source="issuer")
+                else:
+                    if after is not None:
+                        after(value)
+                    self.render(title,value,private=private,source=source)
             except Exception:
                 self.clear_result()
                 self.status.set("Result unavailable. Read the receipt or refresh explicitly.")
@@ -304,7 +336,7 @@ class AdminWindow:
         # inspection metadata to a user authority; picker only accepts results
         # obtained through the current user credential.
         candidates=[]
-        if source=="user":
+        if source in ("user","inspection-metadata"):
             if isinstance(value.get("records"),list):
                 candidates.extend(value["records"])
             if isinstance(value.get("goal"),dict):
@@ -314,18 +346,44 @@ class AdminWindow:
             candidates.extend(value.get("operations",{}).get("records",[]) if isinstance(value.get("operations"),dict) else [])
             candidates.extend(value.get("managed_capability_policy",[]))
         for index,row in enumerate(candidates):
-            kind=row.get("_kind") or ("GOAL" if "goal_id" in row and "operation_id" not in row and "task_id" not in row
-                else "OPERATION" if "operation_id" in row else "TASK" if "task_id" in row
-                else "CAPABILITY" if "capability" in row else "")
-            key={"GOAL":"goal_id","OPERATION":"operation_id","TASK":"task_id"}.get(kind,"target_id")
+            # User target types use the explicit read kind or known owner
+            # records. Metadata rows use the view's own identifier, not
+            # referenced operation/goal IDs from a different domain.
+            if source=="inspection-metadata":
+                key=next((k for k in ("memory_id","reflection_id","prediction_id","summary_id",
+                    "episode_id","thread_id","act_id","relationship_id","selection_id","evidence_id",
+                    "report_id","variant_id","run_id","tool_call_id","occurrence_id","strategy_id",
+                    "task_id","goal_id","operation_id","turn_id","conversation_id","event_id")
+                    if k in row),None)
+                kind=key[:-3].upper() if key else ""
+            else:
+                kind=row.get("_kind") or ("OPERATION" if "operation_id" in row else
+                    "TASK" if "task_id" in row else "GOAL" if "goal_id" in row else
+                    "CAPABILITY" if "capability" in row else "")
+                key={"GOAL":"goal_id","OPERATION":"operation_id","TASK":"task_id"}.get(kind,"target_id")
             target=row.get(key) or row.get("target_id")
-            if not kind or not target or type(row.get("version")) is not int:
+            version=row.get("version",row.get("review_version",row.get("revision")))
+            if not kind or not target or (source=="user" and type(version) is not int):
+                continue
+            try:
+                target=str(UUID(str(target)))
+            except ValueError:
                 continue
             iid=str(index)
-            self.rows[iid]=(kind,str(target),row["version"])
-            self.tree.insert("","end",iid=iid,values=(kind,target,row.get("status",""),row["version"]))
+            self.rows[iid]=(kind,target,version)
+            self.tree.insert("","end",iid=iid,values=(kind,target,row.get("status",row.get("record_status","")),
+                                                     version if version is not None else ""))
         if private:
             self.clear_timer=self.root.after(30000,self.clear_result)
+
+    def copy_metadata_id(self):
+        selected=self.tree.selection()
+        if self.result_source!="inspection-metadata" or not selected or selected[0] not in self.rows:
+            raise ClientError("Select an identifier from a metadata inspection result, not private content.")
+        _,identifier,_=self.rows[selected[0]]
+        self.root.clipboard_clear()
+        self.root.clipboard_append(identifier)
+        self.status.set("Copied metadata UUID only. A target identifier does not grant authority.")
 
     def confirm_exact(self,title,value):
         """Scrollable exact confirmation, no default affirmative keyboard action."""
@@ -461,7 +519,7 @@ class AdminWindow:
             self.page_query=signature
             self.page_cursor=result.get("next_before")
         self.job("Inspection: "+view,lambda:inspector.read(view,private=private,target=target,before=before),
-                 after=received,private=private,source="inspection")
+                 after=received,private=private,source="inspection-private" if private else "inspection-metadata")
 
     def require_user(self):
         if self.user is None:
@@ -574,8 +632,9 @@ class AdminWindow:
 
     def record_presence(self):
         user=self.require_user()
-        if self.dialog.askyesno("Primary activity","Record explicit user activity for the selected persona?",
-                                parent=self.root,default="no"):
+        if user.scope is None:
+            raise ClientError("Verify the selected application scope first.")
+        if self.confirm_exact("Primary activity",{"action":"presence",**user.scope}):
             self.job("Explicit primary activity",lambda:user.presence(confirmed=True))
 
     def build_consent(self):
@@ -609,7 +668,9 @@ class AdminWindow:
         self.submit_consent(user,json.loads(user._consent))
 
     def submit_consent(self,user,request):
-        if self.confirm_exact("Explicit inspection consent",request):
+        if user.scope is None:
+            raise ClientError("Verify the selected application scope first.")
+        if self.confirm_exact("Explicit inspection consent",{"authenticated_scope":user.scope,"request":request}):
             def received(value):
                 if value.get("type")=="inspection_consent":
                     self.grant_id.set(value["grant_id"])
@@ -721,6 +782,137 @@ class AdminWindow:
                                 parent=self.root,default="no"):
             config.discard()
             self.clear_result()
+
+
+    def build_issuer(self):
+        tab=self.issuer_tab
+        self.issuer_scope=self.tk.StringVar(value="Trusted session issuer: not loaded")
+        self.ttk.Label(tab,textvariable=self.issuer_scope,wraplength=550).pack(anchor="w")
+        self.label(tab,"Optional separately configured trusted OS issuer (PERSONA_SESSION_ISSUER_*). Existing owner contracts only. This is not login, persona selection or a grant inferred from an inspector role.")
+        self.bar(tab,[("Show configured issuer scope",self.show_issuer_scope)])
+        self.generation=self.tk.StringVar()
+        self.conversation_id=self.tk.StringVar()
+        self.app_ttl=self.tk.StringVar(value="3600")
+        self.row(tab,"Selected generation",self.generation)
+        self.row(tab,"Conversation UUID (optional)",self.conversation_id)
+        self.row(tab,"Application TTL seconds",self.app_ttl)
+        self.bar(tab,[("Issue application bearer…",self.issue_app)])
+        self.ttk.Separator(tab).pack(fill="x",pady=6)
+        self.issue_principal=self.tk.StringVar()
+        self.issue_role=self.tk.StringVar(value="DEVELOPER")
+        self.issue_content=self.tk.StringVar(value="METADATA_ONLY")
+        self.issue_grant=self.tk.StringVar()
+        self.issue_ttl=self.tk.StringVar(value="300")
+        self.row(tab,"Inspection principal UUID",self.issue_principal)
+        self.row(tab,"Role",self.issue_role,choices=("USER","OBSERVER","ADMINISTRATOR","DEVELOPER"))
+        self.row(tab,"Content",self.issue_content,choices=("METADATA_ONLY","CONVERSATION","MEMORY",
+            "COGNITION","AFFECT","RELATIONSHIP","WORKFLOW"))
+        self.row(tab,"Existing consent grant UUID",self.issue_grant)
+        self.row(tab,"Inspection TTL seconds",self.issue_ttl)
+        self.bar(tab,[("Issue inspection bearer…",self.issue_inspection)])
+        self.ttk.Separator(tab).pack(fill="x",pady=6)
+        self.revoke_kind=self.tk.StringVar(value="application")
+        self.revoke_id=self.tk.StringVar()
+        self.row(tab,"Session kind",self.revoke_kind,choices=("application","inspection"))
+        self.row(tab,"Session UUID (user-wide)",self.revoke_id)
+        self.bar(tab,[("Revoke session…",self.revoke_session)])
+        self.label(tab,"Issued secrets are returned once in a separate dialog. No credential lookup/export or automatic session replacement. Application issuance requires the currently selected Foreground instance; existing trusted primary-user selection ingress remains separate.")
+
+    def require_issuer(self):
+        if self.issuer is None:
+            self.issuer=SessionIssuer(self.env)
+            auth=self.issuer
+            self.issuer_scope.set("Issuer: "+str(auth.principal_id)+"\nUser: "+str(auth.user_id)+
+                                  "\nIssuance instance: "+str(auth.instance_id))
+        return self.issuer
+
+    def show_issuer_scope(self):
+        self.require_issuer()
+
+    def issuer_identity(self,issuer):
+        return {"issuer_principal_id":str(issuer.principal_id),"user_id":str(issuer.user_id),
+                "instance_id":str(issuer.instance_id)}
+
+    def issue_app(self):
+        issuer=self.require_issuer()
+        generation=int(self.generation.get())
+        conv=self.conversation_id.get().strip()
+        ttl=int(self.app_ttl.get())
+        if self.confirm_exact("Trusted application session issuance",{
+                **self.issuer_identity(issuer),"generation":generation,"conversation_id":conv or "NEW",
+                "ttl_seconds":ttl,"action":"ISSUE_APPLICATION_SESSION"}):
+            self.job("Application credential issuance",lambda:issuer.issue_application(
+                generation=generation,conversation_id=conv or None,ttl_seconds=ttl))
+
+    def issue_inspection(self):
+        issuer=self.require_issuer()
+        principal,role=self.issue_principal.get().strip(),self.issue_role.get()
+        scope=self.issue_content.get()
+        grant=self.issue_grant.get().strip()
+        ttl=int(self.issue_ttl.get())
+        content=None if scope=="METADATA_ONLY" else scope
+        if self.confirm_exact("Trusted inspection session issuance",{
+                **self.issuer_identity(issuer),"principal_id":principal,"role":role,
+                "content_scope":scope,"grant_id":grant or None,"ttl_seconds":ttl,
+                "private_export":False,"private_capture":False,"action":"ISSUE_INSPECTION_SESSION"}):
+            self.job("Inspection credential issuance",lambda:issuer.issue_inspection(
+                principal_id=principal,role=role,ttl_seconds=ttl,content_scope=content,grant_id=grant or None))
+
+    def revoke_session(self):
+        issuer=self.require_issuer()
+        kind,sid=self.revoke_kind.get(),str(UUID(self.revoke_id.get().strip()))
+        if self.confirm_exact("Trusted user-wide session withdrawal",{
+                "user_id":str(issuer.user_id),"issuer_principal_id":str(issuer.principal_id),
+                "kind":kind,"session_id":sid,"action":"REVOKE_SESSION","scope":"USER_WIDE"}):
+            self.job("Session withdrawal",lambda:issuer.revoke(kind,sid,confirmed=True))
+
+    def show_issued(self,credential):
+        # The result queue holds this object transiently. It is never passed
+        # through a general JSON renderer, saved, logged or auto-copied.
+        self.revoke_kind.set(credential.kind)
+        self.revoke_id.set(str(credential.session_id))
+        window=self.tk.Toplevel(self.root)
+        window.title("New credential • displayed once")
+        window.geometry("630x240")
+        window.transient(self.root)
+        window.grab_set()
+        self.ttk.Label(window,text="A new bearer has been issued. Deliver it confidentially; do not save it in logs. "
+            "Closing this dialog cannot recover the secret. Session UUID is available for withdrawal.",
+            wraplength=570,padding=12).pack(fill="x")
+        self.ttk.Label(window,text=str(credential.session_id)).pack()
+        token=self.tk.StringVar(value=credential.token)
+        entry=self.ttk.Entry(window,textvariable=token,show="*",state="readonly",width=58,exportselection=False)
+        entry.pack(padx=12,pady=8,fill="x")
+        for seq in ("<<Copy>>","<<Cut>>","<Control-c>","<Control-Insert>","<Button-2>"):
+            entry.bind(seq,lambda _: "break")
+        def reveal():
+            entry.configure(show="")
+        def finish():
+            token.set("")
+            window.destroy()
+        def adopt():
+            if credential.kind=="application":
+                if self.user is not None and (self.user.pending is not None or self.user._consent is not None):
+                    if not self.dialog.askyesno("Replace credential","Discard local pending drafts? Committed receipts remain.",
+                                                parent=window,default="no"):
+                        return
+                self.user=UserAdmin(self.directory,credential.token)
+                self.user_scope.set("New application bearer loaded; verify scope with Health.")
+            else:
+                self.inspector=Inspector(self.issuer._dsn,credential.token,self.issuer.instance_id)
+                self.inspection_scope.set("Inspection instance: "+str(self.issuer.instance_id))
+                self.page_query=None
+                self.page_cursor=None
+            self.epoch+=1
+            self.clear_result()
+            finish()
+        frame=self.ttk.Frame(window,padding=8)
+        frame.pack(fill="x")
+        self.ttk.Button(frame,text="Reveal once",command=reveal).pack(side="left",padx=3)
+        self.ttk.Button(frame,text="Use in this window",command=adopt).pack(side="left",padx=3)
+        self.ttk.Button(frame,text="Close",command=finish).pack(side="right",padx=3)
+        window.protocol("WM_DELETE_WINDOW",finish)
+        self.root.wait_window(window)
 
 
 def main(argv=None):
