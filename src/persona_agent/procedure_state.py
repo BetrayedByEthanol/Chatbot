@@ -238,12 +238,20 @@ def publish_shared_procedure(connection: Connection, actor: TrustedActor,
         if persona_id!=command.persona_id:
             raise PermissionDenied("shared procedure persona mismatch")
         cur.execute(
-            """SELECT 1 FROM procedure_publish_grants
-               WHERE user_id=%s AND persona_id=%s AND active""",
+            """SELECT grant_id,active FROM procedure_publish_grants
+               WHERE user_id=%s AND persona_id=%s FOR SHARE""",
             (actor.user_id,persona_id),
         )
-        if cur.fetchone() is None:
+        grant=cur.fetchone()
+        if grant is None or not grant["active"]:
             raise PermissionDenied("no approved procedure publishing grant")
+        # A separate statement after acquiring the grant row lock sees any
+        # committed withdrawal, including one that won a concurrent race.
+        cur.execute("""SELECT 1 FROM procedure_publish_grant_withdrawals
+                       WHERE user_id=%s AND persona_id=%s AND grant_id=%s""",
+                    (actor.user_id,persona_id,grant["grant_id"]))
+        if cur.fetchone() is not None:
+            raise PermissionDenied("procedure publishing grant withdrawn")
         # FOR UPDATE cannot lock a missing template. Serialize by template
         # identity before looking up version zero, including across publishers
         # with different users/instances and therefore different event streams.

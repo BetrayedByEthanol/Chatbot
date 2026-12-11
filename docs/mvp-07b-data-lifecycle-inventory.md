@@ -69,3 +69,8 @@ Migration 0120 persists scoped model-dispatch identifiers, registry revision/pro
 ### F7c3a — retention review records
 
 Migration 0138 adds exact scoped immutable request-review metadata, opaque operator policy/inventory references, event/outbox and approval digest. Neither the original pending request nor Memory/source/revision copies are erased. Review is not an executable policy, retention period, consent or certification. The operator must assess all primary/derived/backup/provider/export surfaces above and obtain deployment-specific approval; no references constitute proof of actual copy inventory. Future owner erasure contracts must include the review records themselves and retained event/outbox metadata. Do not copy private inventory contents into the review, logs, or repository.
+
+
+### F7c3b — publishing authorization history
+
+Migration 0139 adds opaque grant UUID and immutable scoped withdrawal receipt with operator principal, audit instance, exact digest and event/outbox. Existing grant provenance remains; no private template or evidence contents copied. Withdrawal prevents future publication, not access to historical shared methods or private pinned variants. These authorization and audit identifiers remain within future retention/erasure inventory; no new deletion policy.

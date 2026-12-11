@@ -13,7 +13,7 @@ from uuid import UUID,uuid4
 
 from .local_admin_core import (
     Inspector,UserAdmin,ConfigurationAdmin,ClientError,METADATA_VIEWS,PRIVATE_VIEWS,
-    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,LifecycleOutcome,ReconciliationAdmin,PersonaRoleAdmin,
+    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,LifecycleOutcome,ReconciliationAdmin,PersonaRoleAdmin,RetentionAdmin,PublishGrantAdmin,
 )
 from .local_transport import runtime_directory,control,LocalUnavailable
 from .local_chat import safe_text
@@ -119,6 +119,9 @@ class AdminWindow:
         self.config=None
         self.role_admin=None
         self.role_snapshot=None
+        self.retention_admin=None
+        self.publish_grant_admin=None
+        self.publish_grant_snapshot=None
         self.reconciliation=None
         self.issuer=None
         self.config_snapshot=None
@@ -187,6 +190,8 @@ class AdminWindow:
         self.issuer_tab=self.tab("Credentials")
         self.lifecycle_tab=self.tab("Lifecycle")
         self.reconciliation_tab=self.tab("Reconciliation")
+        self.retention_tab=self.tab("Retention")
+        self.publish_grant_tab=self.tab("Publishing grant")
         self.build_runtime()
         self.build_inspection()
         self.build_user()
@@ -196,6 +201,8 @@ class AdminWindow:
         self.build_issuer()
         self.build_lifecycle()
         self.build_reconciliation()
+        self.build_retention()
+        self.build_publish_grant()
         self.tabs.bind("<<NotebookTabChanged>>",self.tab_changed)
         self.root.after(80,self.poll)
         # Configuration is merely available; never read it or start workers
@@ -968,6 +975,170 @@ class AdminWindow:
         if self.dialog.askyesno("Discard role draft","Discard the local draft only? Committed revisions are unaffected.",
                                 parent=self.root,default="no"):
             self.require_role_admin().discard()
+            self.clear_result()
+
+    def build_retention(self):
+        tab=self.retention_tab
+        self.retention_scope=self.tk.StringVar(value="Trusted retention operator: not loaded")
+        self.ttk.Label(tab,textvariable=self.retention_scope,wraplength=550).pack(anchor="w")
+        self.label(tab,"Review existing pending erasure requests only. No deletion, timer, policy enforcement or propagation certification. Use opaque external references, never private content.")
+        self.retention_cursor=None
+        self.retention_records={}
+        self.retention_choice=self.tk.StringVar()
+        self.retention_picker=self.row(tab,"Memory request",self.retention_choice,choices=("",))
+        self.retention_picker.bind("<<ComboboxSelected>>",self.retention_select)
+        self.retention_target=self.tk.StringVar(value="No request selected")
+        self.ttk.Label(tab,textvariable=self.retention_target,wraplength=550).pack(anchor="w")
+        self.bar(tab,[("List requests",lambda:self.retention_list(False)),
+                      ("Next page",lambda:self.retention_list(True))])
+        self.retention_blocker=self.tk.StringVar(value="")
+        self.retention_policy=self.tk.StringVar()
+        self.retention_inventory=self.tk.StringVar()
+        self.row(tab,"Review blocker",self.retention_blocker,choices=("", "POLICY_UNAPPROVED",
+            "COPY_INVENTORY_INCOMPLETE","OWNER_ERASURE_CONTRACT_MISSING"))
+        self.row(tab,"Policy reference UUID",self.retention_policy)
+        self.row(tab,"Inventory reference UUID",self.retention_inventory)
+        self.bar(tab,[("Preview new",self.retention_prepare),("Retry preview",self.retention_preview),
+                      ("Record exact…",self.retention_apply)])
+        self.retention_receipt_id=self.tk.StringVar()
+        self.row(tab,"Review request UUID",self.retention_receipt_id)
+        self.bar(tab,[("Read receipt",self.retention_receipt),("Discard draft",self.retention_discard)])
+
+    def require_retention(self):
+        if self.retention_admin is None:
+            self.retention_admin=RetentionAdmin(self.env)
+            auth=self.retention_admin.authority
+            self.retention_scope.set("Trusted operator: "+str(auth.principal_id)+" • Instance: "+str(auth.instance_id))
+        return self.retention_admin
+
+    def retention_list(self,next_page):
+        client=self.require_retention()
+        if next_page and self.retention_cursor is None:
+            raise ClientError("No next retention page.")
+        cursor=self.retention_cursor if next_page else None
+        def received(value):
+            self.retention_cursor=value["next_after"]
+            self.retention_records={r["memory_id"]:r for r in value["records"]}
+            self.retention_picker.configure(values=("",*self.retention_records))
+            self.retention_choice.set("")
+            self.retention_select()
+        self.job("Pending retention reviews",lambda:client.list(after=cursor),after=received,private=True)
+
+    def retention_select(self,_=None):
+        row=self.retention_records.get(self.retention_choice.get())
+        self.retention_target.set("No request selected" if row is None else
+            "Erasure request: "+row["erasure_request_id"]+" • Memory version "+str(row["requested_version"])
+            +" • Review "+str(row["review_revision"])+" • "+row["blocker"])
+        self.retention_blocker.set(row["blocker"] if row and row["blocker"]!="NOT_REVIEWED" else "")
+        self.retention_policy.set((row.get("policy_ref") or "") if row else "")
+        self.retention_inventory.set((row.get("inventory_ref") or "") if row else "")
+
+    def retention_prepare(self):
+        client=self.require_retention()
+        row=self.retention_records.get(self.retention_choice.get())
+        if row is None:
+            raise ClientError("List and select a pending erasure request first.")
+        args=(row["memory_id"],row["erasure_request_id"],row["requested_version"],row["review_revision"],
+              self.retention_blocker.get(),self.retention_policy.get().strip(),self.retention_inventory.get().strip())
+        self.job("Retention review preview",lambda:client.prepare(*args),after=self.retention_remember,private=True)
+
+    def retention_remember(self,value):
+        if self.retention_admin and self.retention_admin.pending:
+            self.retention_receipt_id.set(self.retention_admin.pending.request_id)
+        if value.get("type")=="retention_review_receipt":
+            self.retention_cursor=None
+            self.retention_records={}
+            self.retention_picker.configure(values=("",))
+            self.retention_choice.set("")
+            self.retention_select()
+
+    def retention_preview(self):
+        self.job("Retry exact retention review",self.require_retention().preview,
+                 after=self.retention_remember,private=True)
+
+    def retention_apply(self):
+        client=self.require_retention()
+        p=client._pending()
+        if not p.digest:
+            raise ClientError("No current eligible review preview.")
+        if self.confirm_exact("Record retention review (no deletion)",json.loads(p.review_json)):
+            self.job("Record retention review",lambda:client.apply(confirmed=True),
+                     after=self.retention_remember,private=True)
+
+    def retention_receipt(self):
+        client=self.require_retention()
+        rid=str(UUID(self.retention_receipt_id.get().strip()))
+        self.job("Retention review receipt",lambda:client.receipt(rid),private=True)
+
+    def retention_discard(self):
+        if self.dialog.askyesno("Discard review draft","Discard local draft only? Committed review remains.",
+                                parent=self.root,default="no"):
+            self.require_retention().discard()
+            self.clear_result()
+
+    def build_publish_grant(self):
+        tab=self.publish_grant_tab
+        self.publish_grant_scope=self.tk.StringVar(value="Trusted publishing operator: not loaded")
+        self.ttk.Label(tab,textvariable=self.publish_grant_scope,wraplength=550).pack(anchor="w")
+        self.label(tab,"Withdraw the configured user's existing shared-definition publishing grant. Every instance of that user and definition is affected. Other publishers, published versions, private variants, execution grants and selection are unchanged. No issuance or restoration here.")
+        self.bar(tab,[("Read publishing grant",self.publish_grant_read)])
+        self.bar(tab,[("Preview withdrawal",self.publish_grant_prepare),("Retry preview",self.publish_grant_preview),
+                      ("Withdraw exact…",self.publish_grant_apply)])
+        self.publish_grant_receipt_id=self.tk.StringVar()
+        self.row(tab,"Withdrawal request UUID",self.publish_grant_receipt_id)
+        self.bar(tab,[("Read receipt",self.publish_grant_receipt),("Discard draft",self.publish_grant_discard)])
+
+    def require_publish_grant(self):
+        if self.publish_grant_admin is None:
+            self.publish_grant_admin=PublishGrantAdmin(self.env)
+        return self.publish_grant_admin
+
+    def publish_grant_read(self):
+        client=self.require_publish_grant()
+        def received(value):
+            self.publish_grant_snapshot=value
+            self.publish_grant_scope.set("User: "+value["user_id"]+" • Definition: "+value["persona_id"]
+                +" • "+value["target"]["status"]+" • Affected instances: "+str(value["affected_instance_count"]))
+        self.job("Scoped publishing grant",client.read,after=received,private=True)
+
+    def publish_grant_prepare(self):
+        client=self.require_publish_grant()
+        value=self.publish_grant_snapshot
+        if value is None or value["target"]["status"]!="ACTIVE":
+            raise ClientError("Read an active scoped publishing grant first.")
+        args=(value["persona_id"],value["target"]["grant_id"],value["target"]["version"])
+        self.job("Publishing withdrawal preview",lambda:client.prepare(*args),
+                 after=self.publish_grant_remember,private=True)
+
+    def publish_grant_remember(self,value):
+        if self.publish_grant_admin and self.publish_grant_admin.pending:
+            self.publish_grant_receipt_id.set(self.publish_grant_admin.pending.request_id)
+        if value.get("type")=="publish_grant_receipt":
+            self.publish_grant_snapshot=None
+            self.publish_grant_scope.set("Withdrawal recorded; read current scoped grant.")
+
+    def publish_grant_preview(self):
+        self.job("Retry exact publishing withdrawal",self.require_publish_grant().preview,
+                 after=self.publish_grant_remember,private=True)
+
+    def publish_grant_apply(self):
+        client=self.require_publish_grant()
+        p=client._pending()
+        if not p.digest:
+            raise ClientError("No current eligible withdrawal preview.")
+        if self.confirm_exact("Withdraw publishing grant (all matching user instances)",json.loads(p.review_json)):
+            self.job("Withdraw publishing grant",lambda:client.apply(confirmed=True),
+                     after=self.publish_grant_remember,private=True)
+
+    def publish_grant_receipt(self):
+        client=self.require_publish_grant()
+        rid=str(UUID(self.publish_grant_receipt_id.get().strip()))
+        self.job("Publishing withdrawal receipt",lambda:client.receipt(rid),private=True)
+
+    def publish_grant_discard(self):
+        if self.dialog.askyesno("Discard withdrawal draft","Discard local draft only? Committed withdrawal remains.",
+                                parent=self.root,default="no"):
+            self.require_publish_grant().discard()
             self.clear_result()
 
     def build_reconciliation(self):
