@@ -262,6 +262,12 @@ def _approve(cur,identity,request):
 
 
 def _health(cur,identity,limit,after_grant=None,after_research_grant=None):
+    return _scoped_health(cur,identity,limit,after_grant,after_research_grant,
+                          mode="FOREGROUND",generation=identity.generation)
+
+
+def _scoped_health(cur,identity,limit,after_grant=None,after_research_grant=None,*,mode,generation):
+    """Fixed metadata projection; callers establish authority and actual lifecycle."""
     scope=_scope(identity)
     cur.execute("""SELECT status,count(*) AS count FROM operations
                    WHERE user_id=%s AND instance_id=%s GROUP BY status ORDER BY status""",scope)
@@ -299,7 +305,7 @@ def _health(cur,identity,limit,after_grant=None,after_research_grant=None):
     research_next=({"kind":research[limit-1]["kind"],"target_id":str(research[limit-1]["target_id"])}
                    if len(research)>limit else None)
     return {"type":"operational_admin_health","instance_id":str(identity.instance_id),
-            "mode":"FOREGROUND","generation":identity.generation,"operation_counts":counts,
+            "mode":mode,"generation":generation,"operation_counts":counts,
             "operations":{"records":[_public(r) for r in rows[:limit]],"truncated":len(rows)>limit},
             "leases":dict(leases),"worker_liveness":"NOT_PROBED",
             "instance_resource_reservations":{"records":[dict(r) for r in resources[:100]],

@@ -79,8 +79,13 @@ def test_review_is_scoped_versioned_and_never_certifies_erasure(dsn):
     r2=call(dsn,apply_retention_review,auth,cmd2,confirmed_sha256=d["approval_sha256"])
     assert r2["review_revision"]==2 and not r2["propagation_complete"]
     assert call(dsn,read_retention_receipt,auth,cmd.request_id)["current_review_revision"]==2
-    assert call(dsn,read_operator_health,auth)["mode"]=="INACTIVE"
+    health=call(dsn,read_operator_health,auth)
+    assert health["mode"]=="INACTIVE" and health["generation"] is None
+    assert health["persona_configuration"]["target_id"]==str(iid)
+    assert health["global_pool_usage"]=="NOT_AUTHORIZED_BY_SCOPE"
     assert call(dsn,read_operator_health,replace(auth,instance_id=other))["mode"]=="FOREGROUND"
+    with pytest.raises(PermissionDenied):
+        call(dsn,read_operator_health,replace(auth,instance_id=fid))
     after=snapshot(dsn,uid)
     assert after[:2]==before[:2] and after[3:]==before[3:]
     assert after[2][0]==before[2][0]+1  # one durable governance event, no execution
@@ -92,3 +97,27 @@ def test_review_is_scoped_versioned_and_never_certifies_erasure(dsn):
         assert conn.execute("SELECT e.event_type FROM events e JOIN outbox o USING(event_id) WHERE e.event_id=%s",(r2["event_id"],)).fetchone()==("memory.retention.reviewed.v1",)
         with pytest.raises(psycopg.Error):
             conn.execute("DELETE FROM memory_retention_reviews WHERE memory_id=%s",(saved.memory_id,))
+
+
+def test_trusted_retention_cli_exact_roundtrip(dsn):
+    from io import StringIO
+    import json
+    from persona_agent.admin_cli import main
+    uid,iid=seed(dsn)
+    app=AuthenticatedTextApplication(dsn,FakeGateway())
+    _,_,saved,p=pending(dsn,uid,iid,app)
+    env={"PERSONA_ADMIN_DSN":dsn,"PERSONA_ADMIN_USER_ID":str(uid),
+         "PERSONA_ADMIN_INSTANCE_ID":str(iid),"PERSONA_ADMIN_PRINCIPAL_ID":str(uuid4())}
+    def cli(args,raw=""):
+        out,err=StringIO(),StringIO()
+        assert main(args,env=env,stdin=StringIO(raw),stdout=out,stderr=err)==0,err.getvalue()
+        return json.loads(out.getvalue())
+    rows=cli(["retention-list","--limit","1"])
+    assert rows["records"][0]["memory_id"]==str(saved.memory_id)
+    cmd=RetentionReview(request_id=uuid4(),memory_id=saved.memory_id,erasure_request_id=UUID(p["request_id"]),
+                        requested_version=2,expected_review_revision=0,blocker="POLICY_UNAPPROVED")
+    draft=cli(["retention-preview"],cmd.model_dump_json())
+    r=cli(["retention-apply","--confirm",draft["approval_sha256"]],cmd.model_dump_json())
+    assert r["review_revision"]==1 and not r["erasure_confirmed"]
+    assert cli(["retention-receipt","--request",str(cmd.request_id)])["event_id"]==r["event_id"]
+    assert cli(["health","--limit","1"])["mode"]=="FOREGROUND"
