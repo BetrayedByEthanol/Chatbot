@@ -192,3 +192,65 @@ def test_exclusive_evidence_creation(tmp_path):
         runner.save(path,{"observed":2})
     assert runner.read_json(path)=={"observed":1}
     assert path.stat().st_mode&0o077==0
+
+
+def test_runner_freezes_protocol_and_passes_only_isolated_test_configuration(tmp_path,monkeypatch):
+    p,live,contention,host=inputs()
+    raw=json.dumps(p,indent=2).encode()+b"\n"
+    path=tmp_path/"protocol.json"
+    path.write_bytes(raw)
+    monkeypatch.delenv("GITHUB_ACTIONS",raising=False)
+    monkeypatch.setenv("P35_F7A_DEPLOY_DB","private-deployment-fixture")
+    monkeypatch.setenv("P35_F7A_CONTENTION_DB","private-contention-fixture")
+    identity={"clean_checkout":True,"checkout_sha":p["checkout_sha"],
+        "hardware_sha256":p["hardware_sha256"],"model":{"model_digest":p["model_digest"]},
+        "migration_sha256":"e"*64,"kernel":"fixture","python":"fixture","nvidia_devices":None}
+    monkeypatch.setattr(runner,"inventory",lambda _:identity.copy())
+    checks=[]
+    def db(stack,dsn,prefix):
+        checks.append((dsn,prefix))
+        return "16"
+    monkeypatch.setattr(runner,"check_database",db)
+    driver=types.ModuleType("psycopg")
+    conninfo=types.ModuleType("psycopg.conninfo")
+    conninfo.conninfo_to_dict=lambda value:{"dbname":value}
+    monkeypatch.setitem(sys.modules,"psycopg",driver)
+    monkeypatch.setitem(sys.modules,"psycopg.conninfo",conninfo)
+    class Samples:
+        def __init__(self,nvidia):
+            assert not nvidia
+            self.result=host
+        def __enter__(self):
+            return self
+        def __exit__(self,*_):
+            pass
+    monkeypatch.setattr(runner,"HostSamples",Samples)
+    calls=[]
+    def child(test,env):
+        calls.append((test,env))
+        if "P35_F7_REPORT" in env:
+            assert env["P35_F7_TREE_SAMPLE"]=="1"
+            assert "TEST_DATABASE_URL" not in env
+            runner.save(Path(env["P35_F7_REPORT"]),live)
+        else:
+            assert "P35_F7_DB" not in env
+            runner.save(Path(env["P2F34_REPORT"]),contention)
+        return 0
+    monkeypatch.setattr(runner,"run_child",child)
+    out=tmp_path/"target"
+    argv=["run","--protocol",str(path),"--approve-sha256",runner.digest(raw),"--out-dir",str(out)]
+    assert runner.main(argv)==0
+    assert checks==[("private-deployment-fixture","phase35_f7_deploy_"),
+                    ("private-contention-fixture","phase35_f7a_contention_")]
+    assert len(calls)==2
+    assert calls[0][1]["P35_F7_DB"]=="private-deployment-fixture"
+    assert calls[1][1]["TEST_DATABASE_URL"]=="private-contention-fixture"
+    assert (out/"approved-protocol.json").read_bytes()==raw
+    report=runner.read_json(out/"target-report.json")
+    assert report["bounded_metrics_status"]=="PASS" and not report["full_phase_acceptance"]
+    assert report["protocol_sha256"]==runner.digest(raw)
+    assert "private-deployment-fixture" not in json.dumps(report)
+    assert "private-contention-fixture" not in json.dumps(report)
+    assert runner.main(argv)==2
+    assert len(calls)==2
+

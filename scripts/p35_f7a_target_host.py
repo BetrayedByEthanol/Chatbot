@@ -280,7 +280,7 @@ class HostSamples:
         self.stop=threading.Event()
         self.result={"samples":0,"read_errors":0,"ram_used_peak_mib":None,
                      "gpu_samples":0,"gpu_read_errors":0,"device_memory_used_peak_mib":None,
-                     "device_utilization_peak_pct":None,"sample_period_seconds":1}
+                     "device_utilization_peak_pct":None,"nominal_delay_between_reads_seconds":1}
     def once(self):
         r=self.result
         try:
@@ -330,8 +330,10 @@ def check_database(stack,dsn,prefix):
     params=conninfo_to_dict(dsn)
     host=params.get("host","")
     name=params.get("dbname","")
+    port=params.get("port","5432")
     if (not name.startswith(prefix) or not re.fullmatch(r"[a-z0-9_]{1,63}",name) or
         any(key in params for key in ("service","hostaddr","options")) or "," in host or
+        not re.fullmatch(r"[0-9]{1,5}",port) or not 1<=int(port)<=65535 or
         host not in ("127.0.0.1","::1") and not host.startswith("/")):
         raise Rejected("Use explicit loopback or Unix-socket DSN and a dedicated named database.")
     # Reject ambient libpq settings before opening any connection; the

@@ -22,9 +22,12 @@ def test_process_tree_counts_real_owned_child_without_signalling_foreign_process
         deadline=time.monotonic()+3
         while process_rss(child.pid)<8192 and time.monotonic()<deadline:
             time.sleep(.05)
+        child_rss=process_rss(child.pid)
         rss,count=process_tree(parent,identity)
-        assert count>=2 and rss>=process_rss(parent)+process_rss(child.pid)
-        assert rss>=before
+        assert count>=2 and rss>=child_rss
+        # The pytest parent may allocate or release memory while sampling.
+        # Avoid asserting an exact sum from two different instants.
+        assert rss>=before+4096
         with pytest.raises(ValueError):
             process_tree(parent,"not-this-start-time")
     finally:

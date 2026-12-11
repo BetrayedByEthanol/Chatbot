@@ -162,7 +162,13 @@ def process_tree(pid,identity):
         # Include children of all threads, not only the main task.
         children=set()
         for task in Path(f"/proc/{current}/task").iterdir():
-            children.update(map(int,(task/"children").read_text().split()))
+            try:
+                children.update(map(int,(task/"children").read_text().split()))
+            except FileNotFoundError:
+                # A finished application thread is normal. Its children, if
+                # any, may have been reparented before this sampled snapshot.
+                if task.exists():
+                    raise
         if start_time(current)!=stamp:
             raise ValueError("runtime child identity changed")
         pending.extend(children-seen)
@@ -228,6 +234,12 @@ def sample(directory,dsn,uid,iid,meta):
     assert row["output_tokens_reported"] is not None and row["output_tokens_reported"]>0
     if text in repr(trace) or cred.token in repr(trace):
         pytest.fail("trace disclosure regression",pytrace=False)
+    if monitor is not None:
+        # The opt-in CI smoke verifies real process samples exist. Target
+        # review independently checks read errors and coverage on every pair.
+        assert monitor.result["runtime_tree_samples"]>=2
+        assert monitor.result["runtime_tree_min_processes"]>=2
+        assert monitor.result["runtime_tree_peak_rss_kib"]>0
     return {"response_ms":elapsed,"output_ready_ms":trace["turn"]["output_ready_ms"],
             "provider_ms":row["invocation_duration_ms"],"runtime_rss_kib":rss_kib(directory),
             "input_tokens":row["input_tokens_reported"],"output_tokens":row["output_tokens_reported"],
@@ -326,7 +338,8 @@ def test_f7_live_deployment(isolated_db):
         "queue_wait_ms":None,"queue_wait_reason":"NO_MEASURED_MODEL_QUEUE_TIMESTAMP",
         "physical_contention":"NOT_RUN","full_phase_acceptance":False}
     if os.environ.get("P35_F7_TREE_SAMPLE")=="1":
-        report["measurement_semantics"]+="; opt-in runtime-tree RSS sampled at 100ms during responses, summed RSS (not PSS)"
+        report["measurement_semantics"]=report["measurement_semantics"].replace(
+            "supervisor RSS only","supervisor RSS and opt-in runtime-tree RSS sampled during responses at nominal 100ms (summed RSS, not PSS)")
     stage="startup"
     # Short unique path under sticky /tmp (Unix socket path bound).
     with tempfile.TemporaryDirectory(prefix="p35f7-",dir="/tmp") as raw_dir:
