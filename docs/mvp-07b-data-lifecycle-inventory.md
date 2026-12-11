@@ -64,3 +64,8 @@ Migration 0119 stores immutable-through-owner-API configuration revisions: provi
 ### F3b runtime dispatch inventory
 
 Migration 0120 persists scoped model-dispatch identifiers, registry revision/profile/provider references, workload/capability/data class, causal owner reference and claim generation, bounded selection decisions, request character/output limits, lifecycle outcome and optional committed owner-result reference. No message bodies, prompts, model output, key values or provider error bodies are copied. Source and result identifiers are still scoped sensitive metadata. Active admissions are not automatically expired or purged: a stopped request requires explicit verified operator release. Durable attribution retention/erasure and provider-side retention remain open lifecycle obligations, not an erasure certificate. See [F3b](p35-f3b-runtime-routing.md).
+
+
+### F7c3a — retention review records
+
+Migration 0138 adds exact scoped immutable request-review metadata, opaque operator policy/inventory references, event/outbox and approval digest. Neither the original pending request nor Memory/source/revision copies are erased. Review is not an executable policy, retention period, consent or certification. The operator must assess all primary/derived/backup/provider/export surfaces above and obtain deployment-specific approval; no references constitute proof of actual copy inventory. Future owner erasure contracts must include the review records themselves and retained event/outbox metadata. Do not copy private inventory contents into the review, logs, or repository.

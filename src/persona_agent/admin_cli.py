@@ -15,6 +15,16 @@ def build_parser():
     apply.add_argument("--confirm",required=True,help="SHA-256 from the exact preview")
     receipt=sub.add_parser("receipt",help="read back one committed administrative request")
     receipt.add_argument("--request",required=True,type=_uuid)
+    retention_list=sub.add_parser("retention-list",help="list pending scoped memory erasure requests")
+    retention_list.add_argument("--after",type=_uuid)
+    retention_list.add_argument("--limit",type=int,default=50)
+    sub.add_parser("retention-preview",help="preview exact retention review JSON on stdin (no deletion)")
+    retention_apply=sub.add_parser("retention-apply",help="record confirmed review; request remains pending")
+    retention_apply.add_argument("--confirm",required=True)
+    retention_receipt=sub.add_parser("retention-receipt",help="read exact historical review receipt")
+    retention_receipt.add_argument("--request",required=True,type=_uuid)
+    health=sub.add_parser("health",help="read scoped operational metadata even for inactive instance")
+    health.add_argument("--limit",type=int,default=50)
     return parser
 
 
@@ -53,6 +63,12 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             if len(raw.encode("utf-8"))>262144:
                 raise ValueError("configuration exceeds bound")
             change=CHANGE.validate_json(raw)
+        elif args.action in ("retention-preview","retention-apply"):
+            from .retention_contracts import RetentionReview
+            raw=source.read(16385)
+            if len(raw.encode("utf-8"))>16384:
+                raise ValueError("retention review exceeds bound")
+            change=RetentionReview.model_validate_json(raw)
         with psycopg.connect(dsn,autocommit=True,connect_timeout=3,
                              options="-c statement_timeout=5000 -c lock_timeout=2000") as conn:
             if args.action=="scopes":
@@ -64,8 +80,22 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             elif args.action=="apply":
                 result=apply_configuration(conn,authority,change,
                                            confirmed_sha256=args.confirm).model_dump(mode="json")
-            else:
+            elif args.action=="receipt":
                 result=configuration_receipt(conn,authority,args.request).model_dump(mode="json")
+            elif args.action=="health":
+                from .operator_health import read_operator_health
+                result=read_operator_health(conn,authority,limit=args.limit)
+            else:
+                from .operator_retention import (list_retention_requests,preview_retention_review,
+                    apply_retention_review,read_retention_receipt)
+                if args.action=="retention-list":
+                    result=list_retention_requests(conn,authority,after=args.after,limit=args.limit)
+                elif args.action=="retention-preview":
+                    result=preview_retention_review(conn,authority,change)
+                elif args.action=="retention-apply":
+                    result=apply_retention_review(conn,authority,change,confirmed_sha256=args.confirm)
+                else:
+                    result=read_retention_receipt(conn,authority,args.request)
         _write(result,"json",output)
         return 0
     except PermissionDenied:

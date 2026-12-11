@@ -48,7 +48,7 @@ def test_retraction_uses_exact_owner_revision_and_preserves_consent(dsn):
     before=snapshot(dsn,uid)
     p=preview(app,cred,change("RETRACT_MEMORY",saved.memory_id,1))
     assert p["status"]=="PENDING" and p["expected_version_matches"]
-    assert set(p["target"])=={"target_id","version","status","current","erasure_status","erasure_requested_version"}
+    assert set(p["target"])=={"target_id","version","status","current","erasure_status","erasure_requested_version","erasure_review_revision","erasure_review_blocker"}
     assert snapshot(dsn,uid)==before
     assert receipt(app,cred,p)["status"]=="PENDING"
     for wrong in (sibling,stranger,inspector):
