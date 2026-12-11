@@ -344,3 +344,7 @@ PR #271 passed both CI gates and its actual deployment artifact was inspected. [
 ### F7b provider continuation
 
 [F7b verification and local-only scope](p35-f7b-provider-verification.md) addresses US-152/153/154/162 evidence preparation. Existing fake OpenAI and live local evidence are not live cloud verification. Operator decision or real authorized probe remains outstanding; no formal promotion.
+
+### F7c administrative closure continuation
+
+[F7c administrative residuals and formal closure ledger](p35-f7c-administrative-closure.md) records US-157–162 bounded owner paths and residuals. F7c1 adds selected-persona label configuration, Procedure grant withdrawal and trusted quarantine reconciliation; US-104 stable role configuration, other grants, retention and remaining operator evidence stay open. No canonical promotion.

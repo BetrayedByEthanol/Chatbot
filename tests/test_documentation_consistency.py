@@ -298,3 +298,16 @@ def test_phase35_f7b_scope_is_explicit_and_unaccepted():
     for entry in ("p35-f7-consolidated-acceptance.md","p35-f3c-validation-closure.md",
                   "phase3-5-plan.md","phase3-5-user-stories.md"):
         assert "(p35-f7b-provider-verification.md)" in _text(DOCS/entry)
+
+
+def test_phase35_f7c_formal_gates_and_admin_residuals_preserved():
+    path=DOCS/"p35-f7c-administrative-closure.md"
+    content=_text(path)
+    assert re.findall(r"^\| E([1-7]) [^|]+\|",content,re.M)==list("1234567")
+    assert re.findall(r"^\| US-(15[789]|16[01]) [^|]+\|",content,re.M)==["157","158","159","160","161"]
+    assert "formal Phase 3.5 exit OPEN/BLOCKED" in content
+    for link in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)",content,re.M):
+        if ":" not in link:
+            assert (path.parent/unquote(link)).resolve().exists(),(path.name,link)
+    for entry in ("p35-f7-consolidated-acceptance.md","phase3-5-plan.md","phase3-5-user-stories.md"):
+        assert "(p35-f7c-administrative-closure.md)" in _text(DOCS/entry)

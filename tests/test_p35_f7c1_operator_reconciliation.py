@@ -15,7 +15,7 @@ from persona_agent.operation_contracts import EffectClass,StaleOperation
 from persona_agent.operation_control import mark_external_dispatched,complete_operation
 from persona_agent.runtime import PermissionDenied,VersionConflict,IdempotencyConflict
 from persona_agent.lifecycle import switch_persona,SwitchPersonaCommand
-from test_phase1_conversation import seed,call,FakeGateway
+from test_phase1_conversation import seed,call,actor,FakeGateway
 from test_phase0_operations import isolate_operation_queue,pool,cmd,enqueue,claim,operation,resources,platform
 from test_mvp07a_application import provision,invoke
 from test_p35_f5c1_operational_admin import change,preview,approve
@@ -41,7 +41,7 @@ def test_trusted_operator_exact_reconciliation_retains_scope_and_releases_only_a
     assert invoke(app,cred,"operator_reconciliation_apply",operation_id=str(ext.operation_id))["code"]=="INVALID_REQUEST"
     # Historical reconciliation must not activate a persona or use a stale
     # generation as execution authority.
-    call(dsn,switch_persona,platform(uid),SwitchPersonaCommand(expected_instance_id=iid,
+    call(dsn,switch_persona,actor(uid),SwitchPersonaCommand(expected_instance_id=iid,
         target_instance_id=other,expected_generation=1,idempotency_key=str(uuid4())))
     before=snapshot(dsn,uid)
     records=admin.list()

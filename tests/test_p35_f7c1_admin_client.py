@@ -23,3 +23,17 @@ def test_label_and_grant_forms_are_exact_and_authority_free():
     for version in (0,2,True,"1"):
         with pytest.raises(ValueError):
             CHANGE.validate_python({"action":"REVOKE_PROCEDURE_GRANT","target_id":target,"expected_version":version})
+
+
+def test_procedure_grant_cursor_passes_through_only_health():
+    from persona_agent.local_admin_core import UserAdmin,ClientError
+    calls=[]
+    user=UserAdmin(None,"synthetic-bearer",send=lambda req:calls.append(req) or {
+        "type":"operational_admin_health","instance_id":str(uuid4()),"generation":1})
+    cursor=str(uuid4())
+    user.read("health",after_grant=cursor)
+    assert calls[-1]["after_grant"]==cursor
+    user.read("health")
+    assert calls[-1]["after_grant"] is None
+    with pytest.raises(ClientError):
+        user.read("target",target=cursor,after_grant=cursor)

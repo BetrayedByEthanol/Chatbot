@@ -118,3 +118,7 @@ The F7 candidate merged with both CI gates and actual live deployment evidence p
 ### F7b provider continuation
 
 [F7b OpenAI verification or explicit local-only acceptance](p35-f7b-provider-verification.md) provides the operator decision workflow. E4/E7 cloud-live remains BLOCKED pending actual verification or explicit reviewed local-only scope; other exit criteria remain controlling.
+
+### F7c administrative closure continuation
+
+[F7c administrative residuals and formal closure ledger](p35-f7c-administrative-closure.md) provides the next bounded owner-path changes and gate-by-gate reconciliation. The original E1–E7 and all independent prior phase requirements remain controlling. Formal exit remains OPEN/BLOCKED; no operator waiver assumed.

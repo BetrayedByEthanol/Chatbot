@@ -30,3 +30,7 @@ F5 implementation candidate only; not a formal acceptance promotion. F6 can cons
 ## Verification
 
 New PostgreSQL integration regressions cover scoped approval and consent separation, exact same-slot correction, no synthesized turns, historical retraction, pending erasure and retained evidence, cognitive intention rejection, candidate-first affect dismissal/new cue, atomic rollback, parallel replay, revocation/generation and malformed authority fields. Local checkout GitHub DNS, PostgreSQL and Psycopg unavailable; exact-head CI/review required. No live model/provider claims. F6 minimal local clients and launcher next only after review, with F5 residuals retained.
+
+### F7c continuation
+
+[F7c administrative residuals](p35-f7c-administrative-closure.md) addresses selected-persona label configuration, individual Procedure AGENT grant withdrawal and trusted external-effect reconciliation. Stable role/purpose/authority, other grants, retention and target evidence are not inferred complete from this candidate.
