@@ -1,6 +1,7 @@
 """Client-side contract and native widget regressions without a provider."""
 from datetime import datetime,timezone
 import json
+import os
 from uuid import uuid4
 
 import pytest
@@ -156,10 +157,18 @@ def test_secret_issued_repr_and_error_redaction():
 
 
 def test_native_window_does_not_disclose_late_private_read_or_stop_runtime(tmp_path,monkeypatch):
-    tk=pytest.importorskip("tkinter")
+    required=os.environ.get("PERSONA_REQUIRE_GUI_TEST")=="1"
+    try:
+        import tkinter as tk
+    except ImportError:
+        if required:
+            pytest.fail("Tk is required for the native GUI smoke gate")
+        pytest.skip("Tk unavailable")
     try:
         root=tk.Tk()
     except tk.TclError:
+        if required:
+            pytest.fail("Xvfb or graphical session is required for the GUI smoke gate")
         pytest.skip("local graphical session or Xvfb required")
     from persona_agent.local_admin_ui import AdminWindow
     import threading,time
@@ -180,6 +189,10 @@ def test_native_window_does_not_disclose_late_private_read_or_stop_runtime(tmp_p
             window.action.set(action)
             window.make_form()
             assert set(window.field_vars)=={f[0] for f in action_fields(action)}
+        oid,tid=uuid4(),uuid4()
+        window.render("Inspection: operations",{"records":[{"operation_id":str(oid),"task_id":str(tid),
+            "version":4,"status":"RUNNING"}]},source="inspection-metadata:operations")
+        assert window.rows["0"]==("OPERATION",str(oid),4)
         window.render("Private test",{"content":"private fixture"},private=True,source="inspection-private")
         assert "private fixture" in window.result.get("1.0","end")
         assert window.clear_timer is not None
@@ -208,3 +221,15 @@ def test_native_window_does_not_disclose_late_private_read_or_stop_runtime(tmp_p
         release.set()
         if window is not None:
             window.close()
+
+
+def test_runtime_workers_do_not_inherit_operator_client_configuration():
+    from persona_agent.local_runtime import service_environment
+    source={"PERSONA_APPLICATION_DSN":"runtime-db","PERSONA_APPLICATION_MODEL":"local",
+            "PERSONA_APPLICATION_TOKEN":"user-token","PERSONA_INSPECTION_DSN":"inspection-db",
+            "PERSONA_INSPECTION_TOKEN":"inspection-token","PERSONA_ADMIN_DSN":"admin-db",
+            "PERSONA_SESSION_ISSUER_DSN":"issuer-db","PERSONA_MODEL_ADMIN_DSN":"model-admin-db",
+            "PERSONA_DIAGNOSTIC_COLLECTION_USER_ID":"diagnostic-scope"}
+    result=service_environment(source)
+    assert result=={"PERSONA_APPLICATION_DSN":"runtime-db","PERSONA_APPLICATION_MODEL":"local",
+                    "PERSONA_DIAGNOSTIC_COLLECTION_USER_ID":"diagnostic-scope"}

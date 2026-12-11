@@ -46,6 +46,15 @@ GOAL_FIELDS={
     ),
 }
 OP_FIELDS=(("target_id","text",(),""),("expected_version","int",(),""))
+METADATA_IDS={
+    "conversation":"conversation_id","turns":"turn_id","dialogue":"thread_id","dialogue-acts":"act_id",
+    "summaries":"summary_id","memory":"memory_id","episodes":"episode_id","thoughts":"reflection_id",
+    "intentions":"intention_id","predictions":"prediction_id","goals":"goal_id",
+    "goal-relationships":"relationship_id","strategies":"strategy_id","strategy-selections":"selection_id",
+    "goal-evidence":"evidence_id","tasks":"task_id","task-outcomes":"report_id",
+    "procedures":"variant_id","runs":"run_id","operations":"operation_id","tools":"tool_call_id",
+    "notifications":"occurrence_id","events":"event_id",
+}
 
 
 def action_fields(action):
@@ -342,7 +351,8 @@ class AdminWindow:
         # inspection metadata to a user authority; picker only accepts results
         # obtained through the current user credential.
         candidates=[]
-        if source in ("user","inspection-metadata"):
+        metadata_view=source.split(":",1)[1] if isinstance(source,str) and source.startswith("inspection-metadata:") else None
+        if source=="user" or metadata_view in METADATA_IDS:
             if isinstance(value.get("records"),list):
                 candidates.extend(value["records"])
             if isinstance(value.get("goal"),dict):
@@ -355,13 +365,9 @@ class AdminWindow:
             # User target types use the explicit read kind or known owner
             # records. Metadata rows use the view's own identifier, not
             # referenced operation/goal IDs from a different domain.
-            if source=="inspection-metadata":
-                key=next((k for k in ("memory_id","reflection_id","prediction_id","summary_id",
-                    "episode_id","thread_id","act_id","relationship_id","selection_id","evidence_id",
-                    "report_id","variant_id","run_id","tool_call_id","occurrence_id","strategy_id",
-                    "task_id","goal_id","operation_id","turn_id","conversation_id","event_id")
-                    if k in row),None)
-                kind=key[:-3].upper() if key else ""
+            if metadata_view in METADATA_IDS:
+                key=METADATA_IDS[metadata_view]
+                kind=key[:-3].upper()
             else:
                 kind=row.get("_kind") or ("OPERATION" if "operation_id" in row else
                     "TASK" if "task_id" in row else "GOAL" if "goal_id" in row else
@@ -384,7 +390,8 @@ class AdminWindow:
 
     def copy_metadata_id(self):
         selected=self.tree.selection()
-        if self.result_source!="inspection-metadata" or not selected or selected[0] not in self.rows:
+        if (not isinstance(self.result_source,str) or not self.result_source.startswith("inspection-metadata:")
+                or not selected or selected[0] not in self.rows):
             raise ClientError("Select an identifier from a metadata inspection result, not private content.")
         _,identifier,_=self.rows[selected[0]]
         self.root.clipboard_clear()
@@ -528,7 +535,7 @@ class AdminWindow:
             self.page_query=signature
             self.page_cursor=result.get("next_before")
         self.job("Inspection: "+view,lambda:inspector.read(view,private=private,target=target,before=before),
-                 after=received,private=private,source="inspection-private" if private else "inspection-metadata")
+                 after=received,private=private,source="inspection-private" if private else "inspection-metadata:"+view)
 
     def require_user(self):
         if self.user is None:

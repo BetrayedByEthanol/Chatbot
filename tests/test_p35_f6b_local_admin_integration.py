@@ -108,12 +108,12 @@ def test_goal_and_capability_exact_controls_and_no_implicit_activation(dsn,local
         assert snapshot(dsn,uid)==before
         result=user.approve(confirmed=True)
         assert result["goal_id"]==str(gid)
-        assert result["result_version"]==1
+        assert result["goal_version"]==1
         assert user.approve(confirmed=True)["replayed"]
         assert user.read("goal-detail",target=str(gid))["goal"]["title"]=="Read"
         user.discard()
         p=user.prepare("SET_STATUS",{"goal_id":str(gid),"expected_goal_version":1,"new_status":"PAUSED"})
-        assert user.approve(confirmed=True)["result_version"]==2
+        assert user.approve(confirmed=True)["goal_version"]==2
         user.discard()
         user.prepare("SET_STATUS",{"goal_id":str(gid),"expected_goal_version":1,"new_status":"ACTIVE"})
         assert user.approve(confirmed=True)["code"]=="CONFLICT"
@@ -157,6 +157,14 @@ def test_configuration_preserves_frozen_spec_and_receipts_on_inactive_scope(dsn)
     assert config.receipt()==result
     assert config.apply(confirmed=True)["replayed"]
     assert inspector.read("models")["registry_revision"]==1
+    config.discard()
+    from persona_agent.budget_contracts import BudgetSpec
+    from test_p35_f4b_budget_reservations import rule
+    budget=BudgetSpec(rules=(rule(),)).model_dump(mode="json")
+    assert config.prepare("REPLACE_BUDGETS",budget,0)["expected_revision_matches"]
+    applied=config.apply(confirmed=True)
+    assert applied["owner_revision"]==1 and config.receipt()==applied
+    assert inspector.read("budgets")["budget_revision"]==1
     config.discard()
     stale=config.prepare("REPLACE_REGISTRY",frozen["command"]["spec"],0)
     assert stale["expected_revision_matches"] is False

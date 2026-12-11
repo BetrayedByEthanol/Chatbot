@@ -98,8 +98,9 @@ def check_dependencies(settings,*,probe=True):
 def service_environment(env):
     # Application and inspection bearers belong only to clients, not the
     # runtime and child processes. Keep operator DB/provider configuration.
-    return {k:v for k,v in env.items() if k not in (
-        "PERSONA_APPLICATION_TOKEN","PERSONA_INSPECTION_TOKEN")}
+    return {k:v for k,v in env.items() if k!="PERSONA_APPLICATION_TOKEN"
+            and not k.startswith(("PERSONA_INSPECTION_","PERSONA_ADMIN_",
+                                  "PERSONA_SESSION_ISSUER_","PERSONA_MODEL_ADMIN_"))}
 
 
 def _ready(report):
