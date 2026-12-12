@@ -181,7 +181,7 @@ def test_native_window_does_not_disclose_late_private_read_or_stop_runtime(tmp_p
         window=AdminWindow(root,tmp_path,env={})
         root.update()
         assert [window.tabs.tab(tab,"text") for tab in window.tabs.tabs()]==[
-            "Runtime","Inspection","User controls","Consent","Configuration","Persona role","Credentials","Lifecycle","Reconciliation"]
+            "Runtime","Inspection","User controls","Consent","Configuration","Persona role","Credentials","Lifecycle","Reconciliation","Retention","Publishing grant"]
         assert calls==[]
         # Merely visiting the new trusted-operator page must not connect,
         # load a shared definition, or acquire configuration authority.
@@ -195,6 +195,14 @@ def test_native_window_does_not_disclose_late_private_read_or_stop_runtime(tmp_p
         assert window.role_admin is None and window.role_snapshot is None
         assert window.role_scope.get()=="Definition operator: not loaded"
         assert not window.busy and calls==[]
+        for name in ("Retention","Publishing grant"):
+            managed=next(tab for tab in window.tabs.tabs() if window.tabs.tab(tab,"text")==name)
+            window.tabs.select(managed)
+            root.update()
+            assert window.tabs.select()==managed
+            assert window.retention_admin is None and window.publish_grant_admin is None
+            assert window.publish_grant_snapshot is None and window.retention_records=={}
+            assert not window.busy and calls==[]
         window.tabs.select(2)
         root.update()
         for action in USER_ACTIONS:

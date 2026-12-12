@@ -684,3 +684,153 @@ class PersonaRoleAdmin:
 
     def discard(self):
         self.pending=None
+
+
+def _local_governance_authority(env):
+    from .admin_configuration import LocalConfigurationAuthority
+    dsn=env.get("PERSONA_ADMIN_DSN")
+    if not dsn:
+        raise ClientError("Operator database configuration is missing.")
+    return dsn,LocalConfigurationAuthority(UUID(env["PERSONA_ADMIN_USER_ID"]),
+        UUID(env["PERSONA_ADMIN_INSTANCE_ID"]),UUID(env["PERSONA_ADMIN_PRINCIPAL_ID"]))
+
+
+def _governance_scope(value,auth,kind):
+    if (value.get("type")!=kind or value.get("user_id")!=str(auth.user_id)
+        or value.get("instance_id")!=str(auth.instance_id)
+        or value.get("principal_id")!=str(auth.principal_id)
+        or value.get("execution_authorized") is not False):
+        raise ClientError("Operator response scope mismatch.")
+
+
+def _governance_preview(pending,value,auth,kind,*,eligible):
+    _governance_scope(value,auth,kind)
+    if _json(value.get("change"))!=pending.change_json:
+        raise ClientError("Operator preview content mismatch.")
+    digest=_digest(value.get("approval_sha256"))
+    return replace(pending,digest=digest if eligible else None,review_json=_json(value))
+
+
+class RetentionAdmin:
+    """Native client of the existing retention review owner, never an eraser."""
+    def __init__(self,env):
+        self._dsn,self.authority=_local_governance_authority(env)
+        self.pending=None
+
+    def list(self,*,after=None):
+        from .operator_retention import list_retention_requests
+        with _connect(self._dsn) as conn:
+            value=list_retention_requests(conn,self.authority,after=UUID(str(after)) if after else None)
+        _governance_scope(value,self.authority,"retention_requests")
+        return value
+
+    def prepare(self,memory_id,erasure_request_id,requested_version,review_revision,blocker,
+                policy_ref=None,inventory_ref=None):
+        from .retention_contracts import RetentionReview
+        if self.pending is not None:
+            raise ClientError("Resolve or discard the current retention draft.")
+        change=RetentionReview(request_id=uuid4(),memory_id=UUID(str(memory_id)),
+            erasure_request_id=UUID(str(erasure_request_id)),requested_version=requested_version,
+            expected_review_revision=review_revision,blocker=blocker,
+            policy_ref=UUID(str(policy_ref)) if policy_ref else None,
+            inventory_ref=UUID(str(inventory_ref)) if inventory_ref else None)
+        self.pending=PendingApproval("retention",str(change.request_id),_json(change.model_dump(mode="json")))
+        return self.preview()
+
+    def _pending(self):
+        if self.pending is None:
+            raise ClientError("No prepared retention review.")
+        return self.pending
+
+    def preview(self):
+        from .retention_contracts import RetentionReview
+        from .operator_retention import preview_retention_review
+        p=self._pending()
+        self.pending=replace(p,digest=None,review_json="{}")
+        with _connect(self._dsn) as conn:
+            value=preview_retention_review(conn,self.authority,RetentionReview.model_validate_json(p.change_json))
+        if any(value.get(k) is not False for k in ("erasure_confirmed","policy_enforced","propagation_complete")):
+            raise ClientError("Unexpected retention review semantics.")
+        self.pending=_governance_preview(p,value,self.authority,"retention_review_preview",
+            eligible=value.get("expected_revision_matches") is True
+                and value.get("target",{}).get("status")=="PENDING_RETENTION_REVIEW")
+        return value
+
+    def apply(self,*,confirmed=False):
+        from .retention_contracts import RetentionReview
+        from .operator_retention import apply_retention_review
+        p=self._pending()
+        if confirmed is not True or not p.digest:
+            raise ClientError("Exact eligible review and explicit confirmation required.")
+        with _connect(self._dsn) as conn:
+            return apply_retention_review(conn,self.authority,RetentionReview.model_validate_json(p.change_json),
+                                          confirmed_sha256=p.digest)
+
+    def receipt(self,request_id=None):
+        from .operator_retention import read_retention_receipt
+        rid=UUID(str(request_id if request_id else self._pending().request_id))
+        with _connect(self._dsn) as conn:
+            return read_retention_receipt(conn,self.authority,rid)
+
+    def discard(self):
+        self.pending=None
+
+
+class PublishGrantAdmin:
+    """Native withdrawal only, scoped by explicit trusted host configuration."""
+    def __init__(self,env):
+        self._dsn,self.authority=_local_governance_authority(env)
+        self.pending=None
+
+    def read(self):
+        from .operator_publish_grant import read_publish_grant
+        with _connect(self._dsn) as conn:
+            value=read_publish_grant(conn,self.authority)
+        _governance_scope(value,self.authority,"publish_grant")
+        return value
+
+    def prepare(self,persona_id,grant_id,expected_version):
+        from .publish_grant_contracts import WithdrawPublishGrant
+        if self.pending is not None:
+            raise ClientError("Resolve or discard the current publishing withdrawal draft.")
+        change=WithdrawPublishGrant(request_id=uuid4(),persona_id=UUID(str(persona_id)),
+            grant_id=UUID(str(grant_id)),expected_version=expected_version)
+        self.pending=PendingApproval("publish_grant",str(change.request_id),_json(change.model_dump(mode="json")))
+        return self.preview()
+
+    def _pending(self):
+        if self.pending is None:
+            raise ClientError("No prepared publishing withdrawal.")
+        return self.pending
+
+    def preview(self):
+        from .publish_grant_contracts import WithdrawPublishGrant
+        from .operator_publish_grant import preview_publish_grant
+        p=self._pending()
+        self.pending=replace(p,digest=None,review_json="{}")
+        with _connect(self._dsn) as conn:
+            value=preview_publish_grant(conn,self.authority,WithdrawPublishGrant.model_validate_json(p.change_json))
+        self.pending=_governance_preview(p,value,self.authority,"publish_grant_preview",
+            eligible=value.get("eligible") is True and value.get("expected_version_matches") is True
+                and value.get("persona_id")==p.change["persona_id"]
+                and value.get("templates_changed") is False)
+        return value
+
+    def apply(self,*,confirmed=False):
+        from .publish_grant_contracts import WithdrawPublishGrant
+        from .operator_publish_grant import apply_publish_grant_withdrawal
+        p=self._pending()
+        if confirmed is not True or not p.digest:
+            raise ClientError("Exact eligible withdrawal and explicit confirmation required.")
+        with _connect(self._dsn) as conn:
+            return apply_publish_grant_withdrawal(conn,self.authority,WithdrawPublishGrant.model_validate_json(p.change_json),
+                                                  confirmed_sha256=p.digest)
+
+    def receipt(self,request_id=None):
+        from .operator_publish_grant import read_publish_grant_receipt
+        rid=UUID(str(request_id if request_id else self._pending().request_id))
+        with _connect(self._dsn) as conn:
+            return read_publish_grant_receipt(conn,self.authority,rid)
+
+    def discard(self):
+        self.pending=None

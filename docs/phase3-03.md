@@ -43,3 +43,8 @@ Two P3-02 follow-ups remain separate: stale prior DONE report confirmation and e
 `tests/test_phase3_procedures.py` covers authorized/unauthorized shared publication, separate action confirmation, immutable version history, automatic pinning isolation, explicit variant upgrades, strict type/bound checks, adaptation guardrails, private scope across users/personas, optional goal-strategy linkage, concurrent first-version publication and shared version/variant CAS, event/outbox, and idempotent replay. The existing PostgreSQL and live Ollama CI must pass at the PR head before merge.
 
 **Operational note:** granting a publisher is a privileged administrative provisioning action, deliberately not provided in this PR. Procedure publication is for explicitly reviewed content only. A dedicated audited admin interface can be built later when required; a generic TrustedActor alone is not publication authority.
+
+
+### F7c3b publishing grant withdrawal
+
+The trusted local operator can withdraw the exact pre-provisioned grant for the configured audit instance's user and shared definition. Migration 0139 pins a grant UUID and immutable operator receipt. Publication holds a SHARE lock on the grant row, then checks active state and the withdrawal record; withdrawal takes the same row exclusively and commits the negative state and Procedure event/outbox atomically. A publication that won the lock first may finish; a publication waiting behind a committed withdrawal is denied. Previously committed publication receipts and shared/private version pins are preserved. No issuance, grant restoration or template unpublication is added.
