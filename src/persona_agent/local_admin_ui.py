@@ -1091,7 +1091,7 @@ class AdminWindow:
         tab=self.publish_grant_tab
         self.publish_grant_scope=self.tk.StringVar(value="Trusted publishing operator: not loaded")
         self.ttk.Label(tab,textvariable=self.publish_grant_scope,wraplength=550).pack(anchor="w")
-        self.label(tab,"Withdraw the configured user's existing shared-definition publishing grant. Every instance of that user and definition is affected. Other publishers, published versions, private variants, execution grants and selection are unchanged. No issuance or restoration here.")
+        self.label(tab,"Withdraw the configured user's existing shared-definition publishing grant. Only the grant for this user and persona definition is affected (one instance per pair). Other definitions, other publishers, published versions, private variants, execution grants and selection are unchanged. No issuance or restoration here.")
         self.bar(tab,[("Read publishing grant",self.publish_grant_read)])
         self.bar(tab,[("Preview withdrawal",self.publish_grant_prepare),("Retry preview",self.publish_grant_preview),
                       ("Withdraw exact…",self.publish_grant_apply)])
@@ -1137,7 +1137,7 @@ class AdminWindow:
         p=client._pending()
         if not p.digest:
             raise ClientError("No current eligible withdrawal preview.")
-        if self.confirm_exact("Withdraw publishing grant (all matching user instances)",json.loads(p.review_json)):
+        if self.confirm_exact("Withdraw exact user-definition publishing grant",json.loads(p.review_json)):
             self.job("Withdraw publishing grant",lambda:client.apply(confirmed=True),
                      after=self.publish_grant_remember,private=True)
 

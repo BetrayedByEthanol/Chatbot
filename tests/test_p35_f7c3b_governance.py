@@ -52,8 +52,13 @@ def test_publisher_withdrawal_scoped_exact_and_preserves_history(dsn):
     foreign,other_persona,foreign_iid=seed(dsn,grant=True)
     sibling=uuid4()
     with psycopg.connect(dsn,autocommit=True) as conn:
-        conn.execute("INSERT INTO persona_instances(id,user_id,persona_id,label) VALUES(%s,%s,%s,'Sibling')",
-                     (sibling,uid,persona))
+        # One instance per (user, persona definition). A sibling instance
+        # must use a different definition, with an independently scoped grant.
+        with conn.transaction():
+            conn.execute("INSERT INTO persona_instances(id,user_id,persona_id,label) VALUES(%s,%s,%s,'Sibling')",
+                         (sibling,uid,other_persona))
+            conn.execute("INSERT INTO procedure_publish_grants(user_id,persona_id,granted_by) VALUES(%s,%s,'test platform administrator')",
+                         (uid,other_persona))
     conv=uuid4()
     template=uuid4()
     command=publication(dsn,uid,persona,iid,conv,template,0,definition())
@@ -64,15 +69,19 @@ def test_publisher_withdrawal_scoped_exact_and_preserves_history(dsn):
     admin=PublishGrantAdmin(env(dsn,uid,iid))
     auth=admin.authority
     current=admin.read()
-    assert current["affected_instance_count"]==2 and current["target"]["status"]=="ACTIVE"
-    # Same grant from another instance of this user and definition.
-    assert call(dsn,read_publish_grant,replace(auth,instance_id=sibling))["target"]==current["target"]
+    assert current["affected_instance_count"]==1 and current["target"]["status"]=="ACTIVE"
+    # The same user's other definition has an independent publishing grant.
+    sibling_auth=replace(auth,instance_id=sibling)
+    sibling_grant=call(dsn,read_publish_grant,sibling_auth)
+    assert sibling_grant["persona_id"]==str(other_persona)
+    assert sibling_grant["target"]["status"]=="ACTIVE"
+    assert sibling_grant["target"]["grant_id"]!=current["target"]["grant_id"]
     assert call(dsn,read_publish_grant,replace(auth,user_id=other,instance_id=other_iid))["target"]["grant_id"]!=current["target"]["grant_id"]
     with pytest.raises(PermissionDenied):
         call(dsn,read_publish_grant,replace(auth,instance_id=foreign_iid))
     draft=admin.prepare(persona,current["target"]["grant_id"],1)
     cmd=WithdrawPublishGrant.model_validate(draft["change"])
-    for wrong in (actor(uid),replace(auth,user_id=foreign,instance_id=foreign_iid)):
+    for wrong in (actor(uid),sibling_auth,replace(auth,user_id=foreign,instance_id=foreign_iid)):
         with pytest.raises(PermissionDenied):
             call(dsn,preview_publish_grant,wrong,cmd)
     with pytest.raises(PermissionDenied):
@@ -98,7 +107,13 @@ def test_publisher_withdrawal_scoped_exact_and_preserves_history(dsn):
     assert call(dsn,publish_shared_procedure,actor(uid),command).replayed
     assert call(dsn,read_shared_procedure,actor(uid),iid,template).version==1
     assert call(dsn,read_personalized_approach,actor(uid),iid,variant.variant_id).template_version==1
-    assert call(dsn,read_publish_grant,replace(auth,instance_id=sibling))["target"]["status"]=="WITHDRAWN"
+    assert call(dsn,read_publish_grant,auth)["target"]["status"]=="WITHDRAWN"
+    assert call(dsn,read_publish_grant,sibling_auth)==sibling_grant
+    stale=cmd.model_copy(update={"request_id":uuid4()})
+    stale_preview=call(dsn,preview_publish_grant,auth,stale)
+    assert not stale_preview["eligible"] and not stale_preview["expected_version_matches"]
+    with pytest.raises(VersionConflict):
+        call(dsn,apply_publish_grant_withdrawal,auth,stale,confirmed_sha256=stale_preview["approval_sha256"])
     # The other user can still publish a new version of the shared definition.
     other_cmd=publication(dsn,other,persona,other_iid,uuid4(),template,1,definition(suffix=" other"))
     assert call(dsn,publish_shared_procedure,actor(other),other_cmd).revision==2
