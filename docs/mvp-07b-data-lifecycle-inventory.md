@@ -99,3 +99,8 @@ Append-only `memory_source_withdrawals` stores a separately approved whole-turn 
 ### F7c3d5 — reserved content-free identity shape
 
 Migration 0144 separates the parent/revision content shape from opaque identity and retained source/event FK metadata. Named activation CHECKs prohibit actual tombstones until reviewed erasure migration; no data is removed. Future null slot keys need no permanent hash and do not occupy live semantic slots. Typed identity/historical receipt reads expose no value, quote, fingerprint or arbitrary payload. Existing copy/withdrawal/preparation fences remain. Child content, source disposition, journal and backup/provider replay contracts remain mandatory before activation.
+
+
+### F7c3d6 — Direct owner removal contract
+
+Read-only exact prepared-identity preflight checks the existing frozen owner manifest, current review/historical pins, direct source withdrawal, FK shape and inactive tombstone guards. The proposed leaf-first removal and parent/revision content-clearing sequence applies only to exact linked rows. Journal counts are scoped top-level metadata, not approved retention or complete dependency closure. No actual deletion, receipt emission, schema change, or slot release; future exact owner transaction and independently approved retention/restore contracts required.

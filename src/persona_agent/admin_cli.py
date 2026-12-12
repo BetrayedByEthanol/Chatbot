@@ -27,6 +27,7 @@ def build_parser():
     plan.add_argument("--memory",required=True,type=_uuid)
     plan.add_argument("--request",required=True,type=_uuid)
     plan.add_argument("--version",required=True,type=int)
+    sub.add_parser("memory-removal-preview",help="read-only exact prepared Memory removal transaction preflight")
     sub.add_parser("memory-erasure-prepare-preview",help="preview exact Memory owner preparation (no erasure)")
     prepare_apply=sub.add_parser("memory-erasure-prepare-apply",help="freeze exact linked Memory owner rows (no erasure)")
     prepare_apply.add_argument("--confirm",required=True)
@@ -94,6 +95,12 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             if len(raw.encode("utf-8"))>16384:
                 raise ValueError("retention review exceeds bound")
             change=RetentionReview.model_validate_json(raw)
+        elif args.action=="memory-removal-preview":
+            from .memory_removal_contracts import MemoryRemovalPlanRequest
+            raw=source.read(16385)
+            if len(raw.encode("utf-8"))>16384:
+                raise ValueError("Memory removal preview exceeds bound")
+            change=MemoryRemovalPlanRequest.model_validate_json(raw)
         elif args.action in ("memory-erasure-prepare-preview","memory-erasure-prepare-apply"):
             from .memory_erasure_preparation_contracts import PrepareMemoryErasure
             raw=source.read(16385)
@@ -137,6 +144,9 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
                 from .memory_erasure_planning import preview_memory_erasure_plan
                 result=preview_memory_erasure_plan(conn,authority,MemoryErasurePlanRequest(
                     memory_id=args.memory,erasure_request_id=args.request,requested_version=args.version))
+            elif args.action=="memory-removal-preview":
+                from .memory_removal import preview_memory_removal_transaction
+                result=preview_memory_removal_transaction(conn,authority,change)
             elif args.action.startswith("memory-erasure-prepare-"):
                 from .memory_erasure_preparation import (preview_memory_erasure_preparation,
                     apply_memory_erasure_preparation,read_memory_erasure_preparation_receipt)
