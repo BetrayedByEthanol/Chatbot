@@ -151,6 +151,12 @@ class AdminWindow:
         ttk.Label(header,text="Local operator • separate user and inspection credentials").pack(side="right")
         self.status=tk.StringVar(value="Ready. Connect credentials for the desired page.")
         ttk.Label(root,textvariable=self.status,padding=(14,4),wraplength=1100).pack(fill="x")
+        navigation=ttk.Frame(root,padding=(14,0))
+        navigation.pack(fill="x")
+        ttk.Label(navigation,text="Administration page").pack(side="left",padx=(0,8))
+        self.page_choice=tk.StringVar(value="Runtime")
+        self.page_picker=ttk.Combobox(navigation,textvariable=self.page_choice,state="readonly",width=25)
+        self.page_picker.pack(side="left")
         panes=ttk.Panedwindow(root,orient="horizontal")
         panes.pack(fill="both",expand=True,padx=12,pady=8)
         self.tabs=ttk.Notebook(panes)
@@ -208,6 +214,8 @@ class AdminWindow:
         self.build_publish_grant()
         self.build_procedure_retry()
         self.build_global_health()
+        self.page_picker.configure(values=tuple(self.tabs.tab(tab,"text") for tab in self.tabs.tabs()))
+        self.page_picker.bind("<<ComboboxSelected>>",self.select_page)
         self.tabs.bind("<<NotebookTabChanged>>",self.tab_changed)
         self.root.after(80,self.poll)
         # Configuration is merely available; never read it or start workers
@@ -288,7 +296,18 @@ class AdminWindow:
         self.result_source=None
         self.result_title.set("Result • cleared")
 
+    def select_page(self,_=None):
+        name=self.page_choice.get()
+        for tab in self.tabs.tabs():
+            if self.tabs.tab(tab,"text")==name:
+                self.tabs.select(tab)
+                return
+        raise ClientError("Unknown administration page.")
+
     def tab_changed(self,_=None):
+        selected=self.tabs.select()
+        if selected:
+            self.page_choice.set(self.tabs.tab(selected,"text"))
         # A response completing after a tab change is not disclosed in the
         # newly selected page. No content or pending command is auto-replayed.
         self.epoch+=1
@@ -1067,6 +1086,9 @@ class AdminWindow:
         self.label(tab,"Explicit trusted deployment operator only (PERSONA_GLOBAL_HEALTH_DSN and PERSONA_GLOBAL_HEALTH_PRINCIPAL_ID). Aggregate P0 operation/lease states, recent terminal transitions and configured resource pool accounting. No private contents or cross-user identifiers, no mutation. Runtime tab process liveness is separate; time-due does not mean claimable.")
         self.bar(tab,[("Read global health",lambda:self.global_health_read(False)),
                       ("Next resource pools",lambda:self.global_health_read(True))])
+        self.label(tab,"The local supervisor may refer to a different configured database. Its process status is an independent observation, not a joined per-worker progress record.")
+        self.bar(tab,[("Local supervisor status",lambda:self.job("Local supervisor process status",
+                    lambda:control(self.directory,"status"),private=True))])
 
     def global_health_read(self,next_page):
         if self.global_health_admin is None:

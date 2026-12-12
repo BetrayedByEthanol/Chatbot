@@ -197,15 +197,17 @@ def test_native_window_does_not_disclose_late_private_read_or_stop_runtime(tmp_p
         assert not window.busy and calls==[]
         for name in ("Retention","Publishing grant","Procedure retry","Global health"):
             managed=next(tab for tab in window.tabs.tabs() if window.tabs.tab(tab,"text")==name)
-            window.tabs.select(managed)
+            window.page_choice.set(name)
+            window.select_page()
             root.update()
-            assert window.tabs.select()==managed
+            assert window.tabs.select()==managed and window.page_choice.get()==name
             assert window.retention_admin is None and window.publish_grant_admin is None
             assert window.publish_grant_snapshot is None and window.retention_records=={}
             assert window.global_health_admin is None and window.user is None
             assert not window.busy and calls==[]
         window.tabs.select(2)
         root.update()
+        assert window.page_choice.get()=="User controls"
         for action in USER_ACTIONS:
             window.action.set(action)
             window.make_form()
