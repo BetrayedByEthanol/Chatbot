@@ -122,7 +122,8 @@ def _assessment(cur,auth,change,target,revision,review):
     chain=[r["version"] for r in rows_by_table["memory_revisions"]]
     chain_current=(len(chain)==change.requested_version and
                    all(v==i for i,v in enumerate(chain,1)) and
-                   bool(chain) and rows_by_table["memory_revisions"][-1]["record_status"]=="RETRACTED")
+                   bool(chain) and rows_by_table["memory_revisions"][-1]["record_status"]=="RETRACTED"
+                   and rows_by_table["memory_revisions"][-1]["source_turn_id"]==str(target["source_turn_id"]))
     blockers=[]
     if target["version"]!=change.requested_version or target["record_status"]!="RETRACTED" or not chain_current:
         blockers.append("REQUEST_TARGET_OR_REVISION_CHAIN_CHANGED")
@@ -199,7 +200,8 @@ def _event(cur,auth,change,manifest_sha,digest):
     payload={"memory_id":str(change.memory_id),"erasure_request_id":str(change.erasure_request_id),
              "requested_version":change.requested_version,"request_id":str(change.request_id),
              "principal_id":str(auth.principal_id),"manifest_sha256":manifest_sha,"approval_sha256":digest,
-             "state":"PREPARED_NOT_ERASED","erasure_confirmed":False,"propagation_complete":False}
+             "state":"PREPARED_NOT_ERASED","historical_revision":change.expected_historical_revision,
+             "fence_revision":change.expected_historical_revision+1,"erasure_confirmed":False,"propagation_complete":False}
     cur.execute("""INSERT INTO events(event_id,event_type,schema_version,user_id,instance_id,stream_id,
                    stream_sequence,source_id,trust_level,correlation_id,payload)
                    VALUES(%s,'memory.erasure.prepared.v1',1,%s,%s,%s,%s,%s,'TRUSTED_PLATFORM',%s,%s::jsonb)""",
@@ -234,15 +236,23 @@ def apply_memory_erasure_preparation(connection,authority,change,*,confirmed_sha
             event=_event(cur,authority,change,assessment["manifest_sha256"],digest)
             cur.execute("""INSERT INTO memory_erasure_preparations(user_id,instance_id,memory_id,
                            erasure_request_id,requested_version,request_id,principal_id,review_revision,
-                           historical_revision,policy_ref,inventory_ref,authorization_ref,manifest_version,
+                           historical_revision,fence_revision,policy_ref,inventory_ref,authorization_ref,manifest_version,
                            manifest_sha256,approval_sha256,owner_counts,source_count,event_id)
-                           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s) RETURNING *""",
+                           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s) RETURNING *""",
                         (uid,iid,change.memory_id,change.erasure_request_id,change.requested_version,
-                         change.request_id,authority.principal_id,review["review_revision"],revision,
+                         change.request_id,authority.principal_id,review["review_revision"],revision,revision+1,
                          change.policy_ref,change.inventory_ref,change.authorization_ref,MANIFEST_VERSION,
                          assessment["manifest_sha256"],digest,json.dumps(assessment["owner_counts"]),
                          assessment["source_count"],event))
-            return _receipt(authority,cur.fetchone(),replayed=False)
+            row=cur.fetchone()
+            # Mutate the shared fence row, not just lock it: an older
+            # REPEATABLE READ writer must serialize-fail rather than use a
+            # snapshot in which the immutable marker does not yet exist.
+            cur.execute("""UPDATE historical_recall_revisions SET revision=revision+1
+                           WHERE user_id=%s AND instance_id=%s AND revision=%s""",(uid,iid,revision))
+            if cur.rowcount!=1:
+                raise VersionConflict("Memory preparation fence changed")
+            return _receipt(authority,row,replayed=False)
     except UniqueViolation as exc:
         raise IdempotencyConflict("Memory identity already prepared") from exc
     except (LockNotAvailable,DeadlockDetected,QueryCanceled) as exc:

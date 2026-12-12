@@ -284,7 +284,7 @@ def preview_memory_erasure_plan(connection,authority,request):
                        "withdrawn":r["withdrawn"],"direct_revision_or_support":r["direct_revision_or_support"]}
                      for r in cur.fetchall()]
             withdrawn=[r["source_turn_id"] for r in sources if r["withdrawn"]]
-            cur.execute("""SELECT request_id,manifest_version,review_revision,historical_revision,recorded_at
+            cur.execute("""SELECT request_id,manifest_version,review_revision,historical_revision,fence_revision,recorded_at
                            FROM memory_erasure_preparations WHERE user_id=%s AND instance_id=%s AND memory_id=%s""",
                         (uid,iid,request.memory_id))
             prepared=cur.fetchone()
@@ -292,6 +292,7 @@ def preview_memory_erasure_plan(connection,authority,request):
                 "state":"PREPARED_NOT_ERASED","request_id":str(prepared["request_id"]),
                 "manifest_version":prepared["manifest_version"],
                 "review_revision":prepared["review_revision"],"historical_revision":prepared["historical_revision"],
+                "fence_revision":prepared["fence_revision"],
                 "recorded_at":prepared["recorded_at"].isoformat(),"historical_only":True}
             blockers=["DEPLOYMENT_POLICY_NOT_VERIFIED","DEPENDENCY_CLOSURE_INCOMPLETE",
                       "OWNER_ERASURE_CONTRACTS_MISSING","EXTERNAL_COPY_AND_RESTORE_EVIDENCE_MISSING"]

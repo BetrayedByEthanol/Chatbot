@@ -10,6 +10,7 @@ CREATE TABLE memory_erasure_preparations (
     principal_id uuid NOT NULL,
     review_revision bigint NOT NULL CHECK(review_revision>=1),
     historical_revision bigint NOT NULL CHECK(historical_revision>=0),
+    fence_revision bigint NOT NULL CHECK(fence_revision=historical_revision+1),
     policy_ref uuid NOT NULL,
     inventory_ref uuid NOT NULL,
     authorization_ref uuid NOT NULL,
