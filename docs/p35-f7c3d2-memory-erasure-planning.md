@@ -40,3 +40,8 @@ The existing retention review remains a separate exact approval workflow; the in
 ## Acceptance
 
 Tests must verify scope and request pinning, known links and conservative matches, bounded counts, no raw content or private cross-scope data, no mutation or operation admission, native/CLI readback, pending identity guard and historical replay, and existing lineage regressions. Remaining F7c3d and US-160 are open. Actual deployment approval, complete owner deletion contracts and restore evidence are blockers; F7c4 is not claimed complete.
+
+
+### Candidate verification
+
+One driver-free exact-request contract test passed locally in an isolated copy using the existing Contract base. No full repository checkout, PostgreSQL, Psycopg or GitHub DNS is available in this runtime. The added integration fixtures exercise a genuine approved Memory request with retained revisions, canonical recall and synthetic legacy summary/episode/job rows through the actual schema, scoped isolation, nonmutation, bounded expansion, replay and pending revision protection, native/CLI readback and inactive scope. Native smoke additionally verifies that an unselected request cannot load operator authority or initiate a planning request. Exact-head PostgreSQL and GUI CI remains required; no production request was executed.

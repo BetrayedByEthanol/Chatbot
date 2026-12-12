@@ -12,7 +12,7 @@ from .admin_configuration import _authority
 from .model_registry import _scope
 from .operation_contracts import require_idle
 from .runtime import PermissionDenied,VersionConflict
-from .operator_retention import _latest,_public
+from .operator_retention import _latest
 from .memory_erasure_contracts import MemoryErasurePlanRequest
 
 SOURCE_LIMIT=128

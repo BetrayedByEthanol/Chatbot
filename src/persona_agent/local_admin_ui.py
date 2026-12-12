@@ -1271,10 +1271,10 @@ class AdminWindow:
         self.retention_inventory.set((row.get("inventory_ref") or "") if row else "")
 
     def retention_plan(self):
-        client=self.require_retention()
         row=self.retention_records.get(self.retention_choice.get())
         if row is None:
             raise ClientError("List and select a pending erasure request first.")
+        client=self.require_retention()
         args=(row["memory_id"],row["erasure_request_id"],row["requested_version"])
         self.job("Memory erasure dependency inventory (no deletion)",lambda:client.plan(*args),private=True)
 
