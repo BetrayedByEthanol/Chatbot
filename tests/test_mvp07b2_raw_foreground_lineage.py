@@ -14,7 +14,7 @@ from persona_agent.conversation_contracts import (
     InvalidatedResponse,ModelReply,StaleHistoricalContext,
 )
 from persona_agent.memory import admit_memory,amend_memory
-from persona_agent.memory_read_policy import eligible_summary_turn_sql
+from persona_agent.memory_read_policy import eligible_summary_turn_sql,eligible_record_sql
 from persona_agent.raw_context import OMITTED_ASSISTANT,OMITTED_USER,eligible_turn_ids
 from test_phase1_conversation import FakeGateway
 from test_phase2_memory import actor,call,candidate,correction,seed,turn
@@ -218,11 +218,21 @@ def test_sql_raw_source_policy_matches_existing_memory_predicate_and_scope(dsn):
                 "SELECT pg_get_functiondef('raw_context_eligible_turns(uuid,uuid,uuid,uuid[])'::regprocedure) AS definition",
             ).fetchone()["definition"]
             assert " ".join(eligible_summary_turn_sql().split()) in " ".join(definition.split())
+            extraction=cur.execute(
+                "SELECT pg_get_functiondef('extraction_source_current(uuid,uuid,uuid,uuid)'::regprocedure) AS definition",
+            ).fetchone()["definition"]
+            assert " ".join(eligible_record_sql("linked").split()) in " ".join(extraction.split())
+            assert cur.execute("SELECT extraction_source_current(%s,%s,%s,%s) AS current",
+                               (user,instance,conv,source.turn_id)).fetchone()["current"] is True
+            assert cur.execute("SELECT extraction_source_current(%s,%s,%s,%s) AS current",
+                               (user,instance,conv,outsider.turn_id)).fetchone()["current"] is False
             assert eligible_turn_ids(cur,user,instance,conv,{source.turn_id,outsider.turn_id})=={source.turn_id}
     invalidate(dsn,user,instance,saved,"CORRECT")
     with psycopg.connect(dsn,autocommit=True,row_factory=dict_row) as conn:
         with conn.cursor() as cur:
             assert eligible_turn_ids(cur,user,instance,conv,{source.turn_id,outsider.turn_id})==set()
+            assert cur.execute("SELECT extraction_source_current(%s,%s,%s,%s) AS current",
+                               (user,instance,conv,source.turn_id)).fetchone()["current"] is False
 
 
 def test_legacy_raw_unknown_fails_closed_without_removing_transcript(dsn):

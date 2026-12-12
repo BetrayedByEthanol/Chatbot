@@ -43,3 +43,8 @@ The production guard tests require both full existing content and denial of a sy
 ### Local verification
 
 The exact new metadata contract regression passed in an isolated local copy of the retrieved type definitions and test source (Pydantic 2.13.5; 1 passed). PostgreSQL and Psycopg are unavailable in this runtime. Migration execution, actual scoped receipt read/revision-event consistency, ordinary and unchanged admission receipt replay, inactive/scope controls, synthetic transactional schema probe, prepared-source denial and full regressions require repository CI. No production content removed and no activation barrier lifted outside the rollback-only fixture.
+
+
+### CI follow-up: source predicate parity
+
+Phase 0 run 49013687984 (job 150758694772) at `2a63827e9ed8cee6e08982932571d591d82b6219`: 4385 passed, 1 failed, 16 skipped. Phase 1 run 49013687995 passed. The failure in `test_sql_raw_source_policy_matches_existing_memory_predicate_and_scope` exposed drift between the new Python PRESENT eligibility condition and the expanded SQL functions from migration 0142. Update the unreleased migration 0144 to replace both SQL source functions, adding the same condition to both raw-context copies and the extraction copy of the linked eligibility predicate. Keep the existing full predicate parity assertion; extend it to extraction, with positive, cross-scope and superseded source checks. Extend the rollback-only synthetic tombstone probe to verify exclusion by both SQL source gates. No activation constraints or existing eligibility conditions relaxed. Corrected-head CI remains required.

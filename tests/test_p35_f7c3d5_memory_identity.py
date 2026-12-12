@@ -119,6 +119,10 @@ def test_reserved_shape_fk_slot_and_replay_in_rollback_only_fixture(dsn):
                 r=historical_write_receipt(cur,uid,iid,saved.memory_id,rid)
                 assert r.identity==current and r.result.replayed and r.result.memory_id==saved.memory_id
                 assert not _select_memories(cur,uid,iid,"favorite drink",5)
+                assert cur.execute("SELECT * FROM raw_context_eligible_turns(%s,%s,%s,%s::uuid[])",
+                                   (uid,iid,source.conversation_id,[source.turn_id])).fetchall()==[]
+                assert cur.execute("SELECT extraction_source_current(%s,%s,%s,%s) AS current",
+                                   (uid,iid,source.conversation_id,source.turn_id)).fetchone()["current"] is False
                 exact=_admit_memory_in_transaction(cur,actor(uid),cmd)
                 assert exact.replayed and exact.memory_id==saved.memory_id
                 with pytest.raises(IdempotencyConflict),conn.transaction():
