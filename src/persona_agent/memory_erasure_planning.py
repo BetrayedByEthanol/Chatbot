@@ -17,7 +17,7 @@ from .memory_erasure_contracts import MemoryErasurePlanRequest
 
 SOURCE_LIMIT=128
 ROW_LIMIT=256
-INVENTORY_VERSION=1
+INVENTORY_VERSION=2
 
 # Every standalone relation query uses the same fixed scope predicate.
 _SCOPE="a.user_id=%(uid)s AND a.instance_id=%(iid)s"
@@ -269,10 +269,21 @@ def preview_memory_erasure_plan(connection,authority,request):
             inv=_Inventory(cur,dict(uid=uid,iid=iid,mid=request.memory_id,
                 kind=row["memory_kind"],subject=row["subject_key"],predicate=row["predicate_key"]))
             inv.collect()
-            cur.execute("""SELECT source_turn_id FROM memory_source_withdrawals
-                           WHERE user_id=%s AND instance_id=%s AND source_turn_id=ANY(%s::uuid[])
-                           ORDER BY source_turn_id""",(uid,iid,inv.params["turns"]))
-            withdrawn=[str(r["source_turn_id"]) for r in cur.fetchall()]
+            cur.execute("""SELECT t.turn_id,t.conversation_id,
+                           NOT source_not_withdrawn(t.user_id,t.instance_id,t.turn_id) AS withdrawn,
+                           (EXISTS(SELECT 1 FROM memory_revisions r WHERE r.user_id=t.user_id
+                               AND r.instance_id=t.instance_id AND r.memory_id=%(mid)s
+                               AND r.source_conversation_id=t.conversation_id AND r.source_turn_id=t.turn_id)
+                            OR EXISTS(SELECT 1 FROM memory_claim_support r WHERE r.user_id=t.user_id
+                               AND r.instance_id=t.instance_id AND r.memory_id=%(mid)s
+                               AND r.conversation_id=t.conversation_id AND r.source_turn_id=t.turn_id))
+                           AS direct_revision_or_support
+                           FROM conversation_turns t WHERE t.user_id=%(uid)s AND t.instance_id=%(iid)s
+                             AND t.turn_id=ANY(%(turns)s::uuid[]) ORDER BY t.turn_id""",inv.params)
+            sources=[{"source_turn_id":str(r["turn_id"]),"conversation_id":str(r["conversation_id"]),
+                       "withdrawn":r["withdrawn"],"direct_revision_or_support":r["direct_revision_or_support"]}
+                     for r in cur.fetchall()]
+            withdrawn=[r["source_turn_id"] for r in sources if r["withdrawn"]]
             blockers=["DEPLOYMENT_POLICY_NOT_VERIFIED","DEPENDENCY_CLOSURE_INCOMPLETE",
                       "OWNER_ERASURE_CONTRACTS_MISSING","EXTERNAL_COPY_AND_RESTORE_EVIDENCE_MISSING"]
             if not target_current:
@@ -291,7 +302,7 @@ def preview_memory_erasure_plan(connection,authority,request):
                 "observed_at":row["observed_at"].isoformat(),
                 "historical_recall_revision":historical["revision"] if historical else None,
                 "source_turn_ids":[str(x) for x in inv.params["turns"]],
-                "withdrawn_source_turn_ids":withdrawn,
+                "withdrawn_source_turn_ids":withdrawn,"source_candidates":sources,
                 "source_limit":SOURCE_LIMIT,"group_limit":ROW_LIMIT,"groups":inv.groups,
                 "truncated_groups":inv.truncated,"blockers":blockers,
                 "unresolved":[{"owner":owner,"review_required":description} for owner,description in _UNRESOLVED],

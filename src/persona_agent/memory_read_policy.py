@@ -135,7 +135,8 @@ def eligible_report_source_sql(alias: Literal["t","memory_episodes"]) -> str:
         raise ValueError("invalid internal source alias")
     source_key="turn_id" if alias=="t" else "source_turn_id"
     return f"""(
-      NOT EXISTS (
+      source_not_withdrawn({alias}.user_id,{alias}.instance_id,{alias}.{source_key})
+      AND NOT EXISTS (
         SELECT 1 FROM memory_meaning_change_notices notice
         WHERE notice.user_id={alias}.user_id AND notice.instance_id={alias}.instance_id
           AND notice.source_turn_id={alias}.{source_key}
@@ -273,7 +274,6 @@ def eligible_episode_source_sql() -> str:
     """
     return f"""(
         {eligible_report_source_sql("memory_episodes")}
-        AND source_not_withdrawn(memory_episodes.user_id,memory_episodes.instance_id,memory_episodes.source_turn_id)
         AND {unmanaged_entity_source_sql("memory_episodes")}
         AND EXISTS (
             SELECT 1 FROM conversation_summaries s

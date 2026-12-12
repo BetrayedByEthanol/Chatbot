@@ -102,7 +102,8 @@ RETURNS SETOF uuid LANGUAGE sql AS $$
       AND t.turn_id=ANY(ids)
       AND (
         (
-      NOT EXISTS (
+      source_not_withdrawn(t.user_id,t.instance_id,t.turn_id)
+      AND NOT EXISTS (
         SELECT 1 FROM memory_meaning_change_notices notice
         WHERE notice.user_id=t.user_id AND notice.instance_id=t.instance_id
           AND notice.source_turn_id=t.turn_id
@@ -447,11 +448,15 @@ BEGIN
             RETURN NULL;
         END IF;
     END IF;
-    IF TG_TABLE_NAME='memory_revisions' AND NEW.action='RETRACT' THEN
-        RETURN NULL;
+    IF TG_TABLE_NAME='memory_revisions' THEN
+        IF NEW.action='RETRACT' THEN
+            RETURN NULL;
+        END IF;
     END IF;
+    -- The existing revision writers already acquire the exclusive lock.
+    -- Candidate-only writes may hold SHARE; do not introduce a lock upgrade.
     PERFORM 1 FROM historical_recall_revisions
-        WHERE user_id=NEW.user_id AND instance_id=NEW.instance_id FOR UPDATE;
+        WHERE user_id=NEW.user_id AND instance_id=NEW.instance_id FOR SHARE;
     IF NOT FOUND OR NOT source_not_withdrawn(NEW.user_id,NEW.instance_id,NEW.source_turn_id) THEN
         RAISE EXCEPTION 'withdrawn Memory source cannot create new evidence';
     END IF;
@@ -471,4 +476,14 @@ CREATE CONSTRAINT TRIGGER withdrawn_memory_candidate_write
     FOR EACH ROW EXECUTE FUNCTION fence_withdrawn_memory_source_write();
 CREATE CONSTRAINT TRIGGER withdrawn_memory_model_candidate_write
     AFTER INSERT ON memory_model_candidates DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION fence_withdrawn_memory_source_write();
+
+CREATE CONSTRAINT TRIGGER withdrawn_entity_revision_write
+    AFTER INSERT ON memory_entity_revisions DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION fence_withdrawn_memory_source_write();
+CREATE CONSTRAINT TRIGGER withdrawn_entity_relationship_write
+    AFTER INSERT ON memory_entity_relationship_revisions DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION fence_withdrawn_memory_source_write();
+CREATE CONSTRAINT TRIGGER withdrawn_entity_evidence_write
+    AFTER INSERT ON memory_entity_evidence_links DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION fence_withdrawn_memory_source_write();
