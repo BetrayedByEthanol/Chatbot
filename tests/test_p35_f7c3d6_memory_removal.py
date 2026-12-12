@@ -19,6 +19,8 @@ from test_p35_f7c3d4_memory_erasure_preparation import fixture,withdraw_all,prev
 from test_p35_f7c3d3_source_withdrawal import revision
 from test_p35_f1_inspection import snapshot
 from test_phase1_conversation import seed,call,actor
+from test_phase2_memory import turn,candidate
+from persona_agent.memory import admit_memory
 
 
 def test_preflight_exact_preparation_and_nonmutation(dsn,monkeypatch):
@@ -103,6 +105,21 @@ def test_preflight_exact_preparation_and_nonmutation(dsn,monkeypatch):
                             (saved.memory_id,)).fetchall()==support
         assert conn.execute("SELECT status FROM memory_erasure_requests WHERE memory_id=%s",
                             (saved.memory_id,)).fetchone()==("PENDING_RETENTION_REVIEW",)
+    # Unrelated historical changes require a fresh exact preview, but do
+    # not invalidate an unchanged direct owner manifest by themselves.
+    independent=turn(dsn,uid,iid,uuid4(),"My favorite drink is coffee.")
+    # Use a distinct FACT slot; this fixture does not attempt to release the
+    # prepared preference slot or revive its withdrawn source.
+    independent_cmd=candidate(iid,independent.conversation_id,independent,
+        kind="FACT",predicate="test_independent",value="coffee",quote="My favorite drink is coffee.")
+    new=call(dsn,admit_memory,actor(uid),independent_cmd)
+    assert new.memory_id!=saved.memory_id and revision(dsn,uid,iid)>req.expected_historical_revision
+    old=call(dsn,preview_memory_removal_transaction,auth,req)
+    assert "HISTORICAL_REVISION_CHANGED" in old["owner_blockers"] and not old["proposed_steps"]
+    req=request()
+    rechecked=call(dsn,preview_memory_removal_transaction,auth,req)
+    assert rechecked["owner_prerequisites_match"] and rechecked["prepared_manifest_matches"]
+    assert rechecked["proposed_steps"]==result["proposed_steps"]
     # A new retention review invalidates the historical preparation's
     # policy/review pin even when the caller uses the fresh revision.
     review=RetentionReview(request_id=uuid4(),memory_id=saved.memory_id,

@@ -18,6 +18,17 @@ REMOVAL_SEQUENCE=(
     ("memory_revisions","CLEAR_CONTENT_KEEP_REVISION"),
     ("memory_records","CLEAR_CONTENT_KEEP_IDENTITY"),
 )
+# Exact internal owner link columns; never inferred from an arbitrary
+# relation name or caller-supplied selector. The content clear lists match
+# the reserved shape in migration 0144.
+_LINK_COLUMNS={"memory_extraction_candidates":"target_memory_id",
+               "memory_model_candidates":"approved_memory_id"}
+_CLEAR_FIELDS={
+    "memory_revisions":("value_text","confidence","source_turn_at","source_quote","source_id"),
+    "memory_records":("memory_kind","subject_key","predicate_key","value_text","confidence",
+                      "epistemic_status","privacy_class","source_turn_at","source_quote",
+                      "source_id","expires_at"),
+}
 Count=Annotated[int,Field(strict=True,ge=0,le=256)]
 Revision=Annotated[int,Field(strict=True,ge=0,le=2**63-2)]
 
@@ -48,6 +59,9 @@ class DirectMemoryRemovalCounts(Contract):
 
     def sequence(self):
         return tuple({"relation":relation,"disposition":disposition,
+                      "scope_columns":["user_id","instance_id",_LINK_COLUMNS.get(relation,"memory_id")],
+                      "clear_fields":list(_CLEAR_FIELDS.get(relation,())),
+                      "future_content_state":"TOMBSTONE" if relation in _CLEAR_FIELDS else None,
                       "expected_rows":getattr(self,relation)}
                      for relation,disposition in REMOVAL_SEQUENCE)
 
@@ -68,6 +82,7 @@ class MemoryOwnerRemovalReceiptContract(Contract):
     inventory_ref:UUID
     fresh_authorization_ref:UUID
     manifest_sha256:Annotated[str,Field(pattern=r"^[0-9a-f]{64}$")]
+    approval_sha256:Annotated[str,Field(pattern=r"^[0-9a-f]{64}$")]
     expected_counts:DirectMemoryRemovalCounts
     affected_counts:DirectMemoryRemovalCounts
     fence_revision:int=Field(strict=True,ge=1,le=2**63-1)
