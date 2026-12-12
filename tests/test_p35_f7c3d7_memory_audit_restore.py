@@ -68,6 +68,9 @@ def test_audit_projects_exact_candidate_and_write_lineage_without_content(dsn,mo
     assert decision["target_memory_id"]==str(saved.memory_id) and decision["target_version"]==1
     assert decision["target_revision_event_id"]==str(original)
     assert decision["historical_only"] and not decision["approval_replay_authorized"]
+    with pytest.raises(PermissionDenied):
+        call(dsn,explicit.approve_extraction_conflict,actor(uid),linked,
+             expected_generation=1,expected_version=1)
     assert any(r["result"]["version"]==1 for r in result["memory_write_receipts"])
     assert all(r["result"]["replayed"] and r["historical_only"] for r in result["memory_write_receipts"])
     assert result["known_journal_copies"]["events_with_memory_id"]["observed_count_lower_bound"]>=3
@@ -227,3 +230,48 @@ def test_withdrawn_input_replay_never_parses_or_dispatches_pending_source(dsn,mo
                                 (source.turn_id,)).fetchone()["n"]==0
         assert conn.execute("SELECT input_text FROM conversation_turns WHERE turn_id=%s",
                             (source.turn_id,)).fetchone()["input_text"]=="My favorite drink is tea."
+
+
+def test_approved_model_history_survives_without_reconstructing_withdrawn_approval(dsn):
+    from persona_agent.application_host import AuthenticatedTextApplication
+    from persona_agent.conversation import respond_to_text,acknowledge_text_delivery
+    from test_phase1_conversation import FakeGateway
+    from test_mvp07a_application import provision
+    from test_p35_f7c3d3_source_withdrawal import request_erasure,command,commit
+
+    uid,iid=seed(dsn)
+    app=AuthenticatedTextApplication(dsn,FakeGateway())
+    cred=provision(dsn,uid,iid)
+    body="I've gotten into gardening lately."
+    source=turn(dsn,uid,iid,cred.conversation_id,body)
+    reply=call(dsn,respond_to_text,actor(uid),source.turn_id,FakeGateway("Noted."),max_turns=1)
+    call(dsn,acknowledge_text_delivery,actor(uid),reply.response_id)
+    cid=uuid4()
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conn.execute("""INSERT INTO memory_model_candidates(candidate_id,user_id,instance_id,
+            conversation_id,source_turn_id,source_event_id,model_id,memory_kind,subject_key,
+            predicate_key,value_text,source_quote,confidence)
+            VALUES(%s,%s,%s,%s,%s,%s,'synthetic-audit-fixture','PREFERENCE','user',
+                   'enjoys_gardening','yes',%s,0.8)""",
+            (cid,uid,iid,source.conversation_id,source.turn_id,source.event_id,body))
+    saved=call(dsn,model_memory.approve_model_memory_candidate,actor(uid),cid,expected_generation=1)
+    assert saved.version==1 and not saved.replayed
+    prior=call(dsn,model_memory.approve_model_memory_candidate,actor(uid),cid,expected_generation=1)
+    assert prior.replayed and prior.memory_id==saved.memory_id
+    rid=request_erasure(app,cred,saved)
+    auth=LocalConfigurationAuthority(uid,iid,uuid4())
+    commit(dsn,auth,command(dsn,uid,iid,saved,rid,source))
+    before=snapshot(dsn,uid)
+    with pytest.raises(PermissionDenied):
+        call(dsn,model_memory.approve_model_memory_candidate,actor(uid),cid,expected_generation=1)
+    audit=call(dsn,preview_memory_audit,auth,MemoryErasurePlanRequest(
+        memory_id=saved.memory_id,erasure_request_id=rid,requested_version=2))
+    assert audit["audit_blockers"]==[],audit
+    decision=audit["candidate_groups"][1]["decisions"][0]
+    assert decision["candidate_id"]==str(cid) and decision["status"]=="APPROVED"
+    assert decision["target_revision_event_id"]==str(saved.event_id)
+    assert not decision["approval_replay_authorized"]
+    assert any(r["result"]["event_id"]==str(saved.event_id) and r["result"]["replayed"]
+               for r in audit["memory_write_receipts"])
+    assert body not in json.dumps(audit) and "enjoys_gardening" not in json.dumps(audit)
+    assert snapshot(dsn,uid)==before

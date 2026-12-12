@@ -488,7 +488,9 @@ def approve_extraction_conflict(
         with connection.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 """SELECT * FROM memory_extraction_candidates
-                   WHERE candidate_id=%s AND user_id=%s FOR UPDATE""",
+                   WHERE candidate_id=%s AND user_id=%s
+                     AND source_not_withdrawn(user_id,instance_id,source_turn_id)
+                   FOR UPDATE""",
                 (candidate_id,actor.user_id),
             )
             candidate=cur.fetchone()
