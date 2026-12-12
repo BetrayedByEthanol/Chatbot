@@ -84,3 +84,8 @@ Migration 0140 records explicit owner policy revision, shortened maximum age, mo
 ### F7c3d2 — bounded Memory erasure planning
 
 Read-only exact pending request inventory enumerates known Memory identity/revision/support, same-slot candidate/source anchors, related response/summary/episode/cognitive dependencies, selected workflow and journal links. It emits only scoped IDs/counts and fixed classification, not source text or values. Counts overlap, bounded expansion is not transitive closure, legacy and external copies unresolved. Planning creates no retained inventory artifact or new policy. Migration 0141 prevents new revision/reactivation of an already pending Memory identity; existing inconsistent targets require remediation. Source-level late processing, authoritative erasure and restoration remain future contracts.
+
+
+### F7c3d3 — exact source withdrawal
+
+Append-only `memory_source_withdrawals` stores a separately approved whole-turn eligibility withdrawal and exact pending Memory request/version, authorization/disposition references, operator receipt and revision/event lineage. The existing historical recall watermark and source predicates fence known derived reuse and late Memory owner commits. No stored source or owner content is erased. Known shared active Memory links block; untracked semantic sharing and span-level redaction require further review. Inventory v2 distinguishes direct source links and already withdrawn anchors. The withdrawal receipt itself belongs in the eventual audit/restore policy; no backup/provider propagation or compliance certification.

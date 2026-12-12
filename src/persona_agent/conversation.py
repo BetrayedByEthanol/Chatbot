@@ -407,6 +407,8 @@ def _pending_response_anchor(cursor, actor: TrustedActor, turn_id: UUID):
     if item is None:
         raise PermissionDenied("turn outside authenticated scope")
     _selection(cursor,actor,item["instance_id"],item["selection_generation"],item["conversation_id"])
+    from .source_withdrawal import require_turn_not_withdrawn
+    require_turn_not_withdrawn(cursor,actor.user_id,item["instance_id"],turn_id)
     if item["status"]!="PENDING" or item["last_input_turn_id"]!=turn_id:
         raise StaleConversation("only the latest pending input may be answered")
     return item
@@ -1415,6 +1417,10 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             if scoped["instance_id"]!=context.instance_id:
                 raise PermissionDenied("response instance mismatch")
             _selection(cursor,actor,context.instance_id,context.selection_generation,context.conversation_id)
+            # Early denial avoids parsing/owner processing of withdrawn
+            # input; the late locked check still orders the actual commit.
+            from .source_withdrawal import require_turn_not_withdrawn
+            require_turn_not_withdrawn(cursor,actor.user_id,context.instance_id,context.turn_id)
             from .persona_role import role_revision_matches
             if not role_revision_matches(cursor,actor.user_id,context.instance_id,context.role_revision):
                 raise StaleConversation("persona role revision changed during response generation")
@@ -2174,6 +2180,8 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             # revisions. Check it after normal owner/event writes, under
             # the shared revision lock, before any response becomes visible.
             raw_fence=goal_raw_fence or context.raw_context_fence
+            from .source_withdrawal import require_turn_not_withdrawn
+            require_turn_not_withdrawn(cursor,actor.user_id,context.instance_id,context.turn_id,lock=True)
             if raw_fence is not None:
                 require_raw_context_fence(cursor,actor.user_id,context.instance_id,
                                           context.conversation_id,raw_fence)

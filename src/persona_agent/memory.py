@@ -91,7 +91,8 @@ def _evidence(cur, actor: TrustedActor | TrustedPlatformActor, instance_id: UUID
         """SELECT t.input_text,t.created_at,t.source_id
            FROM conversation_turns t
            WHERE t.conversation_id=%s AND t.turn_id=%s
-             AND t.user_id=%s AND t.instance_id=%s""",
+             AND t.user_id=%s AND t.instance_id=%s
+             AND source_not_withdrawn(t.user_id,t.instance_id,t.turn_id)""",
         (conversation_id,turn_id,actor.user_id,instance_id),
     )
     source=cur.fetchone()

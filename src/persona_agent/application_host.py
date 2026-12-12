@@ -102,6 +102,8 @@ def _status(connection,identity):
             cur.execute(
                 """SELECT t.turn_id,t.status,r.response_id,r.delivery_status,
                           CASE WHEN r.response_id IS NULL THEN NULL
+                               WHEN NOT source_not_withdrawn(t.user_id,t.instance_id,t.turn_id)
+                               THEN 'INVALIDATED'
                                WHEN r.delivery_status='GENERATED' AND r.role_revision<>(
                                    SELECT p.role_revision FROM persona_instances i
                                    JOIN persona_definitions p ON p.id=i.persona_id

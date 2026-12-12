@@ -42,6 +42,7 @@ def visible_record_sql(alias: RecordAlias) -> str:
         {a}.record_status='ACTIVE' AND {a}.privacy_class='NORMAL'
         AND {a}.epistemic_status='USER_REPORTED'
         AND ({a}.expires_at IS NULL OR {a}.expires_at>clock_timestamp())
+        AND source_not_withdrawn({a}.user_id,{a}.instance_id,{a}.source_turn_id)
         AND {_linked_sources_visible_sql(a,"source_turn_id")}
         AND {_unmanaged_relationship_source_sql(a,"source_turn_id")}
     )"""
@@ -134,7 +135,8 @@ def eligible_report_source_sql(alias: Literal["t","memory_episodes"]) -> str:
         raise ValueError("invalid internal source alias")
     source_key="turn_id" if alias=="t" else "source_turn_id"
     return f"""(
-      NOT EXISTS (
+      source_not_withdrawn({alias}.user_id,{alias}.instance_id,{alias}.{source_key})
+      AND NOT EXISTS (
         SELECT 1 FROM memory_meaning_change_notices notice
         WHERE notice.user_id={alias}.user_id AND notice.instance_id={alias}.instance_id
           AND notice.source_turn_id={alias}.{source_key}

@@ -46,7 +46,8 @@ def _source(cur,actor,command):
            WHERE t.turn_id=%s AND t.conversation_id=%s
              AND t.user_id=%s AND t.instance_id=%s
              AND e.event_type='conversation.user_text.received.v1'
-             AND e.trust_level='AUTHENTICATED_USER'""",
+             AND e.trust_level='AUTHENTICATED_USER'
+             AND source_not_withdrawn(t.user_id,t.instance_id,t.turn_id)""",
         (command.evidence_turn_id,command.conversation_id,actor.user_id,command.instance_id),
     )
     source=cur.fetchone()
