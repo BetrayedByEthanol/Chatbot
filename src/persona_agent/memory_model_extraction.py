@@ -263,8 +263,8 @@ def _resume_ready_model_deliveries(
     A pending response may outlive the event consumer's three-attempt retry
     budget. DEFERRED does not retry or fail; this bounded query is run on
     every worker tick, including after process restart. Inactive personas
-    remain deferred until reselected. Superseded turns are resumed to ACK
-    without proposing a memory.
+    remain deferred until reselected. Superseded and withdrawn turns are
+    resumed to ACK without proposing a memory.
     """
     with connection.cursor(row_factory=dict_row) as cur:
         cur.execute(
@@ -277,7 +277,9 @@ def _resume_ready_model_deliveries(
                 AND t.user_id=e.user_id AND t.instance_id=e.instance_id
                JOIN persona_selection p ON p.user_id=e.user_id
                WHERE d.consumer_id=%s AND d.status='DEFERRED'
-                 AND e.event_type=%s AND t.status IN ('RESPONDED','SUPERSEDED')
+                 AND e.event_type=%s
+                 AND (t.status IN ('RESPONDED','SUPERSEDED')
+                      OR NOT source_not_withdrawn(t.user_id,t.instance_id,t.turn_id))
                  AND p.instance_id=e.instance_id
                  AND p.mode IN ('FOREGROUND','BACKGROUND')
                ORDER BY e.recorded_at,d.delivery_id LIMIT %s""",

@@ -40,7 +40,7 @@ persona-admin memory-restore-checkpoint
 persona-admin memory-restore-verify --expected-sha256 INDEPENDENT_TRUSTED_DIGEST < checkpoint.json
 ```
 
-For verification, checkpoint.json is the nested checkpoint object returned by capture, not its response wrapper. Store both checkpoint and digest securely and verify using the latest independent reference; do not treat normal stdout or logs as approved long-term audit storage. Existing explicit PERSONA_ADMIN_* scope and principal authority, no chat or user-supplied scope. No apply command, background operation or receipt issuance.
+For verification, checkpoint.json is the nested checkpoint object returned by capture, not its response wrapper. A mismatched verification emits its structured report and returns exit code 3; even exit code 0 is not startup authorization. Store both checkpoint and digest securely and verify using the latest independent reference; do not treat normal stdout or logs as approved long-term audit storage. Existing explicit PERSONA_ADMIN_* scope and principal authority, no chat or user-supplied scope. No apply command, background operation or receipt issuance.
 
 ## Future activation gates
 

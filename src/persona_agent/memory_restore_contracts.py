@@ -3,7 +3,7 @@ from typing import Annotated,Literal
 from uuid import UUID
 import hashlib
 import json
-from pydantic import Field,model_validator
+from pydantic import Field,field_validator,model_validator
 from .model_registry_contracts import Contract
 
 RESTORE_SURFACES=(
@@ -25,6 +25,13 @@ class MemoryRestoreCheckpoint(Contract):
     instance_id:UUID
     historical_revision:int=Field(strict=True,ge=0,le=2**63-1)
     pins:tuple[RestoreSurfacePin,...]=Field(min_length=len(RESTORE_SURFACES),max_length=len(RESTORE_SURFACES))
+
+    @field_validator("contract_version",mode="before")
+    @classmethod
+    def exact_version(cls,value):
+        if type(value) is not int:
+            raise ValueError("exact checkpoint contract version required")
+        return value
 
     @model_validator(mode="after")
     def exact_surfaces(self):

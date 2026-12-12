@@ -52,6 +52,8 @@ _FLAGS={"read_only":True,"restoration_complete":False,"startup_authorized":False
 def _snapshot(cur,authority):
     uid,iid=authority.user_id,authority.instance_id
     _scope(cur,uid,iid)
+    # Canonical timestamp representation independent of restored session TZ.
+    cur.execute("SET LOCAL TIME ZONE 'UTC'")
     deadline=monotonic()+5
     cur.execute("""SELECT revision FROM historical_recall_revisions
                    WHERE user_id=%s AND instance_id=%s""",(uid,iid))
@@ -135,6 +137,17 @@ def capture_memory_restore_checkpoint(connection,authority):
     except (LockNotAvailable,DeadlockDetected,QueryCanceled) as exc:
         raise VersionConflict("Memory restoration baseline unavailable") from exc
 
+def _compare_checkpoint(expected,current,local_blockers):
+    if (expected.user_id,expected.instance_id)!=(current.user_id,current.instance_id):
+        raise PermissionDenied("restoration checkpoint scope mismatch")
+    blockers=list(local_blockers)
+    differing=[p.surface for p,q in zip(expected.pins,current.pins) if p!=q]
+    if differing:
+        blockers.append("CHECKPOINT_SURFACES_CHANGED")
+    if current.historical_revision<expected.historical_revision:
+        blockers.append("CHECKPOINT_HISTORICAL_REVISION_REGRESSED")
+    return differing,blockers
+
 def verify_memory_restore_checkpoint(connection,authority,checkpoint,*,expected_sha256):
     require_idle(connection)
     _authority(authority)
@@ -150,11 +163,7 @@ def verify_memory_restore_checkpoint(connection,authority,checkpoint,*,expected_
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             _timeouts(cur)
             current,blockers=_snapshot(cur,authority)
-            differing=[p.surface for p,q in zip(checkpoint.pins,current.pins) if p!=q]
-            if differing:
-                blockers.append("CHECKPOINT_SURFACES_CHANGED")
-            if current.historical_revision<checkpoint.historical_revision:
-                blockers.append("CHECKPOINT_HISTORICAL_REVISION_REGRESSED")
+            differing,blockers=_compare_checkpoint(checkpoint,current,blockers)
             return {"type":"memory_restore_verification","user_id":str(authority.user_id),
                 "instance_id":str(authority.instance_id),"principal_id":str(authority.principal_id),
                 "checkpoint_sha256":expected_sha256,"checkpoint_matches":not blockers,

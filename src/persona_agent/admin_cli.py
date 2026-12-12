@@ -210,6 +210,10 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
                 else:
                     result=read_retention_receipt(conn,authority,args.request)
         _write(result,"json",output)
+        # Preserve structured drift evidence, but an offline restore check
+        # must not signal shell success on a mismatch.
+        if args.action=="memory-restore-verify" and result.get("checkpoint_matches") is not True:
+            return 3
         return 0
     except PermissionDenied:
         errors.write("Administration denied or approval/scope unavailable.\n")

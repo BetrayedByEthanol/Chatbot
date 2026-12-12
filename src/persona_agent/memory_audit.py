@@ -51,7 +51,8 @@ def preview_memory_audit(connection,authority,request):
                 raise PermissionDenied("exact pending Memory audit target unavailable")
             identity=identity_snapshot(cur,uid,iid,mid)
             blockers=[]
-            if identity.version!=request.requested_version or identity.record_status!="RETRACTED":
+            if (identity.version!=request.requested_version or identity.record_status!="RETRACTED"
+                    or identity.content_state!="PRESENT"):
                 blockers.append("REQUEST_TARGET_CHANGED")
             candidate_groups=[]
             for origin,table,key,version in _CANDIDATES:
