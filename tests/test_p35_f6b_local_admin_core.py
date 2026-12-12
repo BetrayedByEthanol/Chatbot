@@ -202,6 +202,8 @@ def test_native_window_does_not_disclose_late_private_read_or_stop_runtime(tmp_p
             root.update()
             assert window.tabs.select()==managed and window.page_choice.get()==name
             assert window.retention_admin is None and window.publish_grant_admin is None
+            assert window.diagnostic_retention_admin is None and window.diagnostic_retention_snapshot is None
+            assert window.diagnostic_retention_age.get()=="" and window.diagnostic_retention_cutoff.get()==""
             assert window.publish_grant_snapshot is None and window.retention_records=={}
             assert window.global_health_admin is None and window.user is None
             assert not window.busy and calls==[]

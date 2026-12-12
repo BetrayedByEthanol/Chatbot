@@ -23,6 +23,12 @@ def build_parser():
     retention_apply.add_argument("--confirm",required=True)
     retention_receipt=sub.add_parser("retention-receipt",help="read exact historical review receipt")
     retention_receipt.add_argument("--request",required=True,type=_uuid)
+    sub.add_parser("diagnostic-retention-show",help="read scoped collected-diagnostic policy")
+    sub.add_parser("diagnostic-retention-preview",help="preview exact diagnostic policy or live-store erasure JSON")
+    diagnostic_apply=sub.add_parser("diagnostic-retention-apply",help="apply explicitly approved diagnostic owner command")
+    diagnostic_apply.add_argument("--confirm",required=True)
+    diagnostic_receipt=sub.add_parser("diagnostic-retention-receipt",help="read exact historical diagnostic retention receipt")
+    diagnostic_receipt.add_argument("--request",required=True,type=_uuid)
     health=sub.add_parser("health",help="read scoped operational metadata even for inactive instance")
     health.add_argument("--limit",type=int,default=50)
     return parser
@@ -69,6 +75,12 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             if len(raw.encode("utf-8"))>16384:
                 raise ValueError("retention review exceeds bound")
             change=RetentionReview.model_validate_json(raw)
+        elif args.action in ("diagnostic-retention-preview","diagnostic-retention-apply"):
+            from .diagnostic_retention_contracts import CHANGE as DIAGNOSTIC_CHANGE
+            raw=source.read(16385)
+            if len(raw.encode("utf-8"))>16384:
+                raise ValueError("diagnostic retention command exceeds bound")
+            change=DIAGNOSTIC_CHANGE.validate_json(raw)
         with psycopg.connect(dsn,autocommit=True,connect_timeout=3,
                              options="-c statement_timeout=5000 -c lock_timeout=2000") as conn:
             if args.action=="scopes":
@@ -85,6 +97,17 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             elif args.action=="health":
                 from .operator_health import read_operator_health
                 result=read_operator_health(conn,authority,limit=args.limit)
+            elif args.action.startswith("diagnostic-retention-"):
+                from .diagnostic_retention import (read_diagnostic_retention,preview_diagnostic_retention,
+                    apply_diagnostic_retention,read_diagnostic_retention_receipt)
+                if args.action=="diagnostic-retention-show":
+                    result=read_diagnostic_retention(conn,authority)
+                elif args.action=="diagnostic-retention-preview":
+                    result=preview_diagnostic_retention(conn,authority,change)
+                elif args.action=="diagnostic-retention-apply":
+                    result=apply_diagnostic_retention(conn,authority,change,confirmed_sha256=args.confirm)
+                else:
+                    result=read_diagnostic_retention_receipt(conn,authority,args.request)
             else:
                 from .operator_retention import (list_retention_requests,preview_retention_review,
                     apply_retention_review,read_retention_receipt)

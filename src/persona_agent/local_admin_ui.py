@@ -13,7 +13,7 @@ from uuid import UUID,uuid4
 
 from .local_admin_core import (
     Inspector,UserAdmin,ConfigurationAdmin,ClientError,METADATA_VIEWS,PRIVATE_VIEWS,
-    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,LifecycleOutcome,ReconciliationAdmin,PersonaRoleAdmin,RetentionAdmin,PublishGrantAdmin,GlobalHealthAdmin,
+    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,LifecycleOutcome,ReconciliationAdmin,PersonaRoleAdmin,RetentionAdmin,PublishGrantAdmin,GlobalHealthAdmin,DiagnosticRetentionAdmin,
 )
 from .local_transport import runtime_directory,control,LocalUnavailable
 from .local_chat import safe_text
@@ -120,6 +120,8 @@ class AdminWindow:
         self.role_admin=None
         self.role_snapshot=None
         self.retention_admin=None
+        self.diagnostic_retention_admin=None
+        self.diagnostic_retention_snapshot=None
         self.publish_grant_admin=None
         self.publish_grant_snapshot=None
         self.global_health_admin=None
@@ -322,6 +324,7 @@ class AdminWindow:
         self.retention_picker.configure(values=("",))
         self.retention_choice.set("")
         self.retention_select()
+        self.clear_diagnostic_retention_fields()
         self.publish_grant_snapshot=None
         self.publish_grant_scope.set("Trusted publishing operator: read scoped grant" if self.publish_grant_admin
                                      else "Trusted publishing operator: not loaded")
@@ -1105,7 +1108,7 @@ class AdminWindow:
         tab=self.retention_tab
         self.retention_scope=self.tk.StringVar(value="Trusted retention operator: not loaded")
         self.ttk.Label(tab,textvariable=self.retention_scope,wraplength=550).pack(anchor="w")
-        self.label(tab,"Review existing pending erasure requests only. No deletion, timer, policy enforcement or propagation certification. Use opaque external references, never private content.")
+        self.label(tab,"Memory request review only: no Memory deletion, timer, policy enforcement or propagation certification. Use opaque external references, never private content. Collected diagnostic policy is a separate owner section below.")
         self.retention_cursor=None
         self.retention_records={}
         self.retention_choice=self.tk.StringVar()
@@ -1127,6 +1130,114 @@ class AdminWindow:
         self.retention_receipt_id=self.tk.StringVar()
         self.row(tab,"Review request UUID",self.retention_receipt_id)
         self.bar(tab,[("Read receipt",self.retention_receipt),("Discard draft",self.retention_discard)])
+        self.build_diagnostic_retention(tab)
+
+    def build_diagnostic_retention(self,tab):
+        self.ttk.Separator(tab).pack(fill="x",pady=12)
+        self.ttk.Label(tab,text="Collected diagnostics — separate live-store policy",font=("TkDefaultFont",11,"bold")).pack(anchor="w")
+        self.label(tab,"Explicit approved references required. Shortening max age can expire current diagnostic records. Exact timestamp erasure permanently removes only collected diagnostic rows through the cutoff and fences old inserts. No Memory, process-buffer, backup or provider deletion. No default period or cutoff.")
+        self.diagnostic_retention_scope=self.tk.StringVar(value="No scoped diagnostic policy loaded")
+        self.ttk.Label(tab,textvariable=self.diagnostic_retention_scope,wraplength=550).pack(anchor="w")
+        self.bar(tab,[("Read diagnostic policy",self.diagnostic_retention_read)])
+        self.diagnostic_retention_action=self.tk.StringVar()
+        self.diagnostic_retention_policy=self.tk.StringVar()
+        self.diagnostic_retention_inventory=self.tk.StringVar()
+        self.diagnostic_retention_authorization=self.tk.StringVar()
+        self.diagnostic_retention_age=self.tk.StringVar()
+        self.diagnostic_retention_cutoff=self.tk.StringVar()
+        self.diagnostic_retention_receipt_id=self.tk.StringVar()
+        self.row(tab,"Diagnostic action",self.diagnostic_retention_action,choices=("",
+            "APPROVE_DIAGNOSTIC_RETENTION","ERASE_COLLECTED_DIAGNOSTICS"))
+        self.row(tab,"Approved policy UUID",self.diagnostic_retention_policy)
+        self.row(tab,"Copy inventory UUID",self.diagnostic_retention_inventory)
+        self.row(tab,"Action authorization UUID",self.diagnostic_retention_authorization)
+        self.row(tab,"Max age seconds (policy only)",self.diagnostic_retention_age)
+        self.row(tab,"Through ISO timestamp (erase only)",self.diagnostic_retention_cutoff)
+        self.bar(tab,[("Preview diagnostic action",self.diagnostic_retention_prepare),
+                      ("Retry exact preview",self.diagnostic_retention_preview),
+                      ("Confirm exact diagnostic action…",self.diagnostic_retention_apply)])
+        self.row(tab,"Diagnostic receipt request UUID",self.diagnostic_retention_receipt_id)
+        self.bar(tab,[("Read diagnostic receipt",self.diagnostic_retention_receipt),
+                      ("Discard diagnostic draft",self.diagnostic_retention_discard)])
+
+    def clear_diagnostic_retention_fields(self):
+        self.diagnostic_retention_snapshot=None
+        self.diagnostic_retention_scope.set("No scoped diagnostic policy loaded")
+        for value in (self.diagnostic_retention_action,self.diagnostic_retention_policy,
+                      self.diagnostic_retention_inventory,self.diagnostic_retention_authorization,
+                      self.diagnostic_retention_age,self.diagnostic_retention_cutoff,
+                      self.diagnostic_retention_receipt_id):
+            value.set("")
+
+    def require_diagnostic_retention(self):
+        if self.diagnostic_retention_admin is None:
+            self.diagnostic_retention_admin=DiagnosticRetentionAdmin(self.env)
+        return self.diagnostic_retention_admin
+
+    def diagnostic_retention_read(self):
+        client=self.require_diagnostic_retention()
+        def received(value):
+            self.diagnostic_retention_snapshot=value["head"]
+            self.diagnostic_retention_scope.set("Instance: "+value["instance_id"]+
+                " • Revision "+str(value["head"]["retention_revision"]))
+            self.diagnostic_retention_policy.set(value["head"]["policy_ref"] or "")
+            self.diagnostic_retention_inventory.set(value["head"]["inventory_ref"] or "")
+        self.job("Scoped diagnostic policy",client.read,after=received,private=True)
+
+    def diagnostic_retention_prepare(self):
+        client=self.require_diagnostic_retention()
+        head=self.diagnostic_retention_snapshot
+        if head is None:
+            raise ClientError("Read the current diagnostic policy first.")
+        action=self.diagnostic_retention_action.get()
+        if action=="APPROVE_DIAGNOSTIC_RETENTION":
+            if self.diagnostic_retention_cutoff.get().strip():
+                raise ClientError("Clear the erasure cutoff for policy approval.")
+            value=int(self.diagnostic_retention_age.get().strip())
+        elif action=="ERASE_COLLECTED_DIAGNOSTICS":
+            if self.diagnostic_retention_age.get().strip():
+                raise ClientError("Clear the maximum age field for erasure.")
+            value=self.diagnostic_retention_cutoff.get().strip()
+        else:
+            raise ClientError("Choose an exact diagnostic action.")
+        args=(action,head["retention_revision"],self.diagnostic_retention_policy.get().strip(),
+              self.diagnostic_retention_inventory.get().strip(),self.diagnostic_retention_authorization.get().strip())
+        self.job("Exact diagnostic retention preview",lambda:client.prepare(*args,value=value),
+                 after=self.diagnostic_retention_remember,private=True)
+
+    def diagnostic_retention_remember(self,value):
+        client=self.require_diagnostic_retention()
+        if client.pending is not None:
+            self.diagnostic_retention_receipt_id.set(client.pending.request_id)
+        if value.get("type")=="diagnostic_retention_receipt":
+            self.diagnostic_retention_snapshot=None
+            self.diagnostic_retention_scope.set("Action recorded; reload diagnostic policy.")
+
+    def diagnostic_retention_preview(self):
+        self.job("Retry exact diagnostic retention preview",self.require_diagnostic_retention().preview,
+                 after=self.diagnostic_retention_remember,private=True)
+
+    def diagnostic_retention_apply(self):
+        client=self.require_diagnostic_retention()
+        p=client._pending()
+        if not p.digest:
+            raise ClientError("No eligible diagnostic action preview.")
+        title=("Erase collected diagnostic rows through exact cutoff" if p.change["action"]=="ERASE_COLLECTED_DIAGNOSTICS"
+               else "Approve diagnostic policy (may expire existing rows)")
+        if self.confirm_exact(title,json.loads(p.review_json)):
+            self.job(title,lambda:client.apply(confirmed=True),after=self.diagnostic_retention_remember,private=True)
+
+    def diagnostic_retention_receipt(self):
+        client=self.require_diagnostic_retention()
+        rid=str(UUID(self.diagnostic_retention_receipt_id.get().strip()))
+        self.job("Historical diagnostic retention receipt",lambda:client.receipt(rid),private=True)
+
+    def diagnostic_retention_discard(self):
+        if self.dialog.askyesno("Discard diagnostic draft","Discard local draft only? Committed policy and erasure remain.",
+                                parent=self.root,default="no"):
+            self.require_diagnostic_retention().discard()
+            self.clear_diagnostic_retention_fields()
+            self.clear_result()
 
     def require_retention(self):
         if self.retention_admin is None:

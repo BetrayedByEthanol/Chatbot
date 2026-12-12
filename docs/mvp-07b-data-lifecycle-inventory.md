@@ -74,3 +74,8 @@ Migration 0138 adds exact scoped immutable request-review metadata, opaque opera
 ### F7c3b — publishing authorization history
 
 Migration 0139 adds opaque grant UUID and immutable scoped withdrawal receipt with operator principal, audit instance, exact digest and event/outbox. Existing grant provenance remains; no private template or evidence contents copied. Withdrawal prevents future publication, not access to historical shared methods or private pinned variants. These authorization and audit identifiers remain within future retention/erasure inventory; no new deletion policy.
+
+
+### F7c3d — scoped collected diagnostic retention
+
+Migration 0140 records explicit owner policy revision, shortened maximum age, monotonic timestamp erasure boundary and immutable exact operator receipts. Existing diagnostic collection scope serializes the live store cutoff and late insert fence; no rewrite of sequence watermark. Previously exported copies, producer process buffers, WAL/backups/replicas, event history and other owners remain outside this bounded sink contract. Retention and erasure receipts retain scope, opaque approval references, digest, counts and event linkage; include them in eventual audit-retention inventory. No default policy installation or Memory erasure status change.
