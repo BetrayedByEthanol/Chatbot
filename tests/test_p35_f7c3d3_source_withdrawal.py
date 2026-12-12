@@ -13,10 +13,10 @@ from persona_agent.application_host import AuthenticatedTextApplication
 from persona_agent.conversation import (prepare_text_context,commit_text_response,lookup_response,
     acknowledge_text_delivery,respond_to_text)
 from persona_agent.conversation_contracts import ModelReply,InvalidatedResponse,StaleHistoricalContext
-from persona_agent.memory import admit_memory,search_memories
+from persona_agent.memory import admit_memory
 from persona_agent.memory_erasure_contracts import MemoryErasurePlanRequest
 from persona_agent.memory_erasure_planning import preview_memory_erasure_plan
-from persona_agent.memory_read_policy import eligible_summary_turn_sql,summary_range_current_sql
+from persona_agent.memory_read_policy import summary_range_current_sql
 from persona_agent.raw_context import eligible_turn_ids,OMITTED_USER
 from persona_agent.runtime import PermissionDenied,VersionConflict,IdempotencyConflict
 from persona_agent.source_withdrawal import (preview_source_withdrawal,apply_source_withdrawal,
@@ -29,9 +29,10 @@ from test_mvp07a_application import provision,invoke
 from test_p35_f5c1_operational_admin import change,preview,approve
 from test_p35_f7c3_retention_review import pending
 from test_p35_f1_inspection import snapshot
+from test_phase0_operations import isolate_operation_queue
 
 SUPPORT="The tea I mentioned is still my favorite."
-INDEPENDENT="The roses have started blooming."
+INDEPENDENT="I planted a rose."
 
 def revision(dsn,uid,iid):
     with psycopg.connect(dsn,autocommit=True) as conn:
@@ -202,3 +203,77 @@ def test_pending_input_withdrawal_and_cli_receipt(dsn):
     with pytest.raises(StaleHistoricalContext,match="withdrawn"):
         call(dsn,commit_text_response,actor(uid),context,ModelReply(model_id="stale",text="Old reply."),model_generated=True)
     assert call(dsn,lookup_response,actor(uid),source.turn_id) is None
+
+
+def test_delayed_support_transaction_cannot_commit_after_withdrawal(dsn):
+    uid,iid=seed(dsn)
+    app=AuthenticatedTextApplication(dsn,FakeGateway())
+    _,saved,rid,source,_=support_fixture(dsn,uid,iid,app)
+    auth=LocalConfigurationAuthority(uid,iid,uuid4())
+    cmd=command(dsn,uid,iid,saved,rid,source)
+    # Insert begins while the source is still eligible. The late constraint
+    # trigger must see the withdrawal when this transaction tries to commit.
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with pytest.raises(psycopg.Error,match="withdrawn Memory source"):
+            with conn.transaction():
+                conn.execute("""INSERT INTO memory_claim_support(memory_id,version,conversation_id,source_turn_id,
+                    user_id,instance_id,source_quote) VALUES(%s,2,%s,%s,%s,%s,%s)""",
+                    (saved.memory_id,source.conversation_id,source.turn_id,uid,iid,SUPPORT))
+                assert commit(dsn,auth,cmd)["source_withdrawn"]
+        assert conn.execute("""SELECT count(*) FROM memory_claim_support
+                    WHERE memory_id=%s AND version=2 AND source_turn_id=%s""",
+                    (saved.memory_id,source.turn_id)).fetchone()==(0,)
+
+@pytest.mark.parametrize("kind",["SUMMARY","COGNITION"])
+def test_source_withdrawal_rejects_prepared_background_inference(dsn,kind):
+    from persona_agent.operation_scheduler import configure_resource_pool
+    from persona_agent.operation_control import fail_operation
+    from persona_agent.summary_contracts import SummaryDraft,StaleSummary,SUMMARY_RESOURCE
+    from persona_agent.summary_memory import prepare_summary,commit_summary
+    from persona_agent.cognitive_contracts import CognitiveDraft,CognitiveProposal,StaleCognition
+    from persona_agent.cognitive_engine import schedule_cognition,prepare_cognition,commit_cognition
+    from test_phase2_summaries import schedule,claim as summary_claim
+    from test_phase2_cognition import platform,claim as cognitive_claim
+    uid,iid=seed(dsn)
+    app=AuthenticatedTextApplication(dsn,FakeGateway())
+    _,saved,rid,source,_=support_fixture(dsn,uid,iid,app)
+    conv=source.conversation_id
+    neutral=turn(dsn,uid,iid,conv,"Garden progress was reported.")
+    for i in range(3):
+        turn(dsn,uid,iid,conv,f"Later discussion {i}")
+    call(dsn,configure_resource_pool,SUMMARY_RESOURCE,capacity_units=3,p0_reserved_units=1)
+    if kind=="SUMMARY":
+        job=schedule(dsn,uid,iid,conv,max_turns=2)
+        lease=summary_claim(dsn)
+        prepare,finish,stale=prepare_summary,commit_summary,StaleSummary
+        draft=SummaryDraft(summary="The user discussed tea and garden progress.")
+        watermark="summary_watermark"
+    else:
+        job=call(dsn,schedule_cognition,platform(uid),conv,iid,1)
+        lease=cognitive_claim(dsn)
+        prepare,finish,stale=prepare_cognition,commit_cognition,StaleCognition
+        draft=CognitiveDraft(proposals=(CognitiveProposal(kind="OBSERVATION",subject="USER",
+            content="The user discussed gardening.",source_turn_id=neutral.turn_id,
+            evidence_quote="Garden progress",confidence=0.8),))
+        watermark="cognitive_watermark"
+    assert job is not None and lease.operation_id==job.operation_id
+    try:
+        work=call(dsn,prepare,lease)
+        assert any(row["turn_id"]==source.turn_id and row["input_text"]==SUPPORT for row in work.turns)
+        auth=LocalConfigurationAuthority(uid,iid,uuid4())
+        assert commit(dsn,auth,command(dsn,uid,iid,saved,rid,source))["source_withdrawn"]
+        with pytest.raises(stale):
+            call(dsn,finish,lease,work,draft,"fixture-stale")
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            assert conn.execute(f"SELECT {watermark} FROM conversations WHERE conversation_id=%s",
+                                (conv,)).fetchone()==(0,)
+            if kind=="SUMMARY":
+                assert conn.execute("SELECT count(*) FROM conversation_summaries WHERE conversation_id=%s",
+                                    (conv,)).fetchone()==(0,)
+            else:
+                assert conn.execute("SELECT count(*) FROM cognitive_reflections WHERE operation_id=%s",
+                                    (lease.operation_id,)).fetchone()==(0,)
+        refreshed=call(dsn,prepare,lease)
+        assert refreshed.source_digest!=work.source_digest
+    finally:
+        call(dsn,fail_operation,lease,reason="synthetic source withdrawal regression cleanup",delay_seconds=0)

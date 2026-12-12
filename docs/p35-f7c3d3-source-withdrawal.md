@@ -27,3 +27,8 @@ persona-admin source-withdrawal-receipt --request REQUEST_UUID
 ```
 
 No default source or auto-apply. Re-preview after a revision conflict. The source tombstone must survive restores and migration rollback; restore-time replay and physical erasure are not implemented. Future work must close every owner-specific late-write/delivery path, audit and external-copy handling and approve actual retention/erasure contracts before deletion. This is eligibility withdrawal, not erasure certification.
+
+
+## Validation
+
+One driver-free exact-command contract test passed in an isolated local copy of the retrieved contract/test source and existing Contract base. Added real PostgreSQL regressions cover exact request and direct support provenance, scope and principal isolation, stale revisions, shared-active-Memory denial, immutable receipt replay and outbox, pending current-turn denial, exact raw/response/workflow and extraction eligibility, independent source preservation, late direct Memory/support writes, inventory v2, CLI receipt, and stale prepared Summary/Cognition work. Existing expanded SQL/Python raw predicate parity regression remains mandatory. The local runtime lacks PostgreSQL/Psycopg and a full repository checkout; no integration/GUI tests executed locally. New exact-head CI required. Source withdrawal mutation is headless through the explicit trusted CLI; native Retention continues to expose the read-only planning inventory v2. No deployment approval or withdrawal applied.

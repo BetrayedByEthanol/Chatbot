@@ -1417,6 +1417,10 @@ def commit_text_response(connection: Connection, actor: TrustedActor,
             if scoped["instance_id"]!=context.instance_id:
                 raise PermissionDenied("response instance mismatch")
             _selection(cursor,actor,context.instance_id,context.selection_generation,context.conversation_id)
+            # Early denial avoids parsing/owner processing of withdrawn
+            # input; the late locked check still orders the actual commit.
+            from .source_withdrawal import require_turn_not_withdrawn
+            require_turn_not_withdrawn(cursor,actor.user_id,context.instance_id,context.turn_id)
             from .persona_role import role_revision_matches
             if not role_revision_matches(cursor,actor.user_id,context.instance_id,context.role_revision):
                 raise StaleConversation("persona role revision changed during response generation")
