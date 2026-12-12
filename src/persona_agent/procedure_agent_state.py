@@ -89,9 +89,9 @@ def authorize_agent_step(connection: Connection, actor: TrustedActor,
         cur.execute(
             """SELECT operation_id,approved_background_epoch,run_version,step_version,task_version,max_words
                FROM procedure_agent_operation_authorizations
-               WHERE run_id=%s AND step_id=%s AND state='AUTHORIZED'
+               WHERE run_id=%s AND step_id=%s AND user_id=%s AND instance_id=%s AND state='AUTHORIZED'
                FOR UPDATE""",
-            (command.run_id,command.step_id),
+            (command.run_id,command.step_id,actor.user_id,command.instance_id),
         )
         pending=cur.fetchone()
         _graph_read_lock(cur,actor,command.instance_id)
@@ -276,9 +276,9 @@ def authorize_agent_step(connection: Connection, actor: TrustedActor,
                 raise PermissionDenied("separate exact user approval required")
             cur.execute("""SELECT count(*) AS n FROM conversation_turns
                            WHERE user_id=%s AND instance_id=%s AND conversation_id=%s
-                           AND selection_generation=%s AND turn_id=ANY(%s)""",
+                           AND selection_generation=%s AND source_id=%s AND turn_id=ANY(%s)""",
                         (actor.user_id,command.instance_id,command.conversation_id,command.expected_generation,
-                         [command.evidence_turn_id,command.approval_turn_id]))
+                         actor.source_id,[command.evidence_turn_id,command.approval_turn_id]))
             if cur.fetchone()["n"]!=2:
                 raise PermissionDenied("retry evidence outside application generation")
             result=_command_in_transaction(cur,actor,command,command_type,apply,

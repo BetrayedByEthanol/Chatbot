@@ -15,3 +15,8 @@ class PreviewProcedureRetry(Contract):
 class ApplyProcedureRetry(Contract):
     action:Literal["procedure_retry_apply"]
     command:RenewBackgroundAgentStepCommand|RetryBlockedBackgroundAgentStepCommand
+
+
+class ReadProcedureRetryReceipt(Contract):
+    action:Literal["procedure_retry_receipt"]
+    operation_id:UUID

@@ -16,7 +16,7 @@ from .operational_admin_contracts import (
 )
 
 
-from .specialized_retry_contracts import PreviewProcedureRetry,ApplyProcedureRetry
+from .specialized_retry_contracts import PreviewProcedureRetry,ApplyProcedureRetry,ReadProcedureRetryReceipt
 
 
 class ApplicationRequest(BaseModel):
@@ -98,7 +98,7 @@ class ApplicationEnvelope(BaseModel):
         |PreviewGoalChange|ApproveGoalChange|ReadGoalReceipt|ListAdminGoals|ReadAdminGoal|ListAdminArbitrations
         |PreviewOperationalChange|ApproveOperationalChange|ReadOperationalReceipt
         |ReadOperationalHealth|ReadOperationalTarget
-        |PreviewProcedureRetry|ApplyProcedureRetry
+        |PreviewProcedureRetry|ApplyProcedureRetry|ReadProcedureRetryReceipt
         |ListLifecycle|PreviewLifecycle|ApproveLifecycle|ReadLifecycleReceipt,
         Field(discriminator="action"),
     ]

@@ -840,10 +840,10 @@ class PublishGrantAdmin:
 class GlobalHealthAdmin:
     """Distinct host-wide read-only authority; no scoped/admin fallback."""
     def __init__(self,env):
-        from .global_health import GlobalHealthAuthority
         self._dsn=env.get("PERSONA_GLOBAL_HEALTH_DSN")
-        if not self._dsn:
+        if not self._dsn or not env.get("PERSONA_GLOBAL_HEALTH_PRINCIPAL_ID"):
             raise ClientError("Explicit global health configuration required.")
+        from .global_health import GlobalHealthAuthority
         self.authority=GlobalHealthAuthority(UUID(env["PERSONA_GLOBAL_HEALTH_PRINCIPAL_ID"]))
 
     def read(self,*,after=None,limit=50):
@@ -892,6 +892,12 @@ class ProcedureRetryClient:
         self.approval_turn=rid
         return self._request({"action":"procedure_retry_apply","command":{
             **self.pending.change,"approval_turn_id":rid}})
+
+    def receipt(self,operation_id=None):
+        if not operation_id and self.pending is None:
+            raise ClientError("Enter an exact retry operation UUID.")
+        rid=str(UUID(operation_id or self.pending.request_id))
+        return self._request({"action":"procedure_retry_receipt","operation_id":rid})
 
     def discard(self):
         self.pending=None

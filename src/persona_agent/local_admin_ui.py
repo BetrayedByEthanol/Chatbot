@@ -1008,20 +1008,27 @@ class AdminWindow:
         self.row(tab,"Fresh evidence turn UUID",self.retry_evidence)
         self.row(tab,"Exact evidence quote",self.retry_quote)
         self.bar(tab,[("Prepare retry",self.retry_prepare),("Show frozen preview",self.retry_show)])
-        self.label(tab,"Send the exact approval phrase in the authenticated conversation using the chat client. Read its genuine input turn UUID; enter it below. No automatic chat message or fabricated approval. New grant is only for the next prepared Background epoch.")
+        self.label(tab,"Send the exact approval phrase in the same authenticated conversation and with the same application credential using the chat client. Read its genuine input turn UUID; enter it below. No automatic chat message or fabricated approval. New grant is only for the next prepared Background epoch.")
         self.row(tab,"Separate approval turn UUID",self.retry_approval)
         self.bar(tab,[("Commit / replay exact…",self.retry_apply),("Discard local draft",self.retry_discard)])
+        self.retry_receipt_id=self.tk.StringVar()
+        self.row(tab,"New retry operation UUID",self.retry_receipt_id)
+        self.bar(tab,[("Read exact receipt",self.retry_receipt),("Read latest input UUID",self.retry_latest)])
 
     def clear_retry_fields(self):
         self.retry_source.set("")
         self.retry_evidence.set("")
         self.retry_quote.set("")
         self.retry_approval.set("")
+        self.retry_receipt_id.set("")
 
     def retry_prepare(self):
         client=self.require_user().procedure_retry
         args=(self.retry_source.get().strip(),self.retry_evidence.get().strip(),self.retry_quote.get())
-        self.job("Procedure retry preview",lambda:client.prepare(*args),private=True)
+        def received(value):
+            if client.pending is not None:
+                self.retry_receipt_id.set(client.pending.request_id)
+        self.job("Procedure retry preview",lambda:client.prepare(*args),after=received,private=True)
 
     def retry_show(self):
         client=self.require_user().procedure_retry
@@ -1037,6 +1044,15 @@ class AdminWindow:
         frozen=json.loads(client.pending.review_json)
         if self.confirm_exact("Stage next-epoch Procedure retry only",{**frozen,"approval_turn_id":rid}):
             self.job("Commit or replay exact Procedure retry",lambda:client.apply(rid,confirmed=True),private=True)
+
+    def retry_receipt(self):
+        client=self.require_user().procedure_retry
+        rid=self.retry_receipt_id.get().strip()
+        self.job("Historical Procedure retry receipt",lambda:client.receipt(rid),private=True)
+
+    def retry_latest(self):
+        client=self.require_user()
+        self.job("Latest authenticated input UUID",lambda:client.read("status"),private=True)
 
     def retry_discard(self):
         if self.dialog.askyesno("Discard retry draft","Discard the local draft only? Committed grants are unaffected.",

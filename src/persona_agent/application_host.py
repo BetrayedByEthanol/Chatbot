@@ -200,9 +200,10 @@ class AuthenticatedTextApplication:
                 identity=authenticate_application(conn,envelope.token.get_secret_value())
                 observe(DiagnosticCode.SESSION_AUTHENTICATED,severity=Severity.DEBUG)
                 actor=identity.actor
-                if request.action in ("procedure_retry_preview","procedure_retry_apply"):
-                    from .specialized_retry import preview_procedure_retry,apply_procedure_retry
-                    fn=preview_procedure_retry if request.action=="procedure_retry_preview" else apply_procedure_retry
+                if request.action in ("procedure_retry_preview","procedure_retry_apply","procedure_retry_receipt"):
+                    from .specialized_retry import preview_procedure_retry,apply_procedure_retry,read_procedure_retry_receipt
+                    fn={"procedure_retry_preview":preview_procedure_retry,"procedure_retry_apply":apply_procedure_retry,
+                        "procedure_retry_receipt":read_procedure_retry_receipt}[request.action]
                     return fn(conn,identity,request)
                 if request.action=="approve_inspection":
                     from .inspection_consent import approve_inspection_grant
