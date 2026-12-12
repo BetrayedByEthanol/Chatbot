@@ -139,10 +139,15 @@ def _read_source_locked(cur,lease) -> tuple[dict,dict]:
     except (ValueError,KeyError,TypeError,AttributeError) as exc:
         raise ValueError("model candidate source missing valid turn") from exc
     cur.execute(
-        """SELECT t.turn_id,t.input_text,t.status,t.selection_generation,
+        """SELECT t.turn_id,
+                  CASE WHEN source_not_withdrawn(t.user_id,t.instance_id,t.turn_id)
+                       THEN t.input_text END AS input_text,
+                  t.status,t.selection_generation,
                   p.instance_id AS selected_instance,p.generation,
-                  p.mode,dialogue_turn_current(t.user_id,t.instance_id,
-                      t.conversation_id,t.turn_id) AS eligible
+                  p.mode,NOT source_not_withdrawn(t.user_id,t.instance_id,t.turn_id) AS withdrawn,
+                  (source_not_withdrawn(t.user_id,t.instance_id,t.turn_id)
+                   AND dialogue_turn_current(t.user_id,t.instance_id,
+                       t.conversation_id,t.turn_id)) AS eligible
            FROM conversation_turns t
            JOIN persona_selection p ON p.user_id=t.user_id
            WHERE t.turn_id=%s AND t.conversation_id=%s
@@ -155,7 +160,7 @@ def _read_source_locked(cur,lease) -> tuple[dict,dict]:
     if (source["selected_instance"]!=event["instance_id"]
             or source["mode"] not in ("FOREGROUND","BACKGROUND")):
         raise InactiveExtraction("inactive persona model proposal")
-    if source["status"]=="PENDING":
+    if source["status"]=="PENDING" and not source["withdrawn"]:
         raise ModelInputNotReady("input not yet answered")
     return event,source
 

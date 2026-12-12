@@ -104,3 +104,8 @@ Migration 0144 separates the parent/revision content shape from opaque identity 
 ### F7c3d6 — Direct owner removal contract
 
 Read-only exact prepared-identity preflight checks the existing frozen owner manifest, current review/historical pins, direct source withdrawal, FK shape and inactive tombstone guards. The proposed leaf-first removal and parent/revision content-clearing sequence applies only to exact linked rows. Journal counts are scoped top-level metadata, not approved retention or complete dependency closure. No actual deletion, receipt emission, schema change, or slot release; future exact owner transaction and independently approved retention/restore contracts required.
+
+
+### F7c3d7 — Audit/replay and pre-activation restoration checkpoint
+
+Trusted scoped audit projection exposes only exact linked candidate decision and validated historical write metadata plus bounded journal counts. Original fingerprints, keys, payloads, candidate text and source text remain stored and subject to approved owner disposition. Already withdrawn source bodies are masked for deterministic/model extraction replay; no new execution authority. Portable checkpoint contains only scoped counts and hashes of fixed governance/identity metadata and a historical revision floor, not hashes of user content. Store latest checkpoint and digest independently of the restored database under approved private audit retention. Read-only verification compares exact surfaces and local invariants, not physical copy closure or permission to restart. Post-activation tombstones, restore interlock, candidate mappings, journal redaction and provider/backup policy remain unresolved.

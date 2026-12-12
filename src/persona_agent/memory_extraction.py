@@ -90,7 +90,9 @@ def _source(cur, event):
     except (ValueError,TypeError,KeyError,AttributeError) as exc:
         raise ValueError("input event missing valid turn provenance") from exc
     cur.execute(
-        """SELECT t.input_text,t.created_at,t.source_id,t.selection_generation
+        """SELECT CASE WHEN source_not_withdrawn(t.user_id,t.instance_id,t.turn_id)
+                         THEN t.input_text END AS input_text,
+                    t.created_at,t.source_id,t.selection_generation
            FROM conversation_turns t WHERE t.turn_id=%s AND t.conversation_id=%s
              AND t.user_id=%s AND t.instance_id=%s""",
         (turn_id,conversation_id,event.user_id,event.instance_id),
@@ -234,6 +236,11 @@ def _persist_claim(cur,event,conversation_id,turn_id,source,claim: ExplicitClaim
 
 def _handle_input(cur,event,decisions: list[str]):
     conversation_id,turn_id,source=_source(cur,event)
+    # A replayed input journal event is not renewed source authority.
+    # Never parse the already-withdrawn body. Existing late owner fences
+    # still handle withdrawal after this snapshot.
+    if source["input_text"] is None:
+        return
     claim=parse_explicit_claim(source["input_text"])
     if claim is None:
         return
