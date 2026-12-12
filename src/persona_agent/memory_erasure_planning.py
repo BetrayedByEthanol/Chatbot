@@ -64,7 +64,8 @@ class _Inventory:
         self.truncated=[]
         self.deadline=monotonic()+5
 
-    def _execute(self,sql,*,limit=ROW_LIMIT):
+    def _execute(self,sql,*,limit=None):
+        limit=ROW_LIMIT if limit is None else limit
         if monotonic()>=self.deadline:
             raise VersionConflict("memory erasure inventory exceeded time budget")
         self.cur.execute(sql,{**self.params,"cap":limit+1})
@@ -73,7 +74,7 @@ class _Inventory:
     def _record(self,name,owner,basis,n,limit):
         truncated=n>limit
         if truncated:
-            self.truncated.append(name)
+            self.truncated.append(name+":"+basis)
         self.groups.append({"surface":name,"owner":owner,"match_basis":basis,
                             "observed_count_lower_bound":n,"truncated":truncated})
 
@@ -83,7 +84,8 @@ class _Inventory:
         ) bounded""")
         self._record(table,owner,basis,rows[0]["n"],ROW_LIMIT)
 
-    def ids(self,name,owner,basis,sql,*,limit=ROW_LIMIT):
+    def ids(self,name,owner,basis,sql,*,limit=None):
+        limit=ROW_LIMIT if limit is None else limit
         rows=self._execute(sql+" ORDER BY id LIMIT %(cap)s",limit=limit)
         self._record(name,owner,basis,len(rows),limit)
         return [r["id"] for r in rows[:limit]]
@@ -114,6 +116,9 @@ class _Inventory:
             ("explicit_memory_reports",_SLOT,"SAME_SLOT"),
             ("memory_meaning_change_notices","%(kind)s='PERSONAL_MEANING' AND %(subject)s='user' AND a.predicate_key=%(predicate)s","SAME_MEANING_SLOT"),
             ("memory_records","a.memory_id<>%(mid)s AND "+_TURN,"SHARED_SOURCE_REVIEW"),
+            ("memory_revisions","a.memory_id<>%(mid)s AND "+_TURN,"SHARED_SOURCE_REVIEW"),
+            ("memory_claim_support","a.memory_id<>%(mid)s AND "+_TURN,"SHARED_SOURCE_REVIEW"),
+            ("memory_experience_markers",_TURN,"SHARED_SOURCE_REVIEW"),
             ("memory_entity_revisions",_TURN,"SHARED_SOURCE_REVIEW"),
             ("memory_entity_relationship_revisions",_TURN,"SHARED_SOURCE_REVIEW"),
         ):
@@ -130,6 +135,8 @@ class _Inventory:
                   AND o.evidence_refs @> jsonb_build_array(jsonb_build_object('kind','MEMORY','id',%(mid)s::text)))""")
         self.count("conversation_response_lineage","CONVERSATION","BROAD_OR_LEGACY_SCOPE_ONLY",
                    "a.historical_revision IS NOT NULL OR a.legacy_unbound")
+        self.count("conversation_response_raw_lineage","CONVERSATION","TRACKED_SOURCE_ARRAY",
+                   "a.source_turn_ids && %(turns)s::uuid[]")
         self.count("conversation_response_raw_lineage","CONVERSATION","LEGACY_SCOPE_ONLY","a.legacy_unbound")
         self.count("conversation_assistant_followups","CONVERSATION","SOURCE_OR_DELIVERY_TURN",
                    "a.turn_id=ANY(%(turns)s::uuid[]) OR a.delivery_turn_id=ANY(%(turns)s::uuid[])")
@@ -143,8 +150,11 @@ class _Inventory:
         self.count("conversation_summary_jobs","CONVERSATION","SOURCE_RANGE_REVIEW",_RANGE)
         p["episodes"]=self.scoped_ids("memory_episodes","episode_id","MEMORY","SOURCE_OR_LINKED_SUMMARY",
             _TURN+" OR a.summary_id=ANY(%(summaries)s::uuid[])")
-        p["patterns"]=self.scoped_ids("memory_episode_pattern_evidence","pattern_id","MEMORY","LINKED_EPISODE",
-            "a.episode_id=ANY(%(episodes)s::uuid[])")
+        self.count("memory_episode_pattern_evidence","MEMORY","LINKED_EPISODE",
+                   "a.episode_id=ANY(%(episodes)s::uuid[])")
+        p["patterns"]=self.ids("pattern_id_anchors","MEMORY","LINKED_EPISODE",
+            f"""SELECT DISTINCT a.pattern_id AS id FROM memory_episode_pattern_evidence a
+                WHERE {_SCOPE} AND a.episode_id=ANY(%(episodes)s::uuid[])""")
         self.count("memory_episode_patterns","MEMORY","LINKED_PATTERN_ID","a.pattern_id=ANY(%(patterns)s::uuid[])")
         self.count("memory_entity_evidence_links","MEMORY","MEMORY_EPISODE_OR_SHARED_SOURCE",
                    "a.memory_id=%(mid)s OR a.episode_id=ANY(%(episodes)s::uuid[]) OR "+_TURN)
@@ -168,10 +178,25 @@ class _Inventory:
             ("goal_strategies","GOAL",_TURN),
             ("goal_strategy_selections","GOAL",_TURN),
             ("goal_status_revisions","GOAL",_TURN),
+            ("goal_tasks","TASK",_TURN+" OR a.approval_turn_id=ANY(%(turns)s::uuid[])"),
+            ("task_outcome_reports","TASK",_TURN+" OR a.approval_turn_id=ANY(%(turns)s::uuid[])"),
+            ("task_user_confirmations","TASK",_TURN+" OR a.approval_turn_id=ANY(%(turns)s::uuid[])"),
+            ("task_priority_rules","TASK",_TURN+" OR a.approval_turn_id=ANY(%(turns)s::uuid[])"),
+            ("personalized_procedure_revisions","PROCEDURE",_TURN+" OR a.approval_turn_id=ANY(%(turns)s::uuid[])"),
+            ("procedure_agent_operation_authorizations","PROCEDURE",_TURN+" OR a.approval_turn_id=ANY(%(turns)s::uuid[])"),
             ("procedure_runs","PROCEDURE",_TURN+" OR a.approval_turn_id=ANY(%(turns)s::uuid[])"),
             ("procedure_run_step_events","PROCEDURE",_TURN+" OR a.approval_turn_id=ANY(%(turns)s::uuid[]) OR a.response_id=ANY(%(responses)s::uuid[])"),
         ):
             self.count(table,owner,"DIRECT_SOURCE_OR_LINK_REVIEW",condition)
+        # Shared definitions have distinct publisher scope columns. Count
+        # only this source owner's versions; never expand other publishers'
+        # or consumers' private records from a shared template identity.
+        rows=self._execute("""SELECT count(*) AS n FROM (
+            SELECT 1 FROM procedure_template_versions a
+            WHERE a.source_user_id=%(uid)s AND a.source_instance_id=%(iid)s
+              AND (a.source_turn_id=ANY(%(turns)s::uuid[]) OR a.approval_turn_id=ANY(%(turns)s::uuid[]))
+            LIMIT %(cap)s) bounded""")
+        self._record("procedure_template_versions","PROCEDURE","PUBLISHER_SOURCE_REVIEW",rows[0]["n"],ROW_LIMIT)
         # Only known top-level payload keys and explicit owner event links.
         # No raw payload scan/export and no claim of transitive event closure.
         p["turn_text"]=[str(x) for x in p["turns"]]
@@ -196,6 +221,15 @@ class _Inventory:
             ) bounded""")
             self._record(table,"RUNTIME","LINKED_EVENT",rows[0]["n"],ROW_LIMIT)
         self.count("command_receipts","RUNTIME","LINKED_EVENT","a.event_id=ANY(%(events)s::uuid[])")
+        self.count("collected_diagnostics","DIAGNOSTICS","KNOWN_METADATA_REFERENCE",
+                   """a.turn_id=ANY(%(turns)s::uuid[]) OR a.response_id=ANY(%(responses)s::uuid[])
+                      OR a.event_id=ANY(%(events)s::uuid[])
+                      OR a.operation_id=ANY(%(jobs)s::uuid[])
+                      OR a.source_id=%(mid)s""")
+        self.count("model_dispatches","MODEL_ROUTING","KNOWN_CAUSAL_REFERENCE",
+                   """(a.source_kind='TURN' AND a.source_id=ANY(%(turns)s::uuid[]))
+                      OR (a.source_kind='OPERATION' AND a.source_id=ANY(%(jobs)s::uuid[]))
+                      OR a.owner_result_id=ANY(%(responses)s::uuid[])""")
         self.count("operational_admin_approvals","GOVERNANCE","EXACT_MEMORY_ADMIN_TARGET",
                    "a.target_id=%(mid)s AND a.action IN ('RETRACT_MEMORY','CORRECT_MEMORY_FROM_TURN','REQUEST_MEMORY_ERASURE')")
         self.count("memory_retention_reviews","GOVERNANCE","EXACT_MEMORY_ID","a.memory_id=%(mid)s")
