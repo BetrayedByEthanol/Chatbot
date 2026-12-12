@@ -22,6 +22,11 @@ def build_parser():
     plan.add_argument("--memory",required=True,type=_uuid)
     plan.add_argument("--request",required=True,type=_uuid)
     plan.add_argument("--version",required=True,type=int)
+    sub.add_parser("source-withdrawal-preview",help="preview exact whole-turn source exclusion")
+    source_apply=sub.add_parser("source-withdrawal-apply",help="record separately approved whole-turn exclusion")
+    source_apply.add_argument("--confirm",required=True)
+    source_receipt=sub.add_parser("source-withdrawal-receipt",help="read exact historical source withdrawal receipt")
+    source_receipt.add_argument("--request",required=True,type=_uuid)
     sub.add_parser("retention-preview",help="preview exact retention review JSON on stdin (no deletion)")
     retention_apply=sub.add_parser("retention-apply",help="record confirmed review; request remains pending")
     retention_apply.add_argument("--confirm",required=True)
@@ -79,6 +84,12 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             if len(raw.encode("utf-8"))>16384:
                 raise ValueError("retention review exceeds bound")
             change=RetentionReview.model_validate_json(raw)
+        elif args.action in ("source-withdrawal-preview","source-withdrawal-apply"):
+            from .source_withdrawal_contracts import WithdrawMemorySource
+            raw=source.read(16385)
+            if len(raw.encode("utf-8"))>16384:
+                raise ValueError("source withdrawal command exceeds bound")
+            change=WithdrawMemorySource.model_validate_json(raw)
         elif args.action in ("diagnostic-retention-preview","diagnostic-retention-apply"):
             from .diagnostic_retention_contracts import CHANGE as DIAGNOSTIC_CHANGE
             raw=source.read(16385)
@@ -106,6 +117,14 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
                 from .memory_erasure_planning import preview_memory_erasure_plan
                 result=preview_memory_erasure_plan(conn,authority,MemoryErasurePlanRequest(
                     memory_id=args.memory,erasure_request_id=args.request,requested_version=args.version))
+            elif args.action.startswith("source-withdrawal-"):
+                from .source_withdrawal import preview_source_withdrawal,apply_source_withdrawal,read_source_withdrawal_receipt
+                if args.action=="source-withdrawal-preview":
+                    result=preview_source_withdrawal(conn,authority,change)
+                elif args.action=="source-withdrawal-apply":
+                    result=apply_source_withdrawal(conn,authority,change,confirmed_sha256=args.confirm)
+                else:
+                    result=read_source_withdrawal_receipt(conn,authority,args.request)
             elif args.action.startswith("diagnostic-retention-"):
                 from .diagnostic_retention import (read_diagnostic_retention,preview_diagnostic_retention,
                     apply_diagnostic_retention,read_diagnostic_retention_receipt)

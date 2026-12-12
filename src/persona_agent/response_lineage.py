@@ -170,5 +170,9 @@ def require_response_lineage(cur,user_id,instance_id,response_id):
                         (response_id,user_id,instance_id))
             if not cur.fetchone()["current"]:
                 raise InvalidatedResponse("entity response evidence no longer current")
+        # Even canonical replies with an empty raw fence may not be
+        # replayed from an explicitly withdrawn input.
+        from .source_withdrawal import require_response_source_not_withdrawn
+        require_response_source_not_withdrawn(cur,user_id,instance_id,response_id)
     except (StaleHistoricalContext,StaleConversation) as exc:
         raise InvalidatedResponse("response evidence no longer current") from exc

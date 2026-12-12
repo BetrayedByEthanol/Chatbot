@@ -269,6 +269,10 @@ def preview_memory_erasure_plan(connection,authority,request):
             inv=_Inventory(cur,dict(uid=uid,iid=iid,mid=request.memory_id,
                 kind=row["memory_kind"],subject=row["subject_key"],predicate=row["predicate_key"]))
             inv.collect()
+            cur.execute("""SELECT source_turn_id FROM memory_source_withdrawals
+                           WHERE user_id=%s AND instance_id=%s AND source_turn_id=ANY(%s::uuid[])
+                           ORDER BY source_turn_id""",(uid,iid,inv.params["turns"]))
+            withdrawn=[str(r["source_turn_id"]) for r in cur.fetchall()]
             blockers=["DEPLOYMENT_POLICY_NOT_VERIFIED","DEPENDENCY_CLOSURE_INCOMPLETE",
                       "OWNER_ERASURE_CONTRACTS_MISSING","EXTERNAL_COPY_AND_RESTORE_EVIDENCE_MISSING"]
             if not target_current:
@@ -287,6 +291,7 @@ def preview_memory_erasure_plan(connection,authority,request):
                 "observed_at":row["observed_at"].isoformat(),
                 "historical_recall_revision":historical["revision"] if historical else None,
                 "source_turn_ids":[str(x) for x in inv.params["turns"]],
+                "withdrawn_source_turn_ids":withdrawn,
                 "source_limit":SOURCE_LIMIT,"group_limit":ROW_LIMIT,"groups":inv.groups,
                 "truncated_groups":inv.truncated,"blockers":blockers,
                 "unresolved":[{"owner":owner,"review_required":description} for owner,description in _UNRESOLVED],

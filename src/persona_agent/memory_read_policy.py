@@ -42,6 +42,7 @@ def visible_record_sql(alias: RecordAlias) -> str:
         {a}.record_status='ACTIVE' AND {a}.privacy_class='NORMAL'
         AND {a}.epistemic_status='USER_REPORTED'
         AND ({a}.expires_at IS NULL OR {a}.expires_at>clock_timestamp())
+        AND source_not_withdrawn({a}.user_id,{a}.instance_id,{a}.source_turn_id)
         AND {_linked_sources_visible_sql(a,"source_turn_id")}
         AND {_unmanaged_relationship_source_sql(a,"source_turn_id")}
     )"""
@@ -272,6 +273,7 @@ def eligible_episode_source_sql() -> str:
     """
     return f"""(
         {eligible_report_source_sql("memory_episodes")}
+        AND source_not_withdrawn(memory_episodes.user_id,memory_episodes.instance_id,memory_episodes.source_turn_id)
         AND {unmanaged_entity_source_sql("memory_episodes")}
         AND EXISTS (
             SELECT 1 FROM conversation_summaries s
