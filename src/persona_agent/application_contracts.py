@@ -16,6 +16,9 @@ from .operational_admin_contracts import (
 )
 
 
+from .specialized_retry_contracts import PreviewProcedureRetry,ApplyProcedureRetry
+
+
 class ApplicationRequest(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
 
@@ -95,6 +98,7 @@ class ApplicationEnvelope(BaseModel):
         |PreviewGoalChange|ApproveGoalChange|ReadGoalReceipt|ListAdminGoals|ReadAdminGoal|ListAdminArbitrations
         |PreviewOperationalChange|ApproveOperationalChange|ReadOperationalReceipt
         |ReadOperationalHealth|ReadOperationalTarget
+        |PreviewProcedureRetry|ApplyProcedureRetry
         |ListLifecycle|PreviewLifecycle|ApproveLifecycle|ReadLifecycleReceipt,
         Field(discriminator="action"),
     ]
