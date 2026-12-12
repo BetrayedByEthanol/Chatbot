@@ -273,6 +273,15 @@ def _amend_memory_in_transaction(cur, actor: TrustedActor,
         raise PermissionDenied("memory outside authenticated scope")
     if record["version"]!=command.expected_version:
         raise VersionConflict("memory revision is stale")
+    # The request owner locks this same Memory row before recording a pending
+    # erasure. Never reactivate or revise that exact requested identity.
+    # Historical receipt replay returned above; ordinary retractions without
+    # an erasure request keep their established correction semantics.
+    cur.execute("""SELECT 1 FROM memory_erasure_requests
+                   WHERE user_id=%s AND instance_id=%s AND memory_id=%s""",
+                (actor.user_id,command.instance_id,command.memory_id))
+    if cur.fetchone() is not None:
+        raise VersionConflict("memory has a pending erasure request")
     source=_evidence(cur,actor,command.instance_id,command.conversation_id,
                      command.evidence_turn_id,command.evidence_quote)
     if source["created_at"]<=record["source_turn_at"]:

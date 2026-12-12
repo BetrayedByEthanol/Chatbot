@@ -725,6 +725,20 @@ class RetentionAdmin:
         _governance_scope(value,self.authority,"retention_requests")
         return value
 
+    def plan(self,memory_id,erasure_request_id,requested_version):
+        from .memory_erasure_contracts import MemoryErasurePlanRequest
+        from .memory_erasure_planning import preview_memory_erasure_plan
+        request=MemoryErasurePlanRequest(memory_id=UUID(str(memory_id)),
+            erasure_request_id=UUID(str(erasure_request_id)),requested_version=requested_version)
+        with _connect(self._dsn) as conn:
+            value=preview_memory_erasure_plan(conn,self.authority,request)
+        _governance_scope(value,self.authority,"memory_erasure_plan")
+        if (value.get("request")!=request.model_dump(mode="json") or value.get("read_only") is not True
+            or any(value.get(k) is not False for k in ("inventory_complete","erasure_authorized",
+                "erasure_confirmed","propagation_complete","policy_enforced"))):
+            raise ClientError("Unexpected Memory erasure planning semantics.")
+        return value
+
     def prepare(self,memory_id,erasure_request_id,requested_version,review_revision,blocker,
                 policy_ref=None,inventory_ref=None):
         from .retention_contracts import RetentionReview

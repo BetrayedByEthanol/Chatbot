@@ -1117,7 +1117,9 @@ class AdminWindow:
         self.retention_target=self.tk.StringVar(value="No request selected")
         self.ttk.Label(tab,textvariable=self.retention_target,wraplength=550).pack(anchor="w")
         self.bar(tab,[("List requests",lambda:self.retention_list(False)),
-                      ("Next page",lambda:self.retention_list(True))])
+                      ("Next page",lambda:self.retention_list(True)),
+                      ("Dependency inventory",self.retention_plan)])
+        self.label(tab,"Dependency inventory is a read-only planning snapshot of the selected request. Known links, same-slot and broad/legacy candidates are not a deletion list. No zero count certifies absence; external copies and owner contracts remain unresolved.")
         self.retention_blocker=self.tk.StringVar(value="")
         self.retention_policy=self.tk.StringVar()
         self.retention_inventory=self.tk.StringVar()
@@ -1267,6 +1269,14 @@ class AdminWindow:
         self.retention_blocker.set(row["blocker"] if row and row["blocker"]!="NOT_REVIEWED" else "")
         self.retention_policy.set((row.get("policy_ref") or "") if row else "")
         self.retention_inventory.set((row.get("inventory_ref") or "") if row else "")
+
+    def retention_plan(self):
+        row=self.retention_records.get(self.retention_choice.get())
+        if row is None:
+            raise ClientError("List and select a pending erasure request first.")
+        client=self.require_retention()
+        args=(row["memory_id"],row["erasure_request_id"],row["requested_version"])
+        self.job("Memory erasure dependency inventory (no deletion)",lambda:client.plan(*args),private=True)
 
     def retention_prepare(self):
         client=self.require_retention()

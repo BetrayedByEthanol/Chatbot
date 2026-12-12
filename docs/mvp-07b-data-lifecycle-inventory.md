@@ -79,3 +79,8 @@ Migration 0139 adds opaque grant UUID and immutable scoped withdrawal receipt wi
 ### F7c3d — scoped collected diagnostic retention
 
 Migration 0140 records explicit owner policy revision, shortened maximum age, monotonic timestamp erasure boundary and immutable exact operator receipts. Existing diagnostic collection scope serializes the live store cutoff and late insert fence; no rewrite of sequence watermark. Previously exported copies, producer process buffers, WAL/backups/replicas, event history and other owners remain outside this bounded sink contract. Retention and erasure receipts retain scope, opaque approval references, digest, counts and event linkage; include them in eventual audit-retention inventory. No default policy installation or Memory erasure status change.
+
+
+### F7c3d2 — bounded Memory erasure planning
+
+Read-only exact pending request inventory enumerates known Memory identity/revision/support, same-slot candidate/source anchors, related response/summary/episode/cognitive dependencies, selected workflow and journal links. It emits only scoped IDs/counts and fixed classification, not source text or values. Counts overlap, bounded expansion is not transitive closure, legacy and external copies unresolved. Planning creates no retained inventory artifact or new policy. Migration 0141 prevents new revision/reactivation of an already pending Memory identity; existing inconsistent targets require remediation. Source-level late processing, authoritative erasure and restoration remain future contracts.
