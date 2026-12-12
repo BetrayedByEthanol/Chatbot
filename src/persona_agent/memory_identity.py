@@ -23,7 +23,10 @@ def identity_snapshot(cur,uid,iid,mid):
     row=cur.fetchone()
     if row is None:
         raise PermissionDenied("Memory identity unavailable")
-    return MemoryIdentitySnapshot.model_validate(row)
+    try:
+        return MemoryIdentitySnapshot.model_validate(row)
+    except ValidationError as exc:
+        raise VersionConflict("Memory identity metadata inconsistent") from exc
 
 def require_content_identity(cur,uid,iid,mid):
     if mid is not None and identity_snapshot(cur,uid,iid,mid).content_state!="PRESENT":

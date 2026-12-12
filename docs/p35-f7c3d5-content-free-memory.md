@@ -33,3 +33,8 @@ Native dependency inventory v4 exposes content state; no new native mutation. No
 ## Future activation gates
 
 No content-free tombstones in production until a separate reviewed migration and owner-specific erasure command implement the exact authorized transition. Retain the identity and source fences through restoration; never reassign an old UUID. No semantic prohibition on fresh independent authenticated evidence after future slot release. Existing source withdrawal is necessary to prevent old-source re-admission, not proof of full copy closure. Restore from pre-erasure backup must replay verified tombstones and withdrawals before serving reads, model work or old event consumers. Child candidates/support/components, entity evidence, unlinked slots, original sources/outputs, audit/event payloads, untracked transitive copies, providers and backups require their own contracts. No deletion/propagation/phase acceptance is claimed.
+
+
+## Validation approach
+
+The production guard tests require both full existing content and denial of a syntactically valid tombstone. A separate PostgreSQL test probes the reserved shape on synthetic fixture data in a force-rollback transaction, removing **only** the two new activation checks transactionally; all existing FKs, identity guards and linked-copy fences remain active. It tests content-free reads, historical metadata replay, non-revision/immutability, fresh independent slot admission with a new UUID, and rollback of all schema and fixture changes. This is not a production erasure procedure. A separate genuine prepared-request test verifies old-source denial and that the actual occupied slot remains reserved. No operations or background worker jobs introduced by these tests. Exact-head PostgreSQL CI required.
