@@ -44,3 +44,8 @@ The JSON request contains memory_id, erasure_request_id, requested_version, prep
 ## Outstanding decisions
 
 Actual approved deployment policy/holds and inventory evidence, candidate and entity audit dispositions, precise unlinked/shared-source removal, late-owner and event/fingerprint replay rules, restore-time durable withdrawal/tombstone reconciliation and provider/backup handling are still required. A future narrow activation migration and owner mutation with real rollback/idempotency and cross-owner tests is a distinct reviewed increment. No production data was erased.
+
+
+## Validation
+
+Two driver-free contract regressions passed locally in an isolated copy of the exact new definitions and test source using the existing Contract base (Pydantic 2.13.5). Static extraction from migrations 0008, 0011, 0037, 0048, 0046 and 0132 matches the eleven reviewed incoming FK edges; the clear fields match migration 0144's nullable content columns plus existing nullable expiry. Added real PostgreSQL regressions cover a genuinely prepared identity with linked support, exact row counts/sequence, scope and request isolation, stale historical/review pins, independent new Memory admission, bounded manifest rejection, read-only CLI, unchanged stored content and journal, and unknown FK/missing activation guard detection in a schema-only rollback fixture. No worker jobs are created by the tests. PostgreSQL/Psycopg unavailable in this runtime; live catalog and full integration behavior require corrected-head CI. No production activation, no deletion or mutation receipt was executed.

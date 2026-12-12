@@ -107,11 +107,11 @@ def test_preflight_exact_preparation_and_nonmutation(dsn,monkeypatch):
                             (saved.memory_id,)).fetchone()==("PENDING_RETENTION_REVIEW",)
     # Unrelated historical changes require a fresh exact preview, but do
     # not invalidate an unchanged direct owner manifest by themselves.
-    independent=turn(dsn,uid,iid,uuid4(),"My favorite drink is coffee.")
+    independent=turn(dsn,uid,iid,uuid4(),"I drive a Toyota Camry.")
     # Use a distinct FACT slot; this fixture does not attempt to release the
     # prepared preference slot or revive its withdrawn source.
     independent_cmd=candidate(iid,independent.conversation_id,independent,
-        kind="FACT",predicate="test_independent",value="coffee",quote="My favorite drink is coffee.")
+        kind="FACT",predicate="car",value="Toyota Camry",quote="I drive a Toyota Camry.")
     new=call(dsn,admit_memory,actor(uid),independent_cmd)
     assert new.memory_id!=saved.memory_id and revision(dsn,uid,iid)>req.expected_historical_revision
     old=call(dsn,preview_memory_removal_transaction,auth,req)
