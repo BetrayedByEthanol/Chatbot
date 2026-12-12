@@ -22,6 +22,11 @@ def build_parser():
     plan.add_argument("--memory",required=True,type=_uuid)
     plan.add_argument("--request",required=True,type=_uuid)
     plan.add_argument("--version",required=True,type=int)
+    sub.add_parser("memory-erasure-prepare-preview",help="preview exact Memory owner preparation (no erasure)")
+    prepare_apply=sub.add_parser("memory-erasure-prepare-apply",help="freeze exact linked Memory owner rows (no erasure)")
+    prepare_apply.add_argument("--confirm",required=True)
+    prepare_receipt=sub.add_parser("memory-erasure-prepare-receipt",help="read exact historical preparation receipt")
+    prepare_receipt.add_argument("--request",required=True,type=_uuid)
     sub.add_parser("source-withdrawal-preview",help="preview exact whole-turn source exclusion")
     source_apply=sub.add_parser("source-withdrawal-apply",help="record separately approved whole-turn exclusion")
     source_apply.add_argument("--confirm",required=True)
@@ -84,6 +89,12 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             if len(raw.encode("utf-8"))>16384:
                 raise ValueError("retention review exceeds bound")
             change=RetentionReview.model_validate_json(raw)
+        elif args.action in ("memory-erasure-prepare-preview","memory-erasure-prepare-apply"):
+            from .memory_erasure_preparation_contracts import PrepareMemoryErasure
+            raw=source.read(16385)
+            if len(raw.encode("utf-8"))>16384:
+                raise ValueError("Memory preparation exceeds bound")
+            change=PrepareMemoryErasure.model_validate_json(raw)
         elif args.action in ("source-withdrawal-preview","source-withdrawal-apply"):
             from .source_withdrawal_contracts import WithdrawMemorySource
             raw=source.read(16385)
@@ -117,6 +128,15 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
                 from .memory_erasure_planning import preview_memory_erasure_plan
                 result=preview_memory_erasure_plan(conn,authority,MemoryErasurePlanRequest(
                     memory_id=args.memory,erasure_request_id=args.request,requested_version=args.version))
+            elif args.action.startswith("memory-erasure-prepare-"):
+                from .memory_erasure_preparation import (preview_memory_erasure_preparation,
+                    apply_memory_erasure_preparation,read_memory_erasure_preparation_receipt)
+                if args.action=="memory-erasure-prepare-preview":
+                    result=preview_memory_erasure_preparation(conn,authority,change)
+                elif args.action=="memory-erasure-prepare-apply":
+                    result=apply_memory_erasure_preparation(conn,authority,change,confirmed_sha256=args.confirm)
+                else:
+                    result=read_memory_erasure_preparation_receipt(conn,authority,args.request)
             elif args.action.startswith("source-withdrawal-"):
                 from .source_withdrawal import preview_source_withdrawal,apply_source_withdrawal,read_source_withdrawal_receipt
                 if args.action=="source-withdrawal-preview":
