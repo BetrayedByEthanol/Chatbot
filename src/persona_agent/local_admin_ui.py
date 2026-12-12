@@ -13,7 +13,7 @@ from uuid import UUID,uuid4
 
 from .local_admin_core import (
     Inspector,UserAdmin,ConfigurationAdmin,ClientError,METADATA_VIEWS,PRIVATE_VIEWS,
-    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,LifecycleOutcome,ReconciliationAdmin,PersonaRoleAdmin,RetentionAdmin,PublishGrantAdmin,
+    TARGET_OPTIONS,USER_ACTIONS,GOAL_ACTIONS,TARGET_KINDS,SessionIssuer,IssuedCredential,LifecycleOutcome,ReconciliationAdmin,PersonaRoleAdmin,RetentionAdmin,PublishGrantAdmin,GlobalHealthAdmin,
 )
 from .local_transport import runtime_directory,control,LocalUnavailable
 from .local_chat import safe_text
@@ -122,6 +122,7 @@ class AdminWindow:
         self.retention_admin=None
         self.publish_grant_admin=None
         self.publish_grant_snapshot=None
+        self.global_health_admin=None
         self.reconciliation=None
         self.issuer=None
         self.config_snapshot=None
@@ -192,6 +193,8 @@ class AdminWindow:
         self.reconciliation_tab=self.tab("Reconciliation")
         self.retention_tab=self.tab("Retention")
         self.publish_grant_tab=self.tab("Publishing grant")
+        self.retry_tab=self.tab("Procedure retry")
+        self.global_health_tab=self.tab("Global health")
         self.build_runtime()
         self.build_inspection()
         self.build_user()
@@ -203,6 +206,8 @@ class AdminWindow:
         self.build_reconciliation()
         self.build_retention()
         self.build_publish_grant()
+        self.build_procedure_retry()
+        self.build_global_health()
         self.tabs.bind("<<NotebookTabChanged>>",self.tab_changed)
         self.root.after(80,self.poll)
         # Configuration is merely available; never read it or start workers
@@ -301,6 +306,8 @@ class AdminWindow:
         self.publish_grant_snapshot=None
         self.publish_grant_scope.set("Trusted publishing operator: read scoped grant" if self.publish_grant_admin
                                      else "Trusted publishing operator: not loaded")
+        self.clear_retry_fields()
+        self.global_health_cursor=None
 
     def close(self):
         if self.busy and not self.dialog.askyesno("Request in progress",
@@ -518,13 +525,14 @@ class AdminWindow:
             self.job("Runtime stop",lambda:control(self.directory,"force-stop" if force else "stop"))
 
     def connect_user(self):
-        if self.user is not None and (self.user.pending is not None or self.user._consent is not None or self.user.lifecycle.pending is not None):
+        if self.user is not None and (self.user.pending is not None or self.user._consent is not None or self.user.lifecycle.pending is not None or self.user.procedure_retry.pending is not None):
             if not self.dialog.askyesno("Replace credential","Discard local pending approval state? Server receipts remain.",
                                         parent=self.root,default="no"):
                 return
         token=self.prompt.askstring("Application credential","Existing application bearer:",show="*",parent=self.root)
         if token:
             self.user=UserAdmin(self.directory,token)
+            self.clear_retry_fields()
             self.epoch+=1
             self.clear_result()
             self.user_scope.set("Application credential loaded; verify selected scope with Health.")
@@ -988,6 +996,73 @@ class AdminWindow:
             self.require_role_admin().discard()
             self.clear_result()
 
+    def build_procedure_retry(self):
+        tab=self.retry_tab
+        self.ttk.Label(tab,textvariable=self.user_scope,wraplength=550).pack(anchor="w")
+        self.label(tab,"Authenticated selected Foreground only. Renew a safe stopped read-only Procedure step or replace a retired BLOCKED step. Enter a fresh genuine source turn after the stop, and its exact quote. No direct enqueue or retry of research, synthesis, unknown effects or terminal results.")
+        self.retry_source=self.tk.StringVar()
+        self.retry_evidence=self.tk.StringVar()
+        self.retry_quote=self.tk.StringVar()
+        self.retry_approval=self.tk.StringVar()
+        self.row(tab,"Old operation UUID",self.retry_source)
+        self.row(tab,"Fresh evidence turn UUID",self.retry_evidence)
+        self.row(tab,"Exact evidence quote",self.retry_quote)
+        self.bar(tab,[("Prepare retry",self.retry_prepare),("Show frozen preview",self.retry_show)])
+        self.label(tab,"Send the exact approval phrase in the authenticated conversation using the chat client. Read its genuine input turn UUID; enter it below. No automatic chat message or fabricated approval. New grant is only for the next prepared Background epoch.")
+        self.row(tab,"Separate approval turn UUID",self.retry_approval)
+        self.bar(tab,[("Commit / replay exact…",self.retry_apply),("Discard local draft",self.retry_discard)])
+
+    def clear_retry_fields(self):
+        self.retry_source.set("")
+        self.retry_evidence.set("")
+        self.retry_quote.set("")
+        self.retry_approval.set("")
+
+    def retry_prepare(self):
+        client=self.require_user().procedure_retry
+        args=(self.retry_source.get().strip(),self.retry_evidence.get().strip(),self.retry_quote.get())
+        self.job("Procedure retry preview",lambda:client.prepare(*args),private=True)
+
+    def retry_show(self):
+        client=self.require_user().procedure_retry
+        if client.pending is None:
+            raise ClientError("No frozen retry draft.")
+        self.render("Exact retry preview",json.loads(client.pending.review_json),private=True)
+
+    def retry_apply(self):
+        client=self.require_user().procedure_retry
+        if client.pending is None:
+            raise ClientError("No frozen retry draft.")
+        rid=str(UUID(self.retry_approval.get().strip()))
+        frozen=json.loads(client.pending.review_json)
+        if self.confirm_exact("Stage next-epoch Procedure retry only",{**frozen,"approval_turn_id":rid}):
+            self.job("Commit or replay exact Procedure retry",lambda:client.apply(rid,confirmed=True),private=True)
+
+    def retry_discard(self):
+        if self.dialog.askyesno("Discard retry draft","Discard the local draft only? Committed grants are unaffected.",
+                                parent=self.root,default="no"):
+            self.require_user().procedure_retry.discard()
+            self.clear_retry_fields()
+            self.clear_result()
+
+    def build_global_health(self):
+        tab=self.global_health_tab
+        self.global_health_cursor=None
+        self.label(tab,"Explicit trusted deployment operator only (PERSONA_GLOBAL_HEALTH_DSN and PERSONA_GLOBAL_HEALTH_PRINCIPAL_ID). Aggregate P0 operation/lease states, recent terminal transitions and configured resource pool accounting. No private contents or cross-user identifiers, no mutation. Runtime tab process liveness is separate; time-due does not mean claimable.")
+        self.bar(tab,[("Read global health",lambda:self.global_health_read(False)),
+                      ("Next resource pools",lambda:self.global_health_read(True))])
+
+    def global_health_read(self,next_page):
+        if self.global_health_admin is None:
+            self.global_health_admin=GlobalHealthAdmin(self.env)
+        if next_page and self.global_health_cursor is None:
+            raise ClientError("No next resource pool page.")
+        client=self.global_health_admin
+        cursor=self.global_health_cursor if next_page else None
+        def received(value):
+            self.global_health_cursor=value["resource_pools"]["next_after"]
+        self.job("Global operator health",lambda:client.read(after=cursor),after=received,private=True)
+
     def build_retention(self):
         tab=self.retention_tab
         self.retention_scope=self.tk.StringVar(value="Trusted retention operator: not loaded")
@@ -1439,11 +1514,12 @@ class AdminWindow:
             window.destroy()
         def adopt():
             if credential.kind=="application":
-                if self.user is not None and (self.user.pending is not None or self.user._consent is not None or self.user.lifecycle.pending is not None):
+                if self.user is not None and (self.user.pending is not None or self.user._consent is not None or self.user.lifecycle.pending is not None or self.user.procedure_retry.pending is not None):
                     if not self.dialog.askyesno("Replace credential","Discard local pending drafts? Committed receipts remain.",
                                                 parent=window,default="no"):
                         return
                 self.user=UserAdmin(self.directory,credential.token)
+                self.clear_retry_fields()
                 self.user_scope.set("New application bearer loaded; verify scope with Health.")
             else:
                 dsn=self.env.get("PERSONA_INSPECTION_DSN")

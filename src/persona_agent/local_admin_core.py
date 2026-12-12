@@ -189,6 +189,7 @@ class UserAdmin:
         self._consent=None
         self.scope=None
         self.lifecycle=LifecycleClient(self._request)
+        self.procedure_retry=ProcedureRetryClient(self)
 
     def _request(self,request):
         from .application_contracts import ApplicationEnvelope
@@ -834,3 +835,64 @@ class PublishGrantAdmin:
 
     def discard(self):
         self.pending=None
+
+
+class GlobalHealthAdmin:
+    """Distinct host-wide read-only authority; no scoped/admin fallback."""
+    def __init__(self,env):
+        from .global_health import GlobalHealthAuthority
+        self._dsn=env.get("PERSONA_GLOBAL_HEALTH_DSN")
+        if not self._dsn:
+            raise ClientError("Explicit global health configuration required.")
+        self.authority=GlobalHealthAuthority(UUID(env["PERSONA_GLOBAL_HEALTH_PRINCIPAL_ID"]))
+
+    def read(self,*,after=None,limit=50):
+        from .global_health import read_global_health
+        with _connect(self._dsn) as conn:
+            return read_global_health(conn,self.authority,after=after,limit=limit)
+
+
+class ProcedureRetryClient:
+    """Exact owner command preview, separate genuine approval turn, no synthetic input."""
+    def __init__(self,user):
+        self._request=user._request
+        self.pending=None
+        self.approval_turn=None
+
+    def prepare(self,source_operation_id,evidence_turn_id,evidence_quote):
+        if self.pending is not None:
+            raise ClientError("Resolve or discard the frozen retry draft first.")
+        rid=str(uuid4())
+        result=self._request({"action":"procedure_retry_preview","request_id":rid,
+            "source_operation_id":str(UUID(source_operation_id)),"evidence_turn_id":str(UUID(evidence_turn_id)),
+            "evidence_quote":evidence_quote})
+        if result.get("type")!="procedure_retry_preview":
+            return result
+        from .specialized_retry_contracts import ApplyProcedureRetry
+        from .procedure_contracts import procedure_approval_phrase
+        cmd=ApplyProcedureRetry(action="procedure_retry_apply",command=result["command"]).command
+        if (result.get("approval_phrase")!=procedure_approval_phrase(cmd)
+            or result.get("execution_authorized") is not False
+            or str(cmd.operation_id)!=rid or cmd.approval_turn_id is not None
+            or str(cmd.evidence_turn_id)!=str(UUID(evidence_turn_id))
+            or cmd.evidence_quote!=evidence_quote
+            or str(cmd.instance_id)!=result.get("instance_id") or cmd.expected_generation!=result.get("generation")
+            or str(getattr(cmd,"resume_from_operation_id",getattr(cmd,"retry_from_operation_id",None)))!=str(UUID(source_operation_id))):
+            raise ClientError("Unexpected retry preview.")
+        self.pending=PendingApproval("procedure_retry",str(cmd.operation_id),
+                                     _json(cmd.model_dump(mode="json")),review_json=_json(result))
+        return result
+
+    def apply(self,approval_turn_id,*,confirmed=False):
+        if confirmed is not True or self.pending is None:
+            raise ClientError("Frozen retry and explicit confirmation required.")
+        rid=str(UUID(approval_turn_id))
+        if self.approval_turn is not None and self.approval_turn!=rid:
+            raise ClientError("Use the exact original approval turn or discard the draft.")
+        self.approval_turn=rid
+        return self._request({"action":"procedure_retry_apply","command":{
+            **self.pending.change,"approval_turn_id":rid}})
+
+    def discard(self):
+        self.pending=None
+        self.approval_turn=None

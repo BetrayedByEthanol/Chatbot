@@ -181,7 +181,7 @@ def test_native_window_does_not_disclose_late_private_read_or_stop_runtime(tmp_p
         window=AdminWindow(root,tmp_path,env={})
         root.update()
         assert [window.tabs.tab(tab,"text") for tab in window.tabs.tabs()]==[
-            "Runtime","Inspection","User controls","Consent","Configuration","Persona role","Credentials","Lifecycle","Reconciliation","Retention","Publishing grant"]
+            "Runtime","Inspection","User controls","Consent","Configuration","Persona role","Credentials","Lifecycle","Reconciliation","Retention","Publishing grant","Procedure retry","Global health"]
         assert calls==[]
         # Merely visiting the new trusted-operator page must not connect,
         # load a shared definition, or acquire configuration authority.
@@ -195,13 +195,14 @@ def test_native_window_does_not_disclose_late_private_read_or_stop_runtime(tmp_p
         assert window.role_admin is None and window.role_snapshot is None
         assert window.role_scope.get()=="Definition operator: not loaded"
         assert not window.busy and calls==[]
-        for name in ("Retention","Publishing grant"):
+        for name in ("Retention","Publishing grant","Procedure retry","Global health"):
             managed=next(tab for tab in window.tabs.tabs() if window.tabs.tab(tab,"text")==name)
             window.tabs.select(managed)
             root.update()
             assert window.tabs.select()==managed
             assert window.retention_admin is None and window.publish_grant_admin is None
             assert window.publish_grant_snapshot is None and window.retention_records=={}
+            assert window.global_health_admin is None and window.user is None
             assert not window.busy and calls==[]
         window.tabs.select(2)
         root.update()
@@ -255,6 +256,8 @@ def test_runtime_workers_do_not_inherit_operator_client_configuration():
             "PERSONA_ROLE_DSN":"role-db","PERSONA_ROLE_DEFINITION_ID":"definition",
             "PERSONA_ROLE_AUDIT_USER_ID":"audit-user","PERSONA_ROLE_AUDIT_INSTANCE_ID":"audit-instance",
             "PERSONA_ROLE_PRINCIPAL_ID":"role-principal",
+            "PERSONA_GLOBAL_HEALTH_DSN":"global-health-db",
+            "PERSONA_GLOBAL_HEALTH_PRINCIPAL_ID":"global-health-principal",
             "PERSONA_DIAGNOSTIC_COLLECTION_USER_ID":"diagnostic-scope"}
     result=service_environment(source)
     assert result=={"PERSONA_APPLICATION_DSN":"runtime-db","PERSONA_APPLICATION_MODEL":"local",
