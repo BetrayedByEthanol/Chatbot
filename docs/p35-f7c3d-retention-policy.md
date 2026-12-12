@@ -51,3 +51,8 @@ Same preview/apply/receipt path for the exact erasure command after independent 
 - The native Retention page has a separate collected-diagnostics section, with lazy trusted authority, blank age/cutoff/action inputs, exact frozen preview/confirmation and historical receipt. Navigating clears form snapshots without applying any command. The existing Memory review controls remain separate.
 - Database head cannot skip or regress revisions, extend the age, or clear/retreat the cutoff; a deferred constraint trigger requires a matching immutable receipt for each new head. The existing collection sequence is independent.
 - Broader Memory/source/derived deletion, backup/provider propagation and formal US-160/Phase 3.5 closure remain outstanding. Actual deployment approval must be obtained independently.
+
+
+## Validation
+
+Two pure contract tests passed in an isolated local run using the retrieved contract/test source and the existing Contract base definition (Pydantic 2.13.5). This was not a full repository run. PostgreSQL/Psycopg and GitHub DNS are unavailable locally. Added real PostgreSQL regressions cover explicit scoped approval and shortened expiry, old collector replay after erasure, late uncollected records, cutoff/revision denial, immutable receipts and database head protection, scope isolation, tail cursor gaps, native and CLI receipt recovery, pending Memory preservation and overlapping collector/owner transactions. Extended the mandatory native GUI smoke fixture to verify lazy authority and blank policy inputs. Exact-head Phase 0 and Phase 1 CI remain required. No real deployment policy or erasure was applied.
