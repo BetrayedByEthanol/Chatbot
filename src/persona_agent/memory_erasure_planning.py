@@ -17,7 +17,7 @@ from .memory_erasure_contracts import MemoryErasurePlanRequest
 
 SOURCE_LIMIT=128
 ROW_LIMIT=256
-INVENTORY_VERSION=2
+INVENTORY_VERSION=3
 
 # Every standalone relation query uses the same fixed scope predicate.
 _SCOPE="a.user_id=%(uid)s AND a.instance_id=%(iid)s"
@@ -284,6 +284,15 @@ def preview_memory_erasure_plan(connection,authority,request):
                        "withdrawn":r["withdrawn"],"direct_revision_or_support":r["direct_revision_or_support"]}
                      for r in cur.fetchall()]
             withdrawn=[r["source_turn_id"] for r in sources if r["withdrawn"]]
+            cur.execute("""SELECT request_id,manifest_version,review_revision,historical_revision,recorded_at
+                           FROM memory_erasure_preparations WHERE user_id=%s AND instance_id=%s AND memory_id=%s""",
+                        (uid,iid,request.memory_id))
+            prepared=cur.fetchone()
+            preparation=None if prepared is None else {
+                "state":"PREPARED_NOT_ERASED","request_id":str(prepared["request_id"]),
+                "manifest_version":prepared["manifest_version"],
+                "review_revision":prepared["review_revision"],"historical_revision":prepared["historical_revision"],
+                "recorded_at":prepared["recorded_at"].isoformat(),"historical_only":True}
             blockers=["DEPLOYMENT_POLICY_NOT_VERIFIED","DEPENDENCY_CLOSURE_INCOMPLETE",
                       "OWNER_ERASURE_CONTRACTS_MISSING","EXTERNAL_COPY_AND_RESTORE_EVIDENCE_MISSING"]
             if not target_current:
@@ -303,6 +312,7 @@ def preview_memory_erasure_plan(connection,authority,request):
                 "historical_recall_revision":historical["revision"] if historical else None,
                 "source_turn_ids":[str(x) for x in inv.params["turns"]],
                 "withdrawn_source_turn_ids":withdrawn,"source_candidates":sources,
+                "owner_preparation":preparation,
                 "source_limit":SOURCE_LIMIT,"group_limit":ROW_LIMIT,"groups":inv.groups,
                 "truncated_groups":inv.truncated,"blockers":blockers,
                 "unresolved":[{"owner":owner,"review_required":description} for owner,description in _UNRESOLVED],

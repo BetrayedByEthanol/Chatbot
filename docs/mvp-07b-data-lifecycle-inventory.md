@@ -89,3 +89,8 @@ Read-only exact pending request inventory enumerates known Memory identity/revis
 ### F7c3d3 — exact source withdrawal
 
 Append-only `memory_source_withdrawals` stores a separately approved whole-turn eligibility withdrawal and exact pending Memory request/version, authorization/disposition references, operator receipt and revision/event lineage. The existing historical recall watermark and source predicates fence known derived reuse and late Memory owner commits. No stored source or owner content is erased. Known shared active Memory links block; untracked semantic sharing and span-level redaction require further review. Inventory v2 distinguishes direct source links and already withdrawn anchors. The withdrawal receipt itself belongs in the eventual audit/restore policy; no backup/provider propagation or compliance certification.
+
+
+### F7c3d4 — Memory owner preparation
+
+`memory_erasure_preparations` stores an immutable metadata-only exact pending request receipt and bounded manifest digest/counts. Direct linked owner row writes/relinks/deletes are fenced after explicit preparation; existing Memory ID/slot and all actual content remain. Future tombstone separates non-content identity lineage from content, requires schema and replay/restore changes, and is not activated here. Unlinked copies and other owners remain unresolved. Preparation receipts and source withdrawal records themselves require approved audit retention and restoration.
