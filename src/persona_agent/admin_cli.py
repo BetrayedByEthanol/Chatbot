@@ -18,6 +18,10 @@ def build_parser():
     retention_list=sub.add_parser("retention-list",help="list pending scoped memory erasure requests")
     retention_list.add_argument("--after",type=_uuid)
     retention_list.add_argument("--limit",type=int,default=50)
+    plan=sub.add_parser("memory-erasure-plan",help="read-only exact pending Memory dependency inventory")
+    plan.add_argument("--memory",required=True,type=_uuid)
+    plan.add_argument("--request",required=True,type=_uuid)
+    plan.add_argument("--version",required=True,type=int)
     sub.add_parser("retention-preview",help="preview exact retention review JSON on stdin (no deletion)")
     retention_apply=sub.add_parser("retention-apply",help="record confirmed review; request remains pending")
     retention_apply.add_argument("--confirm",required=True)
@@ -97,6 +101,11 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             elif args.action=="health":
                 from .operator_health import read_operator_health
                 result=read_operator_health(conn,authority,limit=args.limit)
+            elif args.action=="memory-erasure-plan":
+                from .memory_erasure_contracts import MemoryErasurePlanRequest
+                from .memory_erasure_planning import preview_memory_erasure_plan
+                result=preview_memory_erasure_plan(conn,authority,MemoryErasurePlanRequest(
+                    memory_id=args.memory,erasure_request_id=args.request,requested_version=args.version))
             elif args.action.startswith("diagnostic-retention-"):
                 from .diagnostic_retention import (read_diagnostic_retention,preview_diagnostic_retention,
                     apply_diagnostic_retention,read_diagnostic_retention_receipt)
