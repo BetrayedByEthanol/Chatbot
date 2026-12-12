@@ -27,6 +27,13 @@ def build_parser():
     plan.add_argument("--memory",required=True,type=_uuid)
     plan.add_argument("--request",required=True,type=_uuid)
     plan.add_argument("--version",required=True,type=int)
+    audit=sub.add_parser("memory-audit-preview",help="read-only exact pending Memory journal and candidate metadata")
+    audit.add_argument("--memory",required=True,type=_uuid)
+    audit.add_argument("--request",required=True,type=_uuid)
+    audit.add_argument("--version",required=True,type=int)
+    sub.add_parser("memory-restore-checkpoint",help="capture scoped metadata baseline for independent protected storage")
+    restore=sub.add_parser("memory-restore-verify",help="compare restored scope against independently pinned checkpoint")
+    restore.add_argument("--expected-sha256",required=True)
     sub.add_parser("memory-removal-preview",help="read-only exact prepared Memory removal transaction preflight")
     sub.add_parser("memory-erasure-prepare-preview",help="preview exact Memory owner preparation (no erasure)")
     prepare_apply=sub.add_parser("memory-erasure-prepare-apply",help="freeze exact linked Memory owner rows (no erasure)")
@@ -95,6 +102,12 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             if len(raw.encode("utf-8"))>16384:
                 raise ValueError("retention review exceeds bound")
             change=RetentionReview.model_validate_json(raw)
+        elif args.action=="memory-restore-verify":
+            from .memory_restore_contracts import MemoryRestoreCheckpoint
+            raw=source.read(32769)
+            if len(raw.encode("utf-8"))>32768:
+                raise ValueError("Memory restoration checkpoint exceeds bound")
+            change=MemoryRestoreCheckpoint.model_validate_json(raw)
         elif args.action=="memory-removal-preview":
             from .memory_removal_contracts import MemoryRemovalPlanRequest
             raw=source.read(16385)
@@ -144,6 +157,16 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
                 from .memory_erasure_planning import preview_memory_erasure_plan
                 result=preview_memory_erasure_plan(conn,authority,MemoryErasurePlanRequest(
                     memory_id=args.memory,erasure_request_id=args.request,requested_version=args.version))
+            elif args.action=="memory-audit-preview":
+                from .memory_erasure_contracts import MemoryErasurePlanRequest
+                from .memory_audit import preview_memory_audit
+                result=preview_memory_audit(conn,authority,MemoryErasurePlanRequest(
+                    memory_id=args.memory,erasure_request_id=args.request,requested_version=args.version))
+            elif args.action in ("memory-restore-checkpoint","memory-restore-verify"):
+                from .memory_restore import capture_memory_restore_checkpoint,verify_memory_restore_checkpoint
+                result=(capture_memory_restore_checkpoint(conn,authority)
+                        if args.action=="memory-restore-checkpoint" else
+                        verify_memory_restore_checkpoint(conn,authority,change,expected_sha256=args.expected_sha256))
             elif args.action=="memory-removal-preview":
                 from .memory_removal import preview_memory_removal_transaction
                 result=preview_memory_removal_transaction(conn,authority,change)
@@ -187,6 +210,10 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
                 else:
                     result=read_retention_receipt(conn,authority,args.request)
         _write(result,"json",output)
+        # Preserve structured drift evidence, but an offline restore check
+        # must not signal shell success on a mismatch.
+        if args.action=="memory-restore-verify" and result.get("checkpoint_matches") is not True:
+            return 3
         return 0
     except PermissionDenied:
         errors.write("Administration denied or approval/scope unavailable.\n")

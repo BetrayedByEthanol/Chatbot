@@ -139,10 +139,15 @@ def _read_source_locked(cur,lease) -> tuple[dict,dict]:
     except (ValueError,KeyError,TypeError,AttributeError) as exc:
         raise ValueError("model candidate source missing valid turn") from exc
     cur.execute(
-        """SELECT t.turn_id,t.input_text,t.status,t.selection_generation,
+        """SELECT t.turn_id,
+                  CASE WHEN source_not_withdrawn(t.user_id,t.instance_id,t.turn_id)
+                       THEN t.input_text END AS input_text,
+                  t.status,t.selection_generation,
                   p.instance_id AS selected_instance,p.generation,
-                  p.mode,dialogue_turn_current(t.user_id,t.instance_id,
-                      t.conversation_id,t.turn_id) AS eligible
+                  p.mode,NOT source_not_withdrawn(t.user_id,t.instance_id,t.turn_id) AS withdrawn,
+                  (source_not_withdrawn(t.user_id,t.instance_id,t.turn_id)
+                   AND dialogue_turn_current(t.user_id,t.instance_id,
+                       t.conversation_id,t.turn_id)) AS eligible
            FROM conversation_turns t
            JOIN persona_selection p ON p.user_id=t.user_id
            WHERE t.turn_id=%s AND t.conversation_id=%s
@@ -155,7 +160,7 @@ def _read_source_locked(cur,lease) -> tuple[dict,dict]:
     if (source["selected_instance"]!=event["instance_id"]
             or source["mode"] not in ("FOREGROUND","BACKGROUND")):
         raise InactiveExtraction("inactive persona model proposal")
-    if source["status"]=="PENDING":
+    if source["status"]=="PENDING" and not source["withdrawn"]:
         raise ModelInputNotReady("input not yet answered")
     return event,source
 
@@ -258,8 +263,8 @@ def _resume_ready_model_deliveries(
     A pending response may outlive the event consumer's three-attempt retry
     budget. DEFERRED does not retry or fail; this bounded query is run on
     every worker tick, including after process restart. Inactive personas
-    remain deferred until reselected. Superseded turns are resumed to ACK
-    without proposing a memory.
+    remain deferred until reselected. Superseded and withdrawn turns are
+    resumed to ACK without proposing a memory.
     """
     with connection.cursor(row_factory=dict_row) as cur:
         cur.execute(
@@ -272,7 +277,9 @@ def _resume_ready_model_deliveries(
                 AND t.user_id=e.user_id AND t.instance_id=e.instance_id
                JOIN persona_selection p ON p.user_id=e.user_id
                WHERE d.consumer_id=%s AND d.status='DEFERRED'
-                 AND e.event_type=%s AND t.status IN ('RESPONDED','SUPERSEDED')
+                 AND e.event_type=%s
+                 AND (t.status IN ('RESPONDED','SUPERSEDED')
+                      OR NOT source_not_withdrawn(t.user_id,t.instance_id,t.turn_id))
                  AND p.instance_id=e.instance_id
                  AND p.mode IN ('FOREGROUND','BACKGROUND')
                ORDER BY e.recorded_at,d.delivery_id LIMIT %s""",
@@ -433,6 +440,7 @@ def approve_model_memory_candidate(
                      AND t.conversation_id=c.conversation_id
                      AND t.user_id=c.user_id AND t.instance_id=c.instance_id
                    WHERE c.candidate_id=%s AND c.user_id=%s
+                     AND source_not_withdrawn(c.user_id,c.instance_id,c.source_turn_id)
                    FOR UPDATE OF c""",
                 (candidate_id,actor.user_id),
             )
