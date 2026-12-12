@@ -6,8 +6,6 @@ not taken from a caller's count list. Physical and other-owner copies remain
 unresolved even when every direct owner prerequisite matches.
 """
 from collections import Counter
-from uuid import UUID
-
 from psycopg.rows import dict_row
 from psycopg.errors import LockNotAvailable,DeadlockDetected,QueryCanceled
 from .admin_configuration import _authority
@@ -64,7 +62,7 @@ def _fk_contract(cur):
                     ARRAY(SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY AS k(num,pos)
                           JOIN pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.num
                           ORDER BY k.pos) AS target_columns,
-                    c.convalidated AS validated,c.confdeltype AS on_delete,c.confupdtype AS on_update
+                    c.convalidated AS validated,c.confdeltype::text AS on_delete,c.confupdtype::text AS on_update
                    FROM pg_constraint c
                    JOIN pg_class src ON src.oid=c.conrelid
                    JOIN pg_class dst ON dst.oid=c.confrelid
@@ -185,10 +183,10 @@ def preview_memory_removal_transaction(connection,authority,request):
                 and not assessment["truncated_surfaces"])
             if not manifest_matches:
                 blockers.append("PREPARED_OWNER_MANIFEST_CHANGED")
-            cur.execute("""SELECT count(*) AS n FROM memory_revisions
+            cur.execute("""SELECT EXISTS(SELECT 1 FROM memory_revisions
                            WHERE user_id=%s AND instance_id=%s AND memory_id=%s
-                             AND content_state<>'PRESENT'""",args[:3])
-            if cur.fetchone()["n"]:
+                             AND content_state<>'PRESENT') AS changed""",args[:3])
+            if cur.fetchone()["changed"]:
                 blockers.append("REVISION_CONTENT_STATE_CHANGED")
             fk=_fk_contract(cur)
             if not fk["matches"]:

@@ -73,10 +73,20 @@ class MemoryOwnerRemovalReceiptContract(Contract):
     fence_revision:int=Field(strict=True,ge=1,le=2**63-1)
     event_id:UUID
     scope:Literal["DIRECT_MEMORY_LIVE_ROWS_ONLY"]="DIRECT_MEMORY_LIVE_ROWS_ONLY"
-    logical_owner_removal_committed:Literal[True]=True
+    logical_owner_removal_committed:Literal[True]
     erasure_confirmed:Literal[False]=False
     propagation_complete:Literal[False]=False
     physical_erasure_confirmed:Literal[False]=False
+
+    @model_validator(mode="before")
+    @classmethod
+    def exact_flags(cls,value):
+        if isinstance(value,dict):
+            for field in ("logical_owner_removal_committed","erasure_confirmed",
+                          "propagation_complete","physical_erasure_confirmed"):
+                if field in value and type(value[field]) is not bool:
+                    raise ValueError("removal outcome flags must be booleans")
+        return value
 
     @model_validator(mode="after")
     def exact_outcome(self):
