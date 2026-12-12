@@ -227,7 +227,7 @@ def test_delayed_support_transaction_cannot_commit_after_withdrawal(dsn):
 @pytest.mark.parametrize("kind",["SUMMARY","COGNITION"])
 def test_source_withdrawal_rejects_prepared_background_inference(dsn,kind):
     from persona_agent.operation_scheduler import configure_resource_pool
-    from persona_agent.operation_control import fail_operation
+    from persona_agent.operation_control import fail_operation,cancel_operation,CancelOperationCommand
     from persona_agent.summary_contracts import SummaryDraft,StaleSummary,SUMMARY_RESOURCE
     from persona_agent.summary_memory import prepare_summary,commit_summary
     from persona_agent.cognitive_contracts import CognitiveDraft,CognitiveProposal,StaleCognition
@@ -276,4 +276,23 @@ def test_source_withdrawal_rejects_prepared_background_inference(dsn,kind):
         refreshed=call(dsn,prepare,lease)
         assert refreshed.source_digest!=work.source_digest
     finally:
-        call(dsn,fail_operation,lease,reason="synthetic source withdrawal regression cleanup",delay_seconds=0)
+        # Worker failure releases the lease but normally schedules a retry.
+        # These fixture jobs are deliberately unfinished; do not let the
+        # shared integration database offer them to another test's worker.
+        status=call(dsn,fail_operation,lease,
+                    reason="synthetic source withdrawal regression cleanup",delay_seconds=0)
+        if status.value not in ("FAILED","CANCELLED"):
+            with psycopg.connect(dsn,autocommit=True) as conn:
+                version=conn.execute("""SELECT version FROM operations
+                    WHERE operation_id=%s AND user_id=%s AND instance_id=%s""",
+                    (lease.operation_id,uid,iid)).fetchone()[0]
+            assert call(dsn,cancel_operation,actor(uid),CancelOperationCommand(
+                operation_id=lease.operation_id,expected_version=version,
+                idempotency_key=str(uuid4()))).value=="CANCELLED"
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            assert conn.execute("""SELECT status FROM operations
+                WHERE operation_id=%s AND user_id=%s AND instance_id=%s""",
+                (lease.operation_id,uid,iid)).fetchone()[0] in ("FAILED","CANCELLED")
+            for table in ("operation_resource_reservations","operation_concurrency_locks"):
+                assert conn.execute(f"SELECT count(*) FROM {table} WHERE operation_id=%s",
+                                    (lease.operation_id,)).fetchone()==(0,)
