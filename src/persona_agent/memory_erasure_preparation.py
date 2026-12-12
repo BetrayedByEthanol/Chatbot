@@ -66,7 +66,7 @@ def _target(cur,auth,change,*,lock=False):
     req=cur.fetchone()
     if req is None or req["status"]!="PENDING_RETENTION_REVIEW":
         raise PermissionDenied("exact pending Memory erasure request unavailable")
-    cur.execute("""SELECT version,record_status,source_turn_id FROM memory_records
+    cur.execute("""SELECT version,record_status,source_turn_id,content_state FROM memory_records
                    WHERE user_id=%s AND instance_id=%s AND memory_id=%s"""+
                 (" FOR SHARE" if lock else ""),args[:3])
     target=cur.fetchone()
@@ -125,6 +125,8 @@ def _assessment(cur,auth,change,target,revision,review):
                    bool(chain) and rows_by_table["memory_revisions"][-1]["record_status"]=="RETRACTED"
                    and rows_by_table["memory_revisions"][-1]["source_turn_id"]==str(target["source_turn_id"]))
     blockers=[]
+    if target["content_state"]!="PRESENT":
+        blockers.append("CONTENT_FREE_IDENTITY_NOT_PREPARABLE")
     if target["version"]!=change.requested_version or target["record_status"]!="RETRACTED" or not chain_current:
         blockers.append("REQUEST_TARGET_OR_REVISION_CHAIN_CHANGED")
     if revision!=change.expected_historical_revision:
@@ -139,7 +141,9 @@ def _assessment(cur,auth,change,target,revision,review):
         blockers.append("OWNER_MANIFEST_BOUNDS_REACHED")
     if withdrawn!=sources:
         blockers.append("DIRECT_SOURCE_WITHDRAWALS_INCOMPLETE")
-    manifest_sha=_sha({"version":MANIFEST_VERSION,"target":_public(target),
+    # Preserve manifest v1 metadata and existing historical receipts.
+    manifest_sha=_sha({"version":MANIFEST_VERSION,"target":_public({
+        k:v for k,v in target.items() if k!="content_state"}),
         "owner_counts":counts,"rows":rows_by_table,"sources":source_states,"truncated":truncated})
     return {"eligible":not blockers,"blockers":blockers,"manifest_version":MANIFEST_VERSION,
         "manifest_sha256":manifest_sha,"owner_counts":counts,"source_count":len(sources),
@@ -147,7 +151,7 @@ def _assessment(cur,auth,change,target,revision,review):
         "current_historical_revision":revision,"current_review_revision":review["review_revision"],
         "identity_already_prepared":already,"revision_chain_current":chain_current,
         "future_erasure_blockers":["DEPLOYMENT_POLICY_AND_HOLDS_NOT_VERIFIED",
-            "UNLINKED_AND_TRANSITIVE_COPIES_UNRESOLVED","CONTENT_FREE_SCHEMA_AND_OWNER_ERASURE_MISSING",
+            "UNLINKED_AND_TRANSITIVE_COPIES_UNRESOLVED","OWNER_ERASURE_ACTIVATION_MISSING",
             "AUDIT_REPLAY_AND_RESTORE_CONTRACTS_MISSING","FRESH_DESTRUCTIVE_AUTHORIZATION_REQUIRED"]}
 
 def preview_memory_erasure_preparation(connection,authority,change):

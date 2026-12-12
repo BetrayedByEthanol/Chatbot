@@ -17,7 +17,7 @@ from .memory_erasure_contracts import MemoryErasurePlanRequest
 
 SOURCE_LIMIT=128
 ROW_LIMIT=256
-INVENTORY_VERSION=3
+INVENTORY_VERSION=4
 
 # Every standalone relation query uses the same fixed scope predicate.
 _SCOPE="a.user_id=%(uid)s AND a.instance_id=%(iid)s"
@@ -250,7 +250,7 @@ def preview_memory_erasure_plan(connection,authority,request):
             cur.execute("SET LOCAL lock_timeout='1s'")
             cur.execute("SET LOCAL statement_timeout='2s'")
             _scope(cur,uid,iid)
-            cur.execute("""SELECT m.memory_kind,m.subject_key,m.predicate_key,m.version,m.record_status,
+            cur.execute("""SELECT m.memory_kind,m.subject_key,m.predicate_key,m.version,m.record_status,m.content_state,
                            e.status AS erasure_status,e.recorded_at AS requested_at,
                            transaction_timestamp() AS observed_at
                            FROM memory_erasure_requests e JOIN memory_records m
@@ -261,7 +261,8 @@ def preview_memory_erasure_plan(connection,authority,request):
             row=cur.fetchone()
             if row is None:
                 raise PermissionDenied("exact pending Memory erasure request unavailable")
-            target_current=row["version"]==request.requested_version and row["record_status"]=="RETRACTED"
+            target_current=(row["version"]==request.requested_version and row["record_status"]=="RETRACTED"
+                            and row["content_state"]=="PRESENT")
             review=_latest(cur,authority,request.memory_id)
             cur.execute("""SELECT revision FROM historical_recall_revisions
                            WHERE user_id=%s AND instance_id=%s""",(uid,iid))
@@ -304,6 +305,7 @@ def preview_memory_erasure_plan(connection,authority,request):
                 "user_id":str(uid),"instance_id":str(iid),"principal_id":str(authority.principal_id),
                 "request":request.model_dump(mode="json"),
                 "target":{"current_version":row["version"],"record_status":row["record_status"],
+                    "content_state":row["content_state"],
                     "erasure_status":row["erasure_status"],"requested_at":row["requested_at"].isoformat(),
                     "requested_target_current":target_current},
                 "review":{"review_revision":review["review_revision"],"blocker":review["blocker"],

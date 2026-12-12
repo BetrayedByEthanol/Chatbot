@@ -18,6 +18,11 @@ def build_parser():
     retention_list=sub.add_parser("retention-list",help="list pending scoped memory erasure requests")
     retention_list.add_argument("--after",type=_uuid)
     retention_list.add_argument("--limit",type=int,default=50)
+    identity=sub.add_parser("memory-identity",help="read opaque scoped Memory identity metadata")
+    identity.add_argument("--memory",required=True,type=_uuid)
+    historical=sub.add_parser("memory-write-receipt",help="read historical exact Memory write receipt without source content")
+    historical.add_argument("--memory",required=True,type=_uuid)
+    historical.add_argument("--receipt",required=True,type=_uuid)
     plan=sub.add_parser("memory-erasure-plan",help="read-only exact pending Memory dependency inventory")
     plan.add_argument("--memory",required=True,type=_uuid)
     plan.add_argument("--request",required=True,type=_uuid)
@@ -123,6 +128,10 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             elif args.action=="health":
                 from .operator_health import read_operator_health
                 result=read_operator_health(conn,authority,limit=args.limit)
+            elif args.action in ("memory-identity","memory-write-receipt"):
+                from .memory_identity import read_memory_identity,read_memory_write_receipt
+                result=(read_memory_identity(conn,authority,args.memory) if args.action=="memory-identity"
+                        else read_memory_write_receipt(conn,authority,args.memory,args.receipt)).model_dump(mode="json")
             elif args.action=="memory-erasure-plan":
                 from .memory_erasure_contracts import MemoryErasurePlanRequest
                 from .memory_erasure_planning import preview_memory_erasure_plan

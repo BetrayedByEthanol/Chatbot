@@ -272,6 +272,8 @@ def _amend_memory_in_transaction(cur, actor: TrustedActor,
     record=cur.fetchone()
     if record is None:
         raise PermissionDenied("memory outside authenticated scope")
+    if record["content_state"]!="PRESENT":
+        raise VersionConflict("content-free Memory identity cannot be revised")
     if record["version"]!=command.expected_version:
         raise VersionConflict("memory revision is stale")
     # The request owner locks this same Memory row before recording a pending
@@ -347,6 +349,8 @@ def _admin_memory_change_in_transaction(cur,identity,change,request_id,audit):
     row=cur.fetchone()
     if row is None:
         raise PermissionDenied("memory target unavailable")
+    if row["content_state"]!="PRESENT":
+        raise VersionConflict("content-free Memory identity cannot be amended")
     if row["version"]!=change.expected_version:
         raise VersionConflict("memory version changed")
     if change.action=="REQUEST_MEMORY_ERASURE":

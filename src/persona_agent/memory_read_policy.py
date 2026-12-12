@@ -39,7 +39,7 @@ def _unmanaged_relationship_source_sql(alias: str,source_key: str) -> str:
 def visible_record_sql(alias: RecordAlias) -> str:
     a = _alias(alias)
     return f"""(
-        {a}.record_status='ACTIVE' AND {a}.privacy_class='NORMAL'
+        {a}.record_status='ACTIVE' AND {a}.content_state='PRESENT' AND {a}.privacy_class='NORMAL'
         AND {a}.epistemic_status='USER_REPORTED'
         AND ({a}.expires_at IS NULL OR {a}.expires_at>clock_timestamp())
         AND source_not_withdrawn({a}.user_id,{a}.instance_id,{a}.source_turn_id)
