@@ -24,7 +24,9 @@ class EraseCollectedDiagnostics(DiagnosticRetentionCommand):
     @field_validator("through",mode="before")
     @classmethod
     def explicit_timestamp(cls,value):
-        if not isinstance(value,(str,datetime)):
+        if isinstance(value,str):
+            value=datetime.fromisoformat(value)
+        if not isinstance(value,datetime) or value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("explicit offset-aware timestamp required")
         return value
 

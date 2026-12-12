@@ -58,3 +58,47 @@ BEGIN
 END $$;
 CREATE TRIGGER fence_collected_diagnostic_retention_insert BEFORE INSERT ON collected_diagnostics
     FOR EACH ROW EXECUTE FUNCTION fence_collected_diagnostic_retention();
+
+
+-- The owner head cannot be reset, extended, or advanced without its matching
+-- immutable receipt. Ordinary collector last_sequence updates are unchanged.
+CREATE FUNCTION protect_diagnostic_retention_head() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP='INSERT' THEN
+        IF NEW.retention_revision<>0 THEN
+            RAISE EXCEPTION 'new diagnostic scope must start at legacy revision zero';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF (NEW.retention_revision,NEW.retention_max_age_seconds,NEW.erased_through)
+       IS NOT DISTINCT FROM
+       (OLD.retention_revision,OLD.retention_max_age_seconds,OLD.erased_through) THEN
+        RETURN NEW;
+    END IF;
+    IF NEW.retention_revision<>OLD.retention_revision+1
+        OR (OLD.retention_max_age_seconds IS NOT NULL AND
+            (NEW.retention_max_age_seconds IS NULL OR NEW.retention_max_age_seconds>OLD.retention_max_age_seconds))
+        OR (OLD.erased_through IS NOT NULL AND
+            (NEW.erased_through IS NULL OR NEW.erased_through<OLD.erased_through)) THEN
+        RAISE EXCEPTION 'diagnostic retention head cannot regress or skip revisions';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER protect_diagnostic_retention_head BEFORE INSERT OR UPDATE ON diagnostic_collection_scopes
+    FOR EACH ROW EXECUTE FUNCTION protect_diagnostic_retention_head();
+
+CREATE FUNCTION check_diagnostic_retention_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM diagnostic_retention_receipts r
+                  WHERE r.user_id=NEW.user_id AND r.instance_id=NEW.instance_id
+                  AND r.revision=NEW.retention_revision
+                  AND r.max_age_seconds=NEW.retention_max_age_seconds
+                  AND r.erased_through IS NOT DISTINCT FROM NEW.erased_through) THEN
+        RAISE EXCEPTION 'diagnostic retention head requires exact durable receipt';
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER check_diagnostic_retention_receipt AFTER UPDATE ON diagnostic_collection_scopes
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    WHEN (OLD.retention_revision IS DISTINCT FROM NEW.retention_revision)
+    EXECUTE FUNCTION check_diagnostic_retention_receipt();

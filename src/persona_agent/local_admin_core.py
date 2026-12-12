@@ -902,3 +902,68 @@ class ProcedureRetryClient:
     def discard(self):
         self.pending=None
         self.approval_turn=None
+
+
+class DiagnosticRetentionAdmin:
+    """Exact owner approval for collected diagnostics only; never Memory erasure."""
+    def __init__(self,env):
+        self._dsn,self.authority=_local_governance_authority(env)
+        self.pending=None
+
+    def read(self):
+        from .diagnostic_retention import read_diagnostic_retention
+        with _connect(self._dsn) as conn:
+            value=read_diagnostic_retention(conn,self.authority)
+        _governance_scope(value,self.authority,"diagnostic_retention_policy")
+        return value
+
+    def prepare(self,action,expected_revision,policy_ref,inventory_ref,authorization_ref,*,value):
+        from .diagnostic_retention_contracts import CHANGE
+        if self.pending is not None:
+            raise ClientError("Resolve or discard the current diagnostic retention draft.")
+        if action not in ("APPROVE_DIAGNOSTIC_RETENTION","ERASE_COLLECTED_DIAGNOSTICS"):
+            raise ClientError("Select an exact diagnostic retention action.")
+        fields={"max_age_seconds":value} if action=="APPROVE_DIAGNOSTIC_RETENTION" else {"through":value}
+        change=CHANGE.validate_python(dict(action=action,request_id=uuid4(),expected_revision=expected_revision,
+            policy_ref=UUID(str(policy_ref)),inventory_ref=UUID(str(inventory_ref)),
+            authorization_ref=UUID(str(authorization_ref)),**fields))
+        self.pending=PendingApproval("diagnostic_retention",str(change.request_id),_json(change.model_dump(mode="json")))
+        return self.preview()
+
+    def _pending(self):
+        if self.pending is None:
+            raise ClientError("No frozen diagnostic retention draft.")
+        return self.pending
+
+    def preview(self):
+        from .diagnostic_retention_contracts import CHANGE
+        from .diagnostic_retention import preview_diagnostic_retention
+        p=self._pending()
+        self.pending=replace(p,digest=None,review_json="{}")
+        with _connect(self._dsn) as conn:
+            value=preview_diagnostic_retention(conn,self.authority,CHANGE.validate_json(p.change_json))
+        if (value.get("scope")!="COLLECTED_DIAGNOSTICS_LIVE_DATABASE_ONLY"
+            or any(value.get(k) is not False for k in ("memory_erasure_confirmed","propagation_complete","external_references_verified"))):
+            raise ClientError("Unexpected diagnostic retention semantics.")
+        self.pending=_governance_preview(p,value,self.authority,"diagnostic_retention_preview",
+            eligible=value.get("eligible") is True and value.get("expected_revision_matches") is True)
+        return value
+
+    def apply(self,*,confirmed=False):
+        from .diagnostic_retention_contracts import CHANGE
+        from .diagnostic_retention import apply_diagnostic_retention
+        p=self._pending()
+        if confirmed is not True or not p.digest:
+            raise ClientError("Exact eligible diagnostic retention preview and explicit confirmation required.")
+        with _connect(self._dsn) as conn:
+            return apply_diagnostic_retention(conn,self.authority,CHANGE.validate_json(p.change_json),
+                                              confirmed_sha256=p.digest)
+
+    def receipt(self,request_id=None):
+        from .diagnostic_retention import read_diagnostic_retention_receipt
+        rid=UUID(str(request_id if request_id else self._pending().request_id))
+        with _connect(self._dsn) as conn:
+            return read_diagnostic_retention_receipt(conn,self.authority,rid)
+
+    def discard(self):
+        self.pending=None
