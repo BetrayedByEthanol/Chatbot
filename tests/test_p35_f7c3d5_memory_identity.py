@@ -53,6 +53,17 @@ def test_production_shape_guards_and_historical_read(dsn):
     assert historical.identity==identity and historical.result==saved.model_copy(update={"replayed":True})
     assert "tea" not in historical.model_dump_json() and "request_fingerprint" not in historical.model_dump_json()
     assert historical.historical_only and not historical.execution_authorized
+    # An unchanged same-value admission has no new event but references an
+    # existing revision. Its separate receipt is also historical metadata.
+    duplicate=candidate(iid,source.conversation_id,source)
+    unchanged=call(dsn,admit_memory,actor(uid),duplicate)
+    assert unchanged.unchanged and unchanged.event_id is None
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        duplicate_id=conn.execute("""SELECT receipt_id FROM command_receipts
+            WHERE user_id=%s AND instance_id=%s AND command_type='memory.admit.v1' AND idempotency_key=%s""",
+            (uid,iid,duplicate.idempotency_key)).fetchone()[0]
+    assert call(dsn,read_memory_write_receipt,auth,saved.memory_id,duplicate_id).result==unchanged.model_copy(update={"replayed":True})
+    before=snapshot(dsn,uid)
     for wrong in (actor(uid),replace(auth,instance_id=sibling),replace(auth,user_id=foreign,instance_id=fid)):
         with pytest.raises(PermissionDenied):
             call(dsn,read_memory_identity,wrong,saved.memory_id)

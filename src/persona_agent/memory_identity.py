@@ -46,8 +46,14 @@ def historical_write_receipt(cur,uid,iid,mid,receipt_id):
         # Exact allowlisted result shape. Never return arbitrary JSON or
         # reconstruct a command from stored text or its fingerprint.
         result=MemoryWriteResult.model_validate(row["result_json"])
-        if result.event_id!=row["event_id"]:
+        if result.event_id!=row["event_id"] or (result.event_id is None)!=result.unchanged:
             raise ValueError("receipt event mismatch")
+        cur.execute("""SELECT event_id FROM memory_revisions
+                       WHERE user_id=%s AND instance_id=%s AND memory_id=%s AND version=%s""",
+                    (uid,iid,mid,result.version))
+        revision=cur.fetchone()
+        if revision is None or (result.event_id is not None and revision["event_id"]!=result.event_id):
+            raise ValueError("receipt revision mismatch")
         result=result.model_copy(update={"replayed":True})
         return MemoryHistoricalReceipt(receipt_id=row["receipt_id"],identity=identity,result=result)
     except (ValidationError,ValueError,TypeError) as exc:

@@ -38,3 +38,8 @@ No content-free tombstones in production until a separate reviewed migration and
 ## Validation approach
 
 The production guard tests require both full existing content and denial of a syntactically valid tombstone. A separate PostgreSQL test probes the reserved shape on synthetic fixture data in a force-rollback transaction, removing **only** the two new activation checks transactionally; all existing FKs, identity guards and linked-copy fences remain active. It tests content-free reads, historical metadata replay, non-revision/immutability, fresh independent slot admission with a new UUID, and rollback of all schema and fixture changes. This is not a production erasure procedure. A separate genuine prepared-request test verifies old-source denial and that the actual occupied slot remains reserved. No operations or background worker jobs introduced by these tests. Exact-head PostgreSQL CI required.
+
+
+### Local verification
+
+The exact new metadata contract regression passed in an isolated local copy of the retrieved type definitions and test source (Pydantic 2.13.5; 1 passed). PostgreSQL and Psycopg are unavailable in this runtime. Migration execution, actual scoped receipt read/revision-event consistency, ordinary and unchanged admission receipt replay, inactive/scope controls, synthetic transactional schema probe, prepared-source denial and full regressions require repository CI. No production content removed and no activation barrier lifted outside the rollback-only fixture.
