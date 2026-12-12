@@ -44,3 +44,8 @@ persona-admin memory-erasure-prepare-receipt --request REQUEST_UUID
 ```
 
 No default action, retention period, automatic source withdrawal, user/inspection admission, content deletion, or physical tombstone activation. This does not resolve US-160 or F7c4. Actual destructive owner implementation and deployment approval remain blocked.
+
+
+## Validation
+
+One exact-command contract test passed locally in an isolated copy using the existing Contract base (Pydantic 2.13.5). Real PostgreSQL regression fixtures cover explicit review and source prerequisites, exact scope/approval, no content mutation, immutable receipt and metadata replay, stale manifest and revision denial, bounded manifests, preservation of independent same-slot candidates, OLD/NEW relink guards, delayed support commits at READ COMMITTED and REPEATABLE READ, CLI receipt, and inventory v3. A deferred constraint also checks that the new preparation marker commits with its exact historical fence. No worker operations are created by the new tests. Local PostgreSQL/Psycopg unavailable, so no local repository integration execution or migration verification; exact-head Phase 0 and Phase 1 CI required. No deployment data prepared or erased.

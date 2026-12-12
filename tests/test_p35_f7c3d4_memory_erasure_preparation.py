@@ -21,7 +21,8 @@ from persona_agent.runtime import PermissionDenied,VersionConflict,IdempotencyCo
 from test_p35_f7c3_retention_review import pending
 from test_p35_f7c3d3_source_withdrawal import command,commit,revision
 from test_phase1_conversation import seed,call,actor,FakeGateway
-from test_phase2_memory import turn
+from test_phase2_memory import turn,candidate
+from persona_agent.memory import admit_memory
 from test_p35_f1_inspection import snapshot
 from test_mvp07a_application import invoke
 
@@ -102,6 +103,16 @@ def test_exact_preparation_freezes_linked_rows_and_retains_content(dsn):
     assert apply(dsn,auth,change,draft)["replayed"]
     assert call(dsn,read_memory_erasure_preparation_receipt,auth,change.request_id)["event_id"]==r["event_id"]
     assert revision(dsn,uid,iid)==r["fence_revision"]
+    # Replaying the original Memory admission returns its metadata receipt
+    # before the withdrawn-source admission guard; it does not recreate it.
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        key=conn.execute("""SELECT c.idempotency_key FROM command_receipts c JOIN memory_revisions v
+                           ON v.event_id=c.event_id AND v.user_id=c.user_id AND v.instance_id=c.instance_id
+                           WHERE v.memory_id=%s AND v.version=1 AND v.user_id=%s AND v.instance_id=%s""",
+                         (saved.memory_id,uid,iid)).fetchone()[0]
+    prior=call(dsn,admit_memory,actor(uid),candidate(iid,source.conversation_id,source,key=key))
+    assert prior.replayed and prior.memory_id==saved.memory_id and prior.version==1
+    assert snapshot(dsn,uid)==after
     with pytest.raises(PermissionDenied):
         call(dsn,read_memory_erasure_preparation_receipt,replace(auth,principal_id=uuid4()),change.request_id)
     changed=change.model_copy(update={"authorization_ref":uuid4()})
@@ -180,3 +191,56 @@ def test_bounded_preview_and_cli_receipt(dsn,monkeypatch):
     assert draft["eligible"]
     r=cli(["memory-erasure-prepare-apply","--confirm",draft["approval_sha256"]],change.model_dump_json())
     assert cli(["memory-erasure-prepare-receipt","--request",str(change.request_id)])["event_id"]==r["event_id"]
+
+
+def test_linked_candidate_manifest_drift_and_relink_denial(dsn):
+    uid,iid=seed(dsn)
+    _,_,auth,source,saved,change=fixture(dsn,uid,iid)
+    linked=uuid4()
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        # Seed the actual deterministic candidate relation for an original
+        # exact source. No worker/queue is created by this fixture.
+        conn.execute("""INSERT INTO memory_extraction_candidates(candidate_id,user_id,instance_id,
+            conversation_id,source_turn_id,source_event_id,memory_kind,subject_key,predicate_key,
+            value_text,source_quote,confidence,status,target_memory_id,target_version)
+            VALUES(%s,%s,%s,%s,%s,%s,'PREFERENCE','user','favorite_drink','tea',
+                   'My favorite drink is tea',0.96,'ADMITTED',%s,1)""",
+            (linked,uid,iid,source.conversation_id,source.turn_id,source.event_id,saved.memory_id))
+    change=withdraw_all(dsn,auth,saved,change)
+    fresh=turn(dsn,uid,iid,uuid4(),"My favorite drink is coffee.")
+    unlinked=uuid4()
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conn.execute("""INSERT INTO memory_extraction_candidates(candidate_id,user_id,instance_id,
+            conversation_id,source_turn_id,source_event_id,memory_kind,subject_key,predicate_key,
+            value_text,source_quote,confidence,status)
+            VALUES(%s,%s,%s,%s,%s,%s,'PREFERENCE','user','favorite_drink','coffee',
+                   'My favorite drink is coffee',0.96,'PENDING')""",
+            (unlinked,uid,iid,fresh.conversation_id,fresh.turn_id,fresh.event_id))
+    change=change.model_copy(update={"expected_historical_revision":revision(dsn,uid,iid)})
+    draft=preview(dsn,auth,change)
+    assert draft["eligible"] and draft["owner_counts"]["memory_extraction_candidates"]==1
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conn.execute("UPDATE memory_extraction_candidates SET status='STALE' WHERE candidate_id=%s",(linked,))
+    changed=preview(dsn,auth,change)
+    assert changed["manifest_sha256"]!=draft["manifest_sha256"]
+    assert "HISTORICAL_REVISION_CHANGED" in changed["blockers"]
+    with pytest.raises(VersionConflict):
+        apply(dsn,auth,change,draft)
+    change=change.model_copy(update={"expected_historical_revision":revision(dsn,uid,iid)})
+    ready=preview(dsn,auth,change)
+    assert ready["eligible"]
+    assert apply(dsn,auth,change,ready)["linked_owner_copies_frozen"]
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with pytest.raises(psycopg.Error,match="prepared Memory copy"):
+            conn.execute("""UPDATE memory_extraction_candidates SET target_memory_id=NULL,target_version=NULL
+                            WHERE candidate_id=%s""",(linked,))
+        with pytest.raises(psycopg.Error,match="prepared Memory copy"):
+            conn.execute("""UPDATE memory_extraction_candidates SET target_memory_id=%s,target_version=2,status='CONFLICT'
+                            WHERE candidate_id=%s""",(saved.memory_id,unlinked))
+        assert conn.execute("SELECT target_memory_id,target_version,status FROM memory_extraction_candidates WHERE candidate_id=%s",
+                            (linked,)).fetchone()==(saved.memory_id,1,"STALE")
+        # A same-slot but unlinked candidate remains independent and editable.
+        conn.execute("UPDATE memory_extraction_candidates SET status='STALE' WHERE candidate_id=%s",(unlinked,))
+        assert conn.execute("SELECT target_memory_id,status FROM memory_extraction_candidates WHERE candidate_id=%s",
+                            (unlinked,)).fetchone()==(None,"STALE")
+    assert apply(dsn,auth,change,ready)["replayed"]

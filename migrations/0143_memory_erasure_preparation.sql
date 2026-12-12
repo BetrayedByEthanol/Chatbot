@@ -100,3 +100,19 @@ CREATE CONSTRAINT TRIGGER prepared_copy_fence_memory_model_candidates
 CREATE CONSTRAINT TRIGGER prepared_copy_fence_memory_entity_evidence_links
     AFTER INSERT OR UPDATE OR DELETE ON memory_entity_evidence_links DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION fence_prepared_memory_copy('memory_id');
+
+
+-- The persisted marker and revision fence are inseparable. Fail closed if
+-- an older/incorrect writer tries to create a marker without its new fence.
+CREATE FUNCTION check_memory_erasure_preparation_fence() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM historical_recall_revisions r
+                  WHERE r.user_id=NEW.user_id AND r.instance_id=NEW.instance_id
+                    AND r.revision=NEW.fence_revision) THEN
+        RAISE EXCEPTION 'Memory preparation requires its committed historical fence';
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER memory_erasure_preparation_fence
+    AFTER INSERT ON memory_erasure_preparations DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION check_memory_erasure_preparation_fence();
