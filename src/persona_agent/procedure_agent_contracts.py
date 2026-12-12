@@ -39,6 +39,12 @@ class RenewBackgroundAgentStepCommand(AuthorizeBackgroundAgentStepCommand):
     resume_checkpoint_ref: str = Field(min_length=1,max_length=1000)
 
 
+class RetryBlockedBackgroundAgentStepCommand(AuthorizeBackgroundAgentStepCommand):
+    """New approved grant replacing one exact retired, undispatched source."""
+    retry_from_operation_id: UUID
+    expected_source_version: int = Field(ge=0,le=2**63-2,strict=True)
+
+
 class BackgroundAgentDispatchResult(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     operation_id: UUID

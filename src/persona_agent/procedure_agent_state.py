@@ -26,14 +26,14 @@ from .operation_control import (
 from .procedure_agent_contracts import (
     AgentStepAuthorizationResult, AgentStepReconcileResult,
     AuthorizeAgentStepCommand, AuthorizeBackgroundAgentStepCommand,
-    RenewBackgroundAgentStepCommand,
+    RenewBackgroundAgentStepCommand,RetryBlockedBackgroundAgentStepCommand,
 )
 from .procedure_agent_gate import (
     require_procedure_agent_gate,require_agent_evidence_current,prerequisite_snapshot,
     require_execution_goal_dependencies,
 )
 from .procedure_run_state import _run, _step
-from .procedure_state import _command, _publish
+from .procedure_state import _command, _command_in_transaction, _publish
 from .runtime import PermissionDenied, StaleSelection, VersionConflict
 from .task_state import _graph_read_lock
 from .tool_contracts import (
@@ -53,14 +53,24 @@ def authorize_agent_step(connection: Connection, actor: TrustedActor,
                          ) -> AgentStepAuthorizationResult:
     """Create exact, approved stage; do not enqueue until separately committed."""
     renewal=type(command) is RenewBackgroundAgentStepCommand
+    retry=type(command) is RetryBlockedBackgroundAgentStepCommand
     background=type(command) in (
         AuthorizeBackgroundAgentStepCommand,RenewBackgroundAgentStepCommand,
+        RetryBlockedBackgroundAgentStepCommand,
     )
     if type(command) not in (
         AuthorizeAgentStepCommand,AuthorizeBackgroundAgentStepCommand,
-        RenewBackgroundAgentStepCommand,
+        RenewBackgroundAgentStepCommand,RetryBlockedBackgroundAgentStepCommand,
     ):
         raise PermissionDenied("unsupported step authorization command")
+    if type(actor) is not TrustedActor:
+        raise PermissionDenied("authenticated user required")
+    app=actor.application_session_id is not None
+    if app and not (renewal or retry):
+        raise PermissionDenied("application session may only request exact specialized renewal")
+    if (renewal and command.operation_id==command.resume_from_operation_id
+            or retry and command.operation_id==command.retry_from_operation_id):
+        raise PermissionDenied("specialized retry requires a new operation")
     def apply(cur,receipt):
         if background:
             cur.execute(
@@ -77,11 +87,11 @@ def authorize_agent_step(connection: Connection, actor: TrustedActor,
         # particular, do not lock run and then wait on a staging row:
         # P0 enqueue/claim already locks the stage before the run.
         cur.execute(
-            """SELECT operation_id,approved_background_epoch
+            """SELECT operation_id,approved_background_epoch,run_version,step_version,task_version,max_words
                FROM procedure_agent_operation_authorizations
-               WHERE run_id=%s AND step_id=%s AND state='AUTHORIZED'
+               WHERE run_id=%s AND step_id=%s AND user_id=%s AND instance_id=%s AND state='AUTHORIZED'
                FOR UPDATE""",
-            (command.run_id,command.step_id),
+            (command.run_id,command.step_id,actor.user_id,command.instance_id),
         )
         pending=cur.fetchone()
         _graph_read_lock(cur,actor,command.instance_id)
@@ -108,6 +118,33 @@ def authorize_agent_step(connection: Connection, actor: TrustedActor,
                 # under this single approval transaction, before supersession.
                 from .procedure_agent_checkpoint import require_renewable_source
                 require_renewable_source(cur,actor,old_operation,command)
+            if retry:
+                if (old_operation is None or pending["operation_id"]!=command.retry_from_operation_id
+                    or old_operation["version"]!=command.expected_source_version
+                    or old_operation["user_id"]!=actor.user_id
+                    or old_operation["instance_id"]!=command.instance_id
+                    or old_operation["selection_generation"]!=command.expected_generation
+                    or old_operation["operation_type"]!=PROCEDURE_AGENT_OPERATION
+                    or old_operation["origin"]!="GOAL" or old_operation["priority_class"]!="P2"
+                    or old_operation["execution_policy"]!="BACKGROUND_RESUMABLE"
+                    or old_operation["status"]!="BLOCKED" or old_operation["effect_class"]!="READ_ONLY"
+                    or old_operation["effect_status"]!="PREPARED" or old_operation["checkpoint_ref"] is not None
+                    or old_operation["result_ref"] is not None or old_operation["background_epoch"] is None
+                    or pending["approved_background_epoch"]!=old_operation["background_epoch"]
+                    or old_operation["background_epoch"]>=command.expected_background_epoch
+                    or old_operation["task_id"]!=run["task_id"]
+                    or (pending["run_version"],pending["step_version"],pending["task_version"],pending["max_words"])
+                       !=(command.expected_run_version,command.expected_step_version,command.expected_task_version,command.max_words)
+                    or old_operation["input_versions"]!={"task":command.expected_task_version,
+                        "procedure_run":command.expected_run_version,"procedure_step":command.expected_step_version}):
+                    raise VersionConflict("exact blocked read-only source changed")
+            if app and (renewal or retry):
+                cur.execute("""SELECT 1 FROM conversation_turns WHERE conversation_id=%s AND turn_id=%s
+                               AND user_id=%s AND instance_id=%s AND created_at>=%s""",
+                            (command.conversation_id,command.evidence_turn_id,actor.user_id,
+                             command.instance_id,old_operation["updated_at"]))
+                if cur.fetchone() is None:
+                    raise PermissionDenied("retry requires fresh user evidence after safe stop")
             if old_operation is not None and not (
                 (background and not renewal
                  and pending["approved_background_epoch"] is not None
@@ -136,8 +173,8 @@ def authorize_agent_step(connection: Connection, actor: TrustedActor,
                    WHERE operation_id=%s""",
                 (superseded,pending["operation_id"]),
             )
-        if renewal and pending is None:
-            raise VersionConflict("no suspended checkpoint grant to renew")
+        if (renewal or retry) and pending is None:
+            raise VersionConflict("no exact stopped grant to replace")
         cur.execute(
             "SELECT 1 FROM procedure_agent_operation_authorizations WHERE operation_id=%s",
             (command.operation_id,),
@@ -167,6 +204,8 @@ def authorize_agent_step(connection: Connection, actor: TrustedActor,
             "resume_checkpoint_ref":(
                 command.resume_checkpoint_ref if renewal else None
             ),
+            **({"retry_from_operation_id":str(command.retry_from_operation_id),
+                "expected_source_version":command.expected_source_version} if retry else {}),
         },receipt)
         cur.execute(
             """INSERT INTO procedure_agent_operation_authorizations(
@@ -220,13 +259,33 @@ def authorize_agent_step(connection: Connection, actor: TrustedActor,
             operation_id=command.operation_id,run_id=command.run_id,
             task_id=run["task_id"],event_id=event,
         )
-    return _command(
-        connection,actor,command,
-        ("procedure.agent.renew_background.v1" if renewal
-         else "procedure.agent.authorize_background.v1" if background
-         else "procedure.agent.authorize.v1"),apply,
-        result_type=AgentStepAuthorizationResult,
-    )
+    command_type=("procedure.agent.renew_background.v1" if renewal
+                  else "procedure.agent.retry_blocked_background.v1" if retry
+                  else "procedure.agent.authorize_background.v1" if background
+                  else "procedure.agent.authorize.v1")
+    if app:
+        # Keep the application credential and exact turn scope fenced in
+        # the same owner transaction (including historical receipt replay).
+        from .conversation import _selection
+        require_idle(connection)
+        with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
+            cur.execute("SET LOCAL lock_timeout='2s'")
+            cur.execute("SET LOCAL statement_timeout='5s'")
+            _selection(cur,actor,command.instance_id,command.expected_generation,command.conversation_id)
+            if command.approval_turn_id is None or command.approval_turn_id==command.evidence_turn_id:
+                raise PermissionDenied("separate exact user approval required")
+            cur.execute("""SELECT count(*) AS n FROM conversation_turns
+                           WHERE user_id=%s AND instance_id=%s AND conversation_id=%s
+                           AND selection_generation=%s AND source_id=%s AND turn_id=ANY(%s)""",
+                        (actor.user_id,command.instance_id,command.conversation_id,command.expected_generation,
+                         actor.source_id,[command.evidence_turn_id,command.approval_turn_id]))
+            if cur.fetchone()["n"]!=2:
+                raise PermissionDenied("retry evidence outside application generation")
+            result=_command_in_transaction(cur,actor,command,command_type,apply,
+                                           result_type=AgentStepAuthorizationResult)
+            _selection(cur,actor,command.instance_id,command.expected_generation,command.conversation_id)
+            return result
+    return _command(connection,actor,command,command_type,apply,result_type=AgentStepAuthorizationResult)
 
 
 def authorize_background_agent_step(connection: Connection, actor: TrustedActor,
