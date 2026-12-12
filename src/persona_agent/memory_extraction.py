@@ -403,7 +403,7 @@ def _refresh_review_queue(
                    JOIN memory_records m ON m.memory_id=c.target_memory_id
                      AND m.user_id=c.user_id AND m.instance_id=c.instance_id
                    WHERE c.user_id=%s AND c.instance_id=%s
-                     AND c.status='CONFLICT' AND c.target_version<>m.version
+                     AND c.status='CONFLICT' AND m.content_state='PRESENT' AND c.target_version<>m.version
                      AND extraction_source_current(c.user_id,c.instance_id,
                                                    c.conversation_id,c.source_turn_id)
                    ORDER BY c.created_at,c.candidate_id
@@ -453,7 +453,7 @@ def list_extraction_conflicts(
                  AND t.conversation_id=c.conversation_id
                  AND t.user_id=c.user_id AND t.instance_id=c.instance_id
                WHERE c.user_id=%s AND c.instance_id=%s AND c.status='CONFLICT'
-                 AND c.target_version=m.version
+                 AND c.target_version=m.version AND m.content_state='PRESENT'
                  AND extraction_source_current(c.user_id,c.instance_id,
                                                c.conversation_id,c.source_turn_id)
                  AND t.created_at>m.source_turn_at
@@ -487,6 +487,8 @@ def approve_extraction_conflict(
             candidate=cur.fetchone()
             if candidate is None:
                 raise PermissionDenied("candidate outside authenticated user scope")
+            from .memory_identity import require_content_identity
+            require_content_identity(cur,candidate["user_id"],candidate["instance_id"],candidate["target_memory_id"])
             fence=capture_historical_read_fence(cur,candidate["user_id"],candidate["instance_id"])
             if (candidate["status"]=="CONFLICT" and not admission_source_current(
                 cur,candidate["user_id"],candidate["instance_id"],

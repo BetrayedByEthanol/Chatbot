@@ -107,3 +107,40 @@ class MemoryHit(BaseModel):
 
 class MemoryConflict(Exception):
     """A different claim occupies this slot; explicit correction is required."""
+
+
+class MemoryIdentitySnapshot(BaseModel):
+    """Opaque identity metadata, never a MemoryHit or a deletion certificate."""
+    model_config = ConfigDict(frozen=True,extra="forbid",hide_input_in_errors=True)
+
+    user_id: UUID
+    instance_id: UUID
+    memory_id: UUID
+    version: int = Field(ge=1,strict=True)
+    record_status: Literal["ACTIVE","RETRACTED"]
+    content_state: Literal["PRESENT","TOMBSTONE"]
+
+    @model_validator(mode="after")
+    def tombstone_is_not_active(self):
+        if self.content_state=="TOMBSTONE" and self.record_status!="RETRACTED":
+            raise ValueError("content-free identity is never active")
+        return self
+
+
+class MemoryHistoricalReceipt(BaseModel):
+    """Existing write outcome with current identity, not a new admission."""
+    model_config = ConfigDict(frozen=True,extra="forbid",hide_input_in_errors=True)
+
+    receipt_id: UUID
+    identity: MemoryIdentitySnapshot
+    result: MemoryWriteResult
+    historical_only: Literal[True] = True
+    execution_authorized: Literal[False] = False
+
+    @model_validator(mode="after")
+    def exact_identity(self):
+        if (self.result.memory_id!=self.identity.memory_id
+                or not 1<=self.result.version<=self.identity.version
+                or self.result.replayed is not True):
+            raise ValueError("historical Memory receipt does not match identity")
+        return self

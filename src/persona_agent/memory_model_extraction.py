@@ -439,6 +439,8 @@ def approve_model_memory_candidate(
             c=cur.fetchone()
             if c is None:
                 raise PermissionDenied("candidate outside authenticated review scope")
+            from .memory_identity import require_content_identity
+            require_content_identity(cur,c["user_id"],c["instance_id"],c["approved_memory_id"])
             if c["status"] not in ("PENDING_REVIEW","APPROVED"):
                 raise ValueError("candidate is not approvable")
             if (c["turn_status"]!="RESPONDED" or c["source_quote"]!=c["input_text"]

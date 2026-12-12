@@ -94,3 +94,8 @@ Append-only `memory_source_withdrawals` stores a separately approved whole-turn 
 ### F7c3d4 — Memory owner preparation
 
 `memory_erasure_preparations` stores an immutable metadata-only exact pending request receipt and bounded manifest digest/counts. Direct linked owner row writes/relinks/deletes are fenced after explicit preparation; existing Memory ID/slot and all actual content remain. Future tombstone separates non-content identity lineage from content, requires schema and replay/restore changes, and is not activated here. Unlinked copies and other owners remain unresolved. Preparation receipts and source withdrawal records themselves require approved audit retention and restoration.
+
+
+### F7c3d5 — reserved content-free identity shape
+
+Migration 0144 separates the parent/revision content shape from opaque identity and retained source/event FK metadata. Named activation CHECKs prohibit actual tombstones until reviewed erasure migration; no data is removed. Future null slot keys need no permanent hash and do not occupy live semantic slots. Typed identity/historical receipt reads expose no value, quote, fingerprint or arbitrary payload. Existing copy/withdrawal/preparation fences remain. Child content, source disposition, journal and backup/provider replay contracts remain mandatory before activation.

@@ -1,0 +1,35 @@
+# F7c3d5 — Content-free Memory schema and replay safety
+
+## Scope
+
+Implements the schema compatibility portion of the F7c3d4 tombstone contract, not deletion. Architecture v2.5.1 requires propagation of correction/deletion according to retention policy. CRA-13 governance is proposed; no deployment policy/hold periods, provider or backup contract approved by this migration.
+
+Migration 0144 retains the existing scoped Memory UUID and revision composite keys and all existing FK targets. No new table containing duplicate content, no data rewrite, no deletion or slot release. An explicit `content_state` discriminates PRESENT and TOMBSTONE; independent named `*_tombstone_activation_disabled` CHECK constraints require PRESENT for every production row. Do not remove these constraints outside the future separately authorized owner migration.
+
+| Surface | PRESENT (existing behavior) | Reserved TOMBSTONE shape |
+|---|---|---|
+| Parent | Existing slot/kind/value, confidence, epistemic/privacy classifications, source timestamp/quote/label required | All those fields NULL, expires_at NULL, record_status RETRACTED; scoped UUID/version/source conversation and turn FKs/timestamps retained |
+| Revision | Existing content, confidence, source timestamp/quote/label required | Those fields NULL; retain opaque parent/version/event/source conversation and turn FKs, action/status history, recorded time and existing approval link |
+| Slot uniqueness | Existing unique scoped kind/subject/predicate, even when retracted/prepared | All semantic keys NULL; default PostgreSQL NULL-distinct uniqueness permits new independent identity in same former slot; no slot hash |
+| Child content | Existing immutable preparation/withdrawal fences | Not erased or redacted by this migration; each required owner action must be reconciled before activation |
+
+Shape checks require full content for PRESENT, forbid partial nulling, forbid active tombstones and forbid content/sentinel values on a tombstone. Parent and revision shape guards are independent. Retained opaque provenance is private metadata, not anonymous or automatically approved audit retention. A future transition must atomically validate the prepared manifest, all child dispositions, all source withdrawal and review fences, and the final chain before dropping the activation barrier; no generic SQL bypass. Tombstone parent/revision are immutable and may not acquire or change linked copies. The existing preparation guard is preserved, not relaxed. No production path can write a tombstone today.
+
+## Read and replay boundary
+
+`MemoryIdentitySnapshot` is separate from `MemoryHit`; an identity has scope, UUID, version, record_status and content_state only. Normal recall and private content projection require PRESENT and existing ACTIVE/normal/eligible conditions. Original historical status metadata stays separate from content; a tombstone is never a Memory hit. Exact scoped trusted local operator can read identity and historical write receipt by opaque IDs without exposing source text, semantic keys or request fingerprint. Only allowlisted Memory admission/amendment receipt types with exact target ID, validated result shape and matching event/version are accepted. A historical receipt contains the original metadata outcome, explicitly replayed, plus current identity metadata. It grants no new command or execution authority.
+
+Direct Memory command replay retains the existing exact request-fingerprint check and metadata-only result. A new correction/retraction against a content-free identity is denied. Existing candidate approval previously reconstructed an admission/amendment command from candidate/source text; for content-free targets fail closed before command reconstruction. Do not weaken fingerprint/expected-version/generation validation to pretend a historical read is exact approval replay. Use the independent historical receipt read. Existing live candidate behavior unchanged. No general event replay or candidate content deletion implemented. Old idempotency fingerprints may encode low-entropy private inputs; their approved redaction/retention is still required, and this read API never exposes them.
+
+## CLI
+
+```sh
+persona-admin memory-identity --memory MEMORY_UUID
+persona-admin memory-write-receipt --memory MEMORY_UUID --receipt RECEIPT_UUID
+```
+
+Native dependency inventory v4 exposes content state; no new native mutation. No application/inspection authority granted. Normal inspection remains governed by existing content projection. The new read is exact and repeatable read only, including inactive owned scope.
+
+## Future activation gates
+
+No content-free tombstones in production until a separate reviewed migration and owner-specific erasure command implement the exact authorized transition. Retain the identity and source fences through restoration; never reassign an old UUID. No semantic prohibition on fresh independent authenticated evidence after future slot release. Existing source withdrawal is necessary to prevent old-source re-admission, not proof of full copy closure. Restore from pre-erasure backup must replay verified tombstones and withdrawals before serving reads, model work or old event consumers. Child candidates/support/components, entity evidence, unlinked slots, original sources/outputs, audit/event payloads, untracked transitive copies, providers and backups require their own contracts. No deletion/propagation/phase acceptance is claimed.
