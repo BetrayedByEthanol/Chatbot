@@ -49,7 +49,7 @@ _FLAGS={"read_only":True,"restoration_complete":False,"startup_authorized":False
         "execution_authorized":False,"erasure_confirmed":False,"propagation_complete":False,
         "content_deleted":False,"selection_changed":False,"policy_enforced":False}
 
-def _snapshot(cur,authority):
+def _snapshot(cur,authority,*,post_activation=False):
     uid,iid=authority.user_id,authority.instance_id
     _scope(cur,uid,iid)
     # Canonical timestamp representation independent of restored session TZ.
@@ -85,6 +85,7 @@ def _snapshot(cur,authority):
     pending,reviews,withdrawals,preparations,identities,revisions=groups
     blockers=[]
     ids={r["memory_id"]:r for r in identities}
+    prepared={r["memory_id"] for r in preparations}
     chains={}
     for r in revisions:
         chains.setdefault(r["memory_id"],[]).append(r)
@@ -94,8 +95,10 @@ def _snapshot(cur,authority):
         chain=chains.get(mid,[])
         if (e["status"]!="PENDING_RETENTION_REVIEW" or target is None
             or target["version"]!=e["requested_version"] or target["record_status"]!="RETRACTED"
-            or target["content_state"]!="PRESENT" or len(chain)!=e["requested_version"]
-            or any(r["version"]!=n or r["content_state"]!="PRESENT" for n,r in enumerate(chain,1))
+            or (target["content_state"]!="PRESENT" and not (post_activation
+                and target["content_state"]=="TOMBSTONE" and mid in prepared))
+            or len(chain)!=e["requested_version"]
+            or any(r["version"]!=n or r["content_state"]!=target["content_state"] for n,r in enumerate(chain,1))
             or not chain or chain[-1]["record_status"]!="RETRACTED"
             or chain[-1]["source_turn_id"]!=target["source_turn_id"]
             or chain[-1]["source_conversation_id"]!=target["source_conversation_id"]):
@@ -114,9 +117,9 @@ def _snapshot(cur,authority):
                 (uid,iid))
     if cur.fetchone()["inconsistent"]:
         blockers.append("WITHDRAWAL_GATE_INCONSISTENT")
-    if not _activation_guards(cur):
+    if not post_activation and not _activation_guards(cur):
         blockers.append("TOMBSTONE_ACTIVATION_GUARDS_NOT_VERIFIED")
-    if not _audit_activation_guards(cur):
+    if not post_activation and not _audit_activation_guards(cur):
         blockers.append("AUDIT_ACTIVATION_GUARDS_NOT_VERIFIED")
     if monotonic()>deadline:
         raise VersionConflict("Memory restoration checkpoint time bound reached")
