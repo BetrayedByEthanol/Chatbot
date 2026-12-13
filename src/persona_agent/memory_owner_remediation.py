@@ -18,8 +18,10 @@ EVENT="memory.owner.remediation.recorded.v1"
 # Only these owner-specific actions are admitted. No caller-supplied SQL.
 _SURFACES={"EMOTION":("emotion_state","REAPPRAISE_OR_REBUILD_REQUIRED"),
     "RELATIONSHIP":("relationship_state","REAPPRAISE_OR_REBUILD_REQUIRED"),
-    "RUNTIME":("operation","CANCEL_OR_REVALIDATE_REQUIRED")}
-_TABLES={"EMOTION":"persona_emotion_state","RELATIONSHIP":"relationship_state","RUNTIME":"operations"}
+    "RUNTIME":("operation","CANCEL_OR_REVALIDATE_REQUIRED"),
+    "COGNITION":("reflection","REAPPRAISE_OR_REBUILD_REQUIRED")}
+_TABLES={"EMOTION":"persona_emotion_state","RELATIONSHIP":"relationship_state","RUNTIME":"operations",
+    "COGNITION":"cognitive_reflections"}
 
 
 def _validate(auth,change):
@@ -31,7 +33,7 @@ def _validate(auth,change):
 
 def _decision(auth,change,review):
     surface,disposition=_SURFACES[change.owner]
-    if review.owner!=change.owner or (change.owner!="RUNTIME" and change.object_id!=auth.instance_id):
+    if review.owner!=change.owner or (change.owner in ("EMOTION","RELATIONSHIP") and change.object_id!=auth.instance_id):
         raise PermissionDenied("exact owner remediation target required")
     if not any(d.identity.surface==surface and d.identity.object_id==change.object_id
                and d.disposition==disposition for d in review.decisions):
@@ -49,6 +51,10 @@ def _digest(auth,change,review_digest,plan):
 
 
 def _owner_plan(cur,auth,change,review,*,apply=False):
+    if change.owner=="COGNITION":
+        from .cognitive_lineage import _reject_withdrawn_reflection
+        return _reject_withdrawn_reflection(cur,*_scope_args(auth),change.object_id,
+            review.target.memory_id,change.expected_version,apply=apply)
     if change.owner=="EMOTION":
         from .emotion_state import _reappraise_retention_projection
         return _reappraise_retention_projection(cur,*_scope_args(auth),change.expected_version,apply=apply)
@@ -72,9 +78,12 @@ def _assess(cur,auth,change,*,write=False):
     # waiting on a conflicting worker while holding governance scope.
     if write:
         table=_TABLES[change.owner]
-        cur.execute(f"""SELECT version FROM {table} WHERE user_id=%s AND instance_id=%s"""
-            +(" AND operation_id=%s" if change.owner=="RUNTIME" else "")+" FOR UPDATE NOWAIT",
-            (*_scope_args(auth),change.object_id) if change.owner=="RUNTIME" else _scope_args(auth))
+
+        version="review_version" if change.owner=="COGNITION" else "version"
+        key={"RUNTIME":"operation_id","COGNITION":"reflection_id"}.get(change.owner)
+        cur.execute(f"""SELECT {version} AS version FROM {table} WHERE user_id=%s AND instance_id=%s"""
+            +(f" AND {key}=%s" if key else "")+" FOR UPDATE NOWAIT",
+            (*_scope_args(auth),change.object_id) if key else _scope_args(auth))
         locked=cur.fetchone()
         if locked is None or locked["version"]!=change.expected_version:
             raise VersionConflict("owner remediation target version changed")
@@ -163,7 +172,9 @@ def _parts(cur,row):
             raise ValueError("remediation receipt metadata mismatch")
         if change.owner=="RUNTIME" and row["outcome"] not in ("CANCELLED","CANCEL_REQUESTED"):
             raise ValueError("invalid P0 outcome")
-        if change.owner!="RUNTIME" and row["outcome"]!="REAPPRAISED":
+        if change.owner=="COGNITION" and row["outcome"]!="EVIDENCE_REJECTED":
+            raise ValueError("invalid evidence rejection outcome")
+        if change.owner in ("EMOTION","RELATIONSHIP") and row["outcome"]!="REAPPRAISED":
             raise ValueError("invalid projection outcome")
         return change
     except (ValidationError,ValueError,TypeError,PermissionDenied) as exc:
