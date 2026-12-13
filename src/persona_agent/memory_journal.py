@@ -9,7 +9,7 @@ from .model_registry import _scope
 from .operation_contracts import require_idle
 from .operator_retention import _timeouts
 from .runtime import PermissionDenied,VersionConflict
-from .memory_journal_contracts import JournalDeliveryCounts,MemoryJournalHistory
+from .memory_journal_contracts import JournalDeliveryCounts,MemoryJournalHistory,RetiredJournalDelivery
 
 DELIVERY_LIMIT=256
 _STATUSES=("PENDING","CLAIMED","PROCESSED","RETRY_PENDING","DEFERRED","FAILED","RETIRED")
@@ -66,10 +66,32 @@ def _journal_history(cur,uid,iid,mid,eid):
         raise VersionConflict("journal history metadata inconsistent") from exc
 
 
-def read_memory_journal_history(connection,authority,memory_id,event_id):
+def _retired_delivery_history(cur,history,delivery_id):
+    if history.replay_state!="RETIRED":
+        raise PermissionDenied("exact retired delivery unavailable")
+    cur.execute("""SELECT delivery_id,status,retired_from_status,retired_at,
+                          retirement_disposition_ref,attempt_count,claim_generation
+                   FROM event_deliveries WHERE event_id=%s AND delivery_id=%s AND status='RETIRED'""",
+                (history.event_id,delivery_id))
+    row=cur.fetchone()
+    if row is None:
+        raise PermissionDenied("exact retired delivery unavailable")
+    try:
+        if row["retirement_disposition_ref"]==history.disposition_ref:
+            raise ValueError("delivery disposition must be separate from event")
+        return RetiredJournalDelivery(user_id=history.user_id,instance_id=history.instance_id,
+            memory_id=history.memory_id,event_id=history.event_id,**row)
+    except ValidationError as exc:
+        raise VersionConflict("terminal delivery metadata inconsistent") from exc
+    except ValueError as exc:
+        raise VersionConflict("terminal delivery metadata inconsistent") from exc
+
+
+def read_memory_journal_history(connection,authority,memory_id,event_id,*,delivery_id=None):
     require_idle(connection)
     _authority(authority)
-    if type(memory_id) is not UUID or type(event_id) is not UUID:
+    if (type(memory_id) is not UUID or type(event_id) is not UUID
+            or (delivery_id is not None and type(delivery_id) is not UUID)):
         raise ValueError("exact opaque Memory and event identities required")
     try:
         with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
@@ -77,6 +99,7 @@ def read_memory_journal_history(connection,authority,memory_id,event_id):
             _timeouts(cur)
             uid,iid=authority.user_id,authority.instance_id
             _scope(cur,uid,iid)
-            return _journal_history(cur,uid,iid,memory_id,event_id)
+            history=_journal_history(cur,uid,iid,memory_id,event_id)
+            return history if delivery_id is None else _retired_delivery_history(cur,history,delivery_id)
     except (LockNotAvailable,DeadlockDetected,QueryCanceled) as exc:
         raise VersionConflict("journal history unavailable; reload") from exc
