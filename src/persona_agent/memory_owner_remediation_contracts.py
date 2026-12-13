@@ -9,7 +9,7 @@ class OwnerRemediationRequest(Contract):
     contract_version:Literal[1]=1
     request_id:UUID
     review_id:UUID
-    owner:Literal["EMOTION","RELATIONSHIP","RUNTIME"]
+    owner:Literal["EMOTION","RELATIONSHIP","RUNTIME","COGNITION"]
     object_id:UUID
     expected_version:int=Field(strict=True,ge=0,le=2**63-2)
 
