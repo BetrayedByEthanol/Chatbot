@@ -151,6 +151,16 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             change=DIAGNOSTIC_CHANGE.validate_json(raw)
         with psycopg.connect(dsn,autocommit=True,connect_timeout=3,
                              options="-c statement_timeout=5000 -c lock_timeout=2000") as conn:
+            # Offline restoration and historical identity reads remain
+            # available under the existing trusted local scope.
+            if args.action not in ("memory-restore-checkpoint","memory-restore-verify",
+                    "memory-post-restore-checkpoint","memory-post-restore-verify",
+                    "memory-identity","memory-write-receipt","memory-candidate-history",
+                    "memory-journal-history"):
+                from .restore_startup import startup_blockers
+                if startup_blockers(conn,env=env):
+                    errors.write("Restore startup blocked; only offline restoration metadata available.\n")
+                    return 4
             if args.action=="scopes":
                 result=list_configuration_scopes(conn,authority)
             elif args.action=="show":
