@@ -139,6 +139,17 @@ def test_effective_policy_hold_expiry_and_exact_owner_reviews(dsn):
     hold=PlaceRetentionHold(action="PLACE_HOLD",request_id=uuid4(),expected_revision=1,
                             hold_id=uuid4(),memory_id=None,basis_ref=uuid4())
     record(dsn,auth,hold)
+    # The database append trigger also rejects a stale review, even if a
+    # trusted test connection bypasses the Python owner adapter.
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with pytest.raises(psycopg.Error,match="owner review governance boundary changed"):
+            conn.execute("""INSERT INTO memory_owner_disposition_authorizations
+                         SELECT * FROM memory_owner_disposition_authorizations WHERE request_id=%s""",
+                         (approvals[0][0].request_id,))
+        with pytest.raises(psycopg.Error,match="retention governance revision changed"):
+            conn.execute("""INSERT INTO memory_retention_governance_revisions
+                         SELECT * FROM memory_retention_governance_revisions WHERE request_id=%s""",
+                         (policy.request_id,))
     assert len(call(dsn,read_effective_governance,auth)["active_holds"])==1
     assert "ACTIVE_RETENTION_HOLD" in call(dsn,preview_owner_disposition,auth,review(epoch=2))["blockers"]
     cmd,draft,_=approvals[0]
