@@ -103,11 +103,16 @@ def test_confirmed_owner_reappraisal_and_stopped_summary_reconstruction(dsn,monk
     uid,iid,sibling=seed(dsn,two=True)
     _,_,auth,source,saved,change=fixture(dsn,uid,iid)
     conv=uuid4()
-    positive=turn(dsn,uid,iid,conv,"Thank you.")
-    negative=turn(dsn,uid,iid,conv,"That was not helpful.")
-    for item in (positive,negative):
+    # Complete each input before submitting the next: the Conversation
+    # owner's latest-pending-input fence intentionally supersedes old turns.
+    def delivered_input(text):
+        item=turn(dsn,uid,iid,conv,text)
         reply=call(dsn,respond_to_text,actor(uid),item.turn_id,FakeGateway("Noted."),max_turns=1)
-        call(dsn,acknowledge_text_delivery,actor(uid),reply.response_id)
+        delivered=call(dsn,acknowledge_text_delivery,actor(uid),reply.response_id)
+        assert delivered.delivery_status=="DELIVERED"
+        return item
+    positive=delivered_input("Thank you.")
+    negative=delivered_input("That was not helpful.")
     for i in range(3):
         turn(dsn,uid,iid,conv,f"Independent garden topic {i}")
     tick(dsn,consumers)
