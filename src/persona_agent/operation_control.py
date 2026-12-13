@@ -1183,3 +1183,22 @@ def _invalidate_withdrawn_operation(cur,actor,instance_id,operation_id,memory_id
     return {"previous_version":expected_version,"final_version":expected_version+1,
             "historical_revision":fence.revision,"next_expiry":fence.next_expiry,
             "outcome":outcome,"owner_event_id":event_id}
+
+def withdrawal_cancelled_admission(cur,user_id,instance_id,operation_id):
+    """Existing producer retry may replace only a proven stopped safety attempt.
+
+    No retry of unrelated user cancellation, pending cancellation, dispatched
+    effect or terminal successful work. Used only on explicit owner retry.
+    """
+    from .memory_owner_remediation import _RECEIPTS,_parts
+    cur.execute(_RECEIPTS+""" JOIN operations o ON o.user_id=r.user_id AND o.instance_id=r.instance_id
+        AND o.operation_id=r.object_id
+        WHERE r.user_id=%s AND r.instance_id=%s AND r.object_id=%s AND r.owner='RUNTIME'
+          AND o.status='CANCELLED' AND o.effect_status='PREPARED' AND o.effect_class='NONE'
+          AND o.version>=r.final_version ORDER BY r.recorded_at DESC LIMIT 1""",
+        (user_id,instance_id,operation_id))
+    row=cur.fetchone()
+    if row is None:
+        return False
+    _parts(cur,row)
+    return True
