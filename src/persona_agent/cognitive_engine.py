@@ -170,11 +170,16 @@ def schedule_cognition(
             )
             existing=cur.fetchone()
             status=existing["operation_status"] if existing is not None else None
-            if status is not None and not (status=="FAILED" and retry_failed):
+            withdrawal_retry=False
+            if status=="CANCELLED" and retry_failed and existing["committed_at"] is None:
+                from .operation_control import withdrawal_cancelled_admission
+                withdrawal_retry=withdrawal_cancelled_admission(
+                    cur,actor.user_id,instance_id,existing["operation_id"])
+            if status is not None and not ((status=="FAILED" and retry_failed) or withdrawal_retry):
                 # P0 owns automatic RETRY_WAIT and terminal status. An
                 # ordinary scheduling tick never retries a FAILED operation.
                 return None
-            create_new=(existing is None or status=="FAILED")
+            create_new=(existing is None or status=="FAILED" or withdrawal_retry)
             if create_new:
                 if existing is None:
                     end=min(start+max_turns-1,
