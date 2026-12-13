@@ -176,7 +176,7 @@ def _apply_effects(cur,auth,request,confirmed_sha256):
     child_rows={}
     for table,(key,columns,order) in _CHILDREN.items():
         check()
-        cur.execute(f"""SELECT {columns} FROM {table} WHERE user_id=%s AND instance_id=%s AND {key}=%s
+        cur.execute(f"""SELECT ctid::text AS row_locator,{columns} FROM {table} WHERE user_id=%s AND instance_id=%s AND {key}=%s
             ORDER BY {order} LIMIT 257 FOR UPDATE NOWAIT""",args)
         rows=cur.fetchall()
         _require(len(rows)==getattr(expected,table),"linked owner count changed")
@@ -241,7 +241,7 @@ def _apply_effects(cur,auth,request,confirmed_sha256):
         if table in _CHILDREN:
             key,columns,_=_CHILDREN[table]
             cur.execute(f"""DELETE FROM {table} WHERE user_id=%s AND instance_id=%s AND {key}=%s
-                RETURNING {columns}""",args)
+                RETURNING ctid::text AS row_locator,{columns}""",args)
             removed=cur.fetchall()
             _require(_same(child_rows[table],removed),"linked affected identity mismatch")
             affected[table]=len(removed)
@@ -278,14 +278,16 @@ def _apply_effects(cur,auth,request,confirmed_sha256):
                    [d for d in after["deliveries"] if d["status"]=="PROCESSED"]),"processed delivery changed")
     _require(_same([o for o in before["outbox"] if o["dispatched_at"] is not None],
                    [o for o in after["outbox"] if o["dispatched_at"] is not None]),"dispatched outbox changed")
-    _require({a["delivery_id"] for a in before["deliveries"]}=={a["delivery_id"] for a in after["deliveries"]}
-             and {o["outbox_id"] for o in before["outbox"]}=={o["outbox_id"] for o in after["outbox"]},
-             "journal child identities changed")
+    _require(_same(before["deliveries"],after["deliveries"],except_fields=(
+        "status","retired_from_status","retired_at","retirement_disposition_ref","updated_at"))
+        and _same(before["outbox"],after["outbox"],except_fields=("retired_at","retirement_disposition_ref")),
+        "journal child identities or preserved metadata changed")
     _require({(a["origin"],a["candidate_id"]) for a in after["archives"]}==
         {(c.candidate_origin,c.object_id) for _,c,_ in reviews if c.kind=="CANDIDATE_ARCHIVE"},
         "candidate archive coverage changed")
+    now=_now(cur)
     _require(_current_revision(cur,auth)==pin.governance_revision and
-             all(c.expires_at>_now(cur) for _,c,_ in reviews),"governance or review expiry changed during effects")
+             all(c.expires_at>now for _,c,_ in reviews),"governance or review expiry changed during effects")
     post_sha=_postcondition_digest(after)
     event=_event(cur,auth,"memory.owner.removal.effects.staged.v1",request.request_id,
         {"postcondition_sha256":post_sha,"bundle_approval_sha256":confirmed_sha256,
