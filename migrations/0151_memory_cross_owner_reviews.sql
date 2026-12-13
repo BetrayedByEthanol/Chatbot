@@ -53,6 +53,11 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'cross-owner governance scope unavailable';
     END IF;
+    PERFORM 1 FROM historical_recall_revisions h
+        WHERE h.user_id=NEW.user_id AND h.instance_id=NEW.instance_id FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'cross-owner historical boundary unavailable';
+    END IF;
     SELECT max(revision),max(revision) FILTER (WHERE action='SET_POLICY')
       INTO latest,latest_policy FROM memory_retention_governance_revisions
       WHERE user_id=NEW.user_id AND instance_id=NEW.instance_id;
@@ -61,6 +66,13 @@ BEGIN
             WHERE r.user_id=NEW.user_id AND r.instance_id=NEW.instance_id LIMIT 256) bounded)>=256
        OR latest IS DISTINCT FROM NEW.governance_revision OR latest_policy IS DISTINCT FROM NEW.policy_revision
        OR NEW.expires_at<=NEW.recorded_at
+       OR NOT EXISTS(SELECT 1 FROM events ev JOIN outbox o ON o.event_id=ev.event_id
+           WHERE ev.user_id=NEW.user_id AND ev.instance_id=NEW.instance_id AND ev.event_id=NEW.event_id
+             AND ev.event_type='memory.cross_owner.review.recorded.v1' AND ev.schema_version=1
+             AND ev.trust_level='TRUSTED_PLATFORM' AND ev.correlation_id=NEW.request_id
+             AND ev.payload=jsonb_build_object('owner',NEW.owner,'governance_revision',NEW.governance_revision,
+                'inventory_sha256',NEW.inventory_sha256,'approval_sha256',NEW.approval_sha256,
+                'decision_count',NEW.decision_count,'execution_authorized',false))
        OR EXISTS(SELECT 1 FROM memory_disposition_bundle_consumptions b
             WHERE b.user_id=NEW.user_id AND b.instance_id=NEW.instance_id AND b.memory_id=NEW.memory_id)
        OR EXISTS(SELECT 1 FROM (
