@@ -163,6 +163,10 @@ def _change_blockers(cur,auth,change,revision):
     blockers=[]
     if change.expected_revision!=revision:
         blockers.append("GOVERNANCE_REVISION_CHANGED")
+    cur.execute("""SELECT 1 FROM memory_disposition_bundle_consumptions
+        WHERE user_id=%s AND instance_id=%s AND request_id=%s""",(*_scope_args(auth),change.request_id))
+    if cur.fetchone() is not None:
+        blockers.append("BUNDLE_CONSUMPTION_IDENTITY_RESERVED")
     if change.action=="SET_POLICY":
         if change.valid_until<=_now(cur):
             blockers.append("POLICY_ALREADY_EXPIRED")
