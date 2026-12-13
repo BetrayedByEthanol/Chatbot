@@ -180,3 +180,14 @@ CREATE TRIGGER z_bundle_reserved_governance_request BEFORE INSERT ON memory_rete
     FOR EACH ROW EXECUTE FUNCTION fence_bundle_reserved_request();
 CREATE TRIGGER z_bundle_reserved_owner_request BEFORE INSERT ON memory_owner_disposition_authorizations
     FOR EACH ROW EXECUTE FUNCTION fence_bundle_reserved_request();
+
+-- Defense in depth: even a synthetic removal of the row activation CHECK
+-- must not permit consumption to commit independently of actual effects.
+-- A future migration must replace this with exact owner-effect validation.
+CREATE FUNCTION deny_bundle_consumption_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'bundle consumption cannot commit without atomic owner effect contract';
+END $$;
+CREATE CONSTRAINT TRIGGER memory_bundle_effect_commit_disabled
+    AFTER INSERT ON memory_disposition_bundle_consumptions
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION deny_bundle_consumption_commit();
