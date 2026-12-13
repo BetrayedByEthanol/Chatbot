@@ -172,6 +172,15 @@ def _reviews(cur,auth,request):
     return result
 
 
+def _review_evidence(row,change,pin):
+    return {"review_id":str(row["request_id"]),"approval_sha256":row["approval_sha256"],
+            "pin":pin.model_dump(mode="json"),"object":_object(change).model_dump(mode="json")}
+
+
+def _reviews_digest(evidence):
+    return metadata_digest({"domain":"memory.owner.bundle.reviews.v1","reviews":evidence})
+
+
 def _assess_bundle(cur,auth,request,*,write=False):
     check=_deadline()
     prep,assessment,blockers=_assess_target(cur,auth,request.target,write=write,exclusive_history=write)
@@ -220,7 +229,8 @@ def _assess_bundle(cur,auth,request,*,write=False):
             policy_ref=prep["policy_ref"],request_recorded_at=prep["request_recorded_at"],
             expires_at=max(change.expires_at for _,change,_ in reviewed))
         blockers.extend(policy_blockers)
-        if any(change.expires_at<=_now(cur) for _,change,_ in reviewed):
+        now=_now(cur)
+        if any(change.expires_at<=now for _,change,_ in reviewed):
             blockers.append("OWNER_REVIEW_EXPIRED")
     # Revalidate the exact pins only for structurally complete bundles.
     # No partial-success digest; one stale member denies the entire bundle.
@@ -234,8 +244,7 @@ def _assess_bundle(cur,auth,request,*,write=False):
             blockers.extend(obj_blockers)
             if _object_pin(change,assessment,epoch,policy_revision,obj_evidence)!=pin:
                 blockers.append("OWNER_REVIEW_OBJECT_OR_MANIFEST_CHANGED")
-            evidence.append({"review_id":str(row["request_id"]),"approval_sha256":row["approval_sha256"],
-                             "pin":pin.model_dump(mode="json"),"object":_object(change).model_dump(mode="json")})
+            evidence.append(_review_evidence(row,change,pin))
     check()
     pin=None
     if not blockers:
@@ -245,7 +254,7 @@ def _assess_bundle(cur,auth,request,*,write=False):
         else:
             pin=DispositionBundlePin(governance_revision=epoch,policy_revision=policy_revision,
                 manifest_sha256=assessment["manifest_sha256"],inventory_sha256=inventory,
-                reviews_sha256=metadata_digest({"domain":"memory.owner.bundle.reviews.v1","reviews":evidence}),
+                reviews_sha256=_reviews_digest(evidence),
                 required_count=len(required))
     return {"type":"memory_disposition_bundle_preview","user_id":str(auth.user_id),
         "instance_id":str(auth.instance_id),"principal_id":str(auth.principal_id),
@@ -286,6 +295,13 @@ def _stage_bundle_consumption(cur,auth,request,*,confirmed_sha256):
     request=_validated(auth,request)
     if cur.connection.info.transaction_status!=TransactionStatus.INTRANS:
         raise ValueError("explicit existing owner transaction required")
+    # The savepoint rolls back even Python failures after an event/receipt
+    # write, if an outer caller catches them. It does not commit the bundle.
+    with cur.connection.transaction():
+        return _stage_locked(cur,auth,request,confirmed_sha256=confirmed_sha256)
+
+
+def _stage_locked(cur,auth,request,*,confirmed_sha256):
     cur.execute("""SELECT current_setting('transaction_isolation') AS isolation,
                           current_setting('transaction_read_only') AS read_only""")
     mode=cur.fetchone()
@@ -313,7 +329,9 @@ def _stage_bundle_consumption(cur,auth,request,*,confirmed_sha256):
         (*_scope_args(auth),request.request_id,auth.principal_id,request.target.memory_id,
          pin.governance_revision,pin.policy_revision,list(request.review_ids),request.model_dump_json(),
          pin.manifest_sha256,pin.inventory_sha256,pin.reviews_sha256,digest,event))
-    return _historical_receipt(cur.fetchone())
+    receipt=_historical_receipt(cur.fetchone())
+    return {**receipt,"type":"memory_disposition_bundle_consumption_staged",
+            "transaction_commit_authorized":False}
 
 
 def _receipt_parts_bundle(row):
