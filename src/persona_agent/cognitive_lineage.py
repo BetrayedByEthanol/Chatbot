@@ -34,11 +34,11 @@ def reflection_lineage_current_sql(alias: str="r") -> str:
 
     Missing, cyclic, cross-scope or overlong ancestry fails closed. A
     superseded ancestor can remain historical evidence, but an explicitly
-    rejected one cannot support a newly used derived interpretation.
+    rejected reflection (including the selected row itself) is not eligible.
     """
     if alias not in ("r","prior"):
         raise ValueError("invalid reflection alias")
-    return f"""({_direct_reflection_lineage_sql(alias)} AND (
+    return f"""({alias}.review_status<>'REJECTED' AND {_direct_reflection_lineage_sql(alias)} AND (
         {alias}.related_reflection_id IS NULL OR (
             EXISTS(SELECT 1 FROM cognitive_reflection_ancestry(
                 {alias}.user_id,{alias}.instance_id,{alias}.reflection_id) ca
