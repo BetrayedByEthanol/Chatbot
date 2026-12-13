@@ -61,6 +61,23 @@ BEGIN
             ARRAY[NEW.source_turn_id,NEW.approval_turn_id]);
         RETURN NULL;
     END IF;
+    IF TG_TABLE_NAME='conversation_tool_results' THEN
+        SELECT j.user_id,j.instance_id,ARRAY[j.turn_id] INTO uid,iid,ids
+            FROM conversation_tool_calls j WHERE j.operation_id=NEW.operation_id;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'tool result source lineage unavailable at commit';
+        END IF;
+        PERFORM require_unwithdrawn_owner_sources(uid,iid,ids);
+        RETURN NULL;
+    ELSIF TG_TABLE_NAME='procedure_agent_operation_results' THEN
+        SELECT j.user_id,j.instance_id,ARRAY[j.source_turn_id,j.approval_turn_id] INTO uid,iid,ids
+            FROM procedure_agent_operation_authorizations j WHERE j.operation_id=NEW.operation_id;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'procedure result source lineage unavailable at commit';
+        END IF;
+        PERFORM require_unwithdrawn_owner_sources(uid,iid,ids);
+        RETURN NULL;
+    END IF;
     uid:=NEW.user_id;
     iid:=NEW.instance_id;
     CASE TG_ARGV[0]
@@ -75,6 +92,10 @@ BEGIN
             RETURN NULL;
         END IF;
         ids:=ARRAY[NEW.source_turn_id];
+    WHEN 'RESPONSE' THEN
+        ids:=ARRAY[NEW.turn_id];
+    WHEN 'FOLLOWUP' THEN
+        ids:=ARRAY[NEW.turn_id,NEW.delivery_turn_id];
     WHEN 'RAW_RESPONSE' THEN
         IF NOT NEW.reusable THEN
             RETURN NULL;
@@ -138,6 +159,21 @@ END $$;
 
 -- Names sort after existing historical revision triggers in the same
 -- relation; preserve normal owner writes and short deferred lock windows.
+CREATE CONSTRAINT TRIGGER zz_withdrawn_owner_conversation_responses
+    AFTER INSERT ON conversation_responses DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION fence_withdrawn_owner_evidence('RESPONSE');
+CREATE CONSTRAINT TRIGGER zz_withdrawn_owner_conversation_assistant_followups
+    AFTER INSERT ON conversation_assistant_followups DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION fence_withdrawn_owner_evidence('FOLLOWUP');
+CREATE CONSTRAINT TRIGGER zz_withdrawn_owner_conversation_tool_results
+    AFTER INSERT ON conversation_tool_results DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION fence_withdrawn_owner_evidence('TOOL_RESULT');
+CREATE CONSTRAINT TRIGGER zz_withdrawn_owner_procedure_agent_operation_results
+    AFTER INSERT ON procedure_agent_operation_results DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION fence_withdrawn_owner_evidence('AGENT_RESULT');
+CREATE CONSTRAINT TRIGGER zz_withdrawn_owner_dialogue_referents
+    AFTER INSERT ON dialogue_referents DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION fence_withdrawn_owner_evidence('DIRECT');
 CREATE CONSTRAINT TRIGGER zz_withdrawn_owner_conversation_response_raw_lineage
     AFTER INSERT ON conversation_response_raw_lineage DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION fence_withdrawn_owner_evidence('RAW_RESPONSE');
@@ -321,7 +357,10 @@ BEGIN
                   AND o.version=NEW.final_version AND o.status=NEW.outcome AND o.effect_status='PREPARED'
                   AND o.effect_class IN ('NONE','READ_ONLY')
                   AND e.event_type=CASE NEW.outcome WHEN 'CANCELLED' THEN 'operation.cancelled.v1'
-                        ELSE 'operation.cancel_requested.v1' END)
+                        ELSE 'operation.cancel_requested.v1' END
+                  AND e.schema_version=1 AND e.trust_level='TRUSTED_PLATFORM'
+                  AND e.payload->>'operation_id'=NEW.object_id::text
+                  AND EXISTS(SELECT 1 FROM outbox ob WHERE ob.event_id=e.event_id))
             ELSE false END
     THEN
         RAISE EXCEPTION 'owner remediation receipt boundary or effect changed';
