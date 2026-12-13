@@ -142,3 +142,23 @@ def test_runtime_quarantine_blocks_application_and_workers_before_work(dsn,monke
     assert result["checkpoint_matches"] and not result["startup_authorized"]
     assert app.handle(req)=={"type":"error","code":"RESTORE_STARTUP_BLOCKED"}
     assert snapshot(dsn,uid)==before
+
+
+def test_unprepared_tombstone_cannot_be_certified(dsn):
+    from persona_agent.admin_configuration import LocalConfigurationAuthority
+    from test_p35_f7c3d5_memory_identity import setup,_RECORD_CLEAR,_REVISION_CLEAR
+    uid,iid=seed(dsn)
+    _,_,saved,_=setup(dsn,uid,iid)
+    auth=LocalConfigurationAuthority(uid,iid,uuid4())
+    with psycopg.connect(dsn,autocommit=True,row_factory=dict_row) as conn:
+        with conn.transaction(force_rollback=True):
+            conn.execute("ALTER TABLE memory_records DROP CONSTRAINT memory_records_tombstone_activation_disabled")
+            conn.execute("ALTER TABLE memory_revisions DROP CONSTRAINT memory_revisions_tombstone_activation_disabled")
+            conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+            conn.execute(_REVISION_CLEAR,(saved.memory_id,))
+            conn.execute(_RECORD_CLEAR,(saved.memory_id,))
+            with conn.cursor() as cur:
+                _,blockers=_post_snapshot(cur,auth)
+                assert "UNPREPARED_TOMBSTONE" in blockers
+                assert "TOMBSTONE_ACTIVATION_GUARDS_NOT_VERIFIED" in database_startup_blockers(cur)
+        assert startup_blockers(conn,full=True)==[]
