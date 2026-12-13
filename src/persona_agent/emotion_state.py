@@ -466,3 +466,35 @@ def read_emotion_state(
         affect_confidence=float(user_cue["confidence"]) if user_cue else None,
         affect_expires_at=user_cue["expires_at"] if user_cue else None,
     )
+
+def _reappraise_retention_projection(cur,user_id,instance_id,expected_version,*,apply=False):
+    """Owner-mediated bounded replay of eligible, originally applied cues.
+
+    Caller has checked scoped retention review and fresh confirmation. No
+    baseline, admission watermark, historical cue, or user-affect rewrite.
+    """
+    from .runtime import VersionConflict
+    cur.execute("""SELECT * FROM persona_emotion_state WHERE user_id=%s AND instance_id=%s"""
+                +(" FOR UPDATE NOWAIT" if apply else ""),(user_id,instance_id))
+    state=cur.fetchone()
+    if state is None or state["version"]!=expected_version:
+        raise VersionConflict("Emotion projection version changed")
+    fence=capture_historical_read_fence(cur,user_id,instance_id)
+    if projection_current(state,fence):
+        raise VersionConflict("Emotion projection already current")
+    rebuilt=effective_emotion_projection(cur,user_id,instance_id,state,fence,limit=256)
+    if rebuilt is None:
+        raise VersionConflict("Emotion reappraisal replay bound reached")
+    if apply:
+        require_historical_read_fence(cur,user_id,instance_id,fence)
+        cur.execute("""UPDATE persona_emotion_state SET version=version+1,
+            valence=%s,arousal=%s,engagement=%s,evidence_revision=%s,evidence_next_expiry=%s,
+            updated_at=clock_timestamp()
+            WHERE user_id=%s AND instance_id=%s AND version=%s""",
+            (rebuilt["valence"],rebuilt["arousal"],rebuilt["engagement"],fence.revision,
+             fence.next_expiry,user_id,instance_id,expected_version))
+        if cur.rowcount!=1:
+            raise VersionConflict("Emotion reappraisal lost version fence")
+    return {"previous_version":expected_version,"final_version":expected_version+1,
+            "historical_revision":fence.revision,"next_expiry":fence.next_expiry,
+            "outcome":"REAPPRAISED","owner_event_id":None}

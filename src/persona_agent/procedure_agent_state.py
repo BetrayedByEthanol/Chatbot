@@ -9,7 +9,7 @@ import json
 from time import monotonic_ns
 from uuid import UUID, uuid4
 
-from psycopg import Connection
+from psycopg import Connection,Error
 from psycopg.rows import dict_row
 
 from .contracts import TrustedActor
@@ -508,13 +508,29 @@ def _run_claimed_agent_step(connection,lease,executor,observation):
     if _settle_preempted_background_attempt(connection,lease):
         deferred()
         return lease
-    with connection.transaction():
-        staged=connection.execute(
-            """INSERT INTO procedure_agent_operation_results(
-                 operation_id,claim_generation,result_text
-               ) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING""",
-            (lease.operation_id,lease.claim_generation,result),
-        )
+    try:
+        with connection.transaction():
+            staged=connection.execute(
+                """INSERT INTO procedure_agent_operation_results(
+                     operation_id,claim_generation,result_text
+                   ) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING""",
+                (lease.operation_id,lease.claim_generation,result),
+            )
+    except Error as exc:
+        # The deferred owner fence can reject a result after the tool has
+        # returned. Do not retain it or make an unrelated DB failure look stale.
+        if exc.sqlstate!="P7501":
+            raise
+        deferred()
+        if not _settle_preempted_background_attempt(connection,lease):
+            try:
+                fail_operation(connection,lease,reason="procedure result source withdrawn")
+            except (VersionConflict,PermissionDenied,StaleOperation):
+                try:
+                    acknowledge_cancel(connection,lease)
+                except StaleOperation:
+                    pass
+        return lease
     observe(DiagnosticCode.TOOL_RESULT_STAGED,domain=DiagnosticDomain.TOOL,
             reason=DiagnosticReason.REPLAYED if staged.rowcount==0 else DiagnosticReason.COMPLETED)
     # P0 completion still enforces the exact live claim and owner versions.

@@ -312,12 +312,18 @@ def schedule_summary(
             revoked=staged is not None and staged["revoked_handover"]
             # A failed operation is terminal in P0. Never reuse its receipt:
             # only a deliberate retry can stage a *different* operation ID.
+            withdrawal_retry=False
+            if (not revoked and staged is not None and staged["operation_status"]=="CANCELLED"
+                    and retry_failed and staged["summary_id"] is None):
+                from .operation_control import withdrawal_cancelled_admission
+                withdrawal_retry=withdrawal_cancelled_admission(
+                    cur,actor.user_id,instance_id,staged["operation_id"])
             if not revoked and staged is not None and staged["operation_status"]=="FAILED":
                 if not retry_failed:
                     raise SummaryNotReady(
                         "summary operation failed; explicitly set retry_failed=True"
                     )
-            elif not revoked and staged is not None and staged["operation_status"] in (
+            elif not revoked and staged is not None and not withdrawal_retry and staged["operation_status"] in (
                 "CANCELLED","COMPLETED","BLOCKED","OUTCOME_UNKNOWN"
             ):
                 raise StaleSummary(
@@ -330,7 +336,7 @@ def schedule_summary(
             # No job, or an explicitly retried FAILED job: reserve a new
             # monotonic attempt while holding the conversation serialization
             # lock, protecting concurrent scheduling and worker recovery.
-            create_new=(revoked or staged is None or staged["operation_status"]=="FAILED")
+            create_new=(revoked or staged is None or withdrawal_retry or staged["operation_status"]=="FAILED")
             if create_new:
                 admission_origin=Origin.COGNITIVE if platform else Origin.USER
                 admission_attempt=(

@@ -170,11 +170,16 @@ def schedule_cognition(
             )
             existing=cur.fetchone()
             status=existing["operation_status"] if existing is not None else None
-            if status is not None and not (status=="FAILED" and retry_failed):
+            withdrawal_retry=False
+            if status=="CANCELLED" and retry_failed and existing["committed_at"] is None:
+                from .operation_control import withdrawal_cancelled_admission
+                withdrawal_retry=withdrawal_cancelled_admission(
+                    cur,actor.user_id,instance_id,existing["operation_id"])
+            if status is not None and not ((status=="FAILED" and retry_failed) or withdrawal_retry):
                 # P0 owns automatic RETRY_WAIT and terminal status. An
                 # ordinary scheduling tick never retries a FAILED operation.
                 return None
-            create_new=(existing is None or status=="FAILED")
+            create_new=(existing is None or status=="FAILED" or withdrawal_retry)
             if create_new:
                 if existing is None:
                     end=min(start+max_turns-1,
@@ -484,10 +489,11 @@ def commit_cognition(
                     " ".join(item.content.casefold().split()).encode("utf-8")
                 ).hexdigest()
                 cur.execute(
-                    """SELECT reflection_id FROM cognitive_reflections
-                       WHERE user_id=%s AND instance_id=%s AND kind=%s
-                         AND subject=%s AND content_fingerprint=%s
-                       ORDER BY created_at DESC,reflection_id LIMIT 1""",
+                    f"""SELECT prior.reflection_id FROM cognitive_reflections prior
+                       WHERE prior.user_id=%s AND prior.instance_id=%s AND prior.kind=%s
+                         AND prior.subject=%s AND prior.content_fingerprint=%s
+                         AND {reflection_lineage_current_sql("prior")}
+                       ORDER BY prior.created_at DESC,prior.reflection_id LIMIT 1""",
                     (lease.user_id,lease.instance_id,item.kind,item.subject,
                      fingerprint),
                 )

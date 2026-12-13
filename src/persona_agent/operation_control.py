@@ -1122,3 +1122,83 @@ def reap_stale_operations(connection: Connection, *, limit: int=100) -> int:
                     event_for(cursor,updated,"operation.recovered.v1",{"status":status})
                     processed+=1
     return processed
+
+def _invalidate_withdrawn_operation(cur,actor,instance_id,operation_id,memory_id,expected_version,*,apply=False):
+    """P0 safety cancellation for one known, non-dispatched dependent operation.
+
+    Trusted local remediation coordinator must check current reviewed scope
+    and confirmation first. This cannot cancel a Task, dispatch a tool,
+    resume an operation, or infer that an already running tool has stopped.
+    """
+    from .runtime import VersionConflict
+    from .summary_contracts import SUMMARY_OPERATION
+    from .cognitive_contracts import COGNITIVE_OPERATION
+    from .tool_contracts import SLOW_TOOL
+    from .memory_read_policy import capture_historical_read_fence,require_historical_read_fence
+    if type(actor) is not TrustedPlatformActor or actor.source_id!="retention.owner-remediation":
+        raise PermissionDenied("trusted P0 retention remediation required")
+    uid=actor.user_id
+    cur.execute("""SELECT operation_type,version,status,effect_class,effect_status
+        FROM operations WHERE user_id=%s AND instance_id=%s AND operation_id=%s"""
+        +(" FOR UPDATE NOWAIT" if apply else ""),(uid,instance_id,operation_id))
+    row=cur.fetchone()
+    if row is None:
+        raise PermissionDenied("operation outside remediation scope")
+    if (row["version"]!=expected_version or row["effect_class"] not in ("NONE","READ_ONLY")
+            or row["effect_status"]!="PREPARED" or row["status"] not in
+                ("QUEUED","RETRY_WAIT","SUSPENDED","RUNNING","SUSPEND_REQUESTED")):
+        raise VersionConflict("operation is not eligible for safe withdrawn-source cancellation")
+    # Independent target-specific proof, not inventory membership alone.
+    # Summary/Cognition jobs are cancellable only before committing their
+    # output. A later fresh job can rebuild from eligible inputs.
+    joins={
+        SUMMARY_OPERATION:("conversation_summary_jobs","j.summary_id IS NULL",
+            "j.conversation_id=w.conversation_id AND t.sequence BETWEEN j.start_sequence AND j.end_sequence"),
+        COGNITIVE_OPERATION:("cognitive_jobs","j.committed_at IS NULL",
+            "j.conversation_id=w.conversation_id AND t.sequence BETWEEN j.start_sequence AND j.end_sequence"),
+        SLOW_TOOL:("conversation_tool_calls","true","j.turn_id=w.source_turn_id"),
+        PROCEDURE_AGENT_OPERATION:("procedure_agent_operation_authorizations","j.state='AUTHORIZED'",
+            "(j.source_turn_id=w.source_turn_id OR j.approval_turn_id=w.source_turn_id)"),
+    }
+    spec=joins.get(row["operation_type"])
+    if spec is None:
+        raise VersionConflict("operation type has no reviewed withdrawal cancellation contract")
+    table,condition,link=spec
+    fence=capture_historical_read_fence(cur,uid,instance_id)
+    cur.execute(f"""SELECT EXISTS(SELECT 1 FROM {table} j JOIN memory_source_withdrawals w
+        ON w.user_id=j.user_id AND w.instance_id=j.instance_id
+        JOIN conversation_turns t ON t.user_id=w.user_id AND t.instance_id=w.instance_id
+            AND t.conversation_id=w.conversation_id AND t.turn_id=w.source_turn_id
+        WHERE j.user_id=%s AND j.instance_id=%s AND j.operation_id=%s AND w.memory_id=%s
+            AND ({condition}) AND ({link})) AS linked""",(uid,instance_id,operation_id,memory_id))
+    if not cur.fetchone()["linked"]:
+        raise VersionConflict("operation has no exact withdrawn target source")
+    outcome="CANCEL_REQUESTED" if row["status"] in ("RUNNING","SUSPEND_REQUESTED") else "CANCELLED"
+    event_id=None
+    if apply:
+        require_historical_read_fence(cur,uid,instance_id,fence)
+        status,event_id,version=_cancel_operation_in_transaction(cur,actor,instance_id,operation_id,expected_version)
+        if status.value!=outcome or version!=expected_version+1:
+            raise VersionConflict("P0 cancellation outcome changed")
+    return {"previous_version":expected_version,"final_version":expected_version+1,
+            "historical_revision":fence.revision,"next_expiry":fence.next_expiry,
+            "outcome":outcome,"owner_event_id":event_id}
+
+def withdrawal_cancelled_admission(cur,user_id,instance_id,operation_id):
+    """Existing producer retry may replace only a proven stopped safety attempt.
+
+    No retry of unrelated user cancellation, pending cancellation, dispatched
+    effect or terminal successful work. Used only on explicit owner retry.
+    """
+    from .memory_owner_remediation import _RECEIPTS,_parts
+    cur.execute(_RECEIPTS+""" JOIN operations o ON o.user_id=r.user_id AND o.instance_id=r.instance_id
+        AND o.operation_id=r.object_id
+        WHERE r.user_id=%s AND r.instance_id=%s AND r.object_id=%s AND r.owner='RUNTIME'
+          AND o.status='CANCELLED' AND o.effect_status='PREPARED' AND o.effect_class='NONE'
+          AND o.version>=r.final_version ORDER BY r.recorded_at DESC LIMIT 1""",
+        (user_id,instance_id,operation_id))
+    row=cur.fetchone()
+    if row is None:
+        return False
+    _parts(cur,row)
+    return True
