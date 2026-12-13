@@ -39,7 +39,11 @@ $$;
 -- an existing link would make known withdrawn ancestry look independent.
 CREATE FUNCTION protect_cognitive_reflection_parent() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF NEW.related_reflection_id IS DISTINCT FROM OLD.related_reflection_id THEN
+    IF (NEW.user_id,NEW.instance_id,NEW.reflection_id,NEW.related_reflection_id,
+        NEW.operation_id,NEW.conversation_id,NEW.evidence_turn_id)
+       IS DISTINCT FROM
+       (OLD.user_id,OLD.instance_id,OLD.reflection_id,OLD.related_reflection_id,
+        OLD.operation_id,OLD.conversation_id,OLD.evidence_turn_id) THEN
         RAISE EXCEPTION 'cognitive reflection ancestry is immutable';
     END IF;
     RETURN NEW;
@@ -72,6 +76,8 @@ BEGIN
         WHERE user_id=NEW.user_id AND instance_id=NEW.instance_id FOR SHARE;
     IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM cognitive_reflection_ancestry(NEW.user_id,NEW.instance_id,rid) a
         WHERE a.related_reflection_id IS NULL)
+        OR EXISTS(SELECT 1 FROM cognitive_reflection_ancestry(NEW.user_id,NEW.instance_id,rid) a
+            WHERE a.review_status='REJECTED')
         OR cognitive_reflection_withdrawn_dependency(NEW.user_id,NEW.instance_id,rid,NULL) THEN
         RAISE EXCEPTION 'withdrawn or incomplete transitive cognitive evidence' USING ERRCODE='P7501';
     END IF;
