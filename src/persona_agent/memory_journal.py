@@ -12,7 +12,7 @@ from .runtime import PermissionDenied,VersionConflict
 from .memory_journal_contracts import JournalDeliveryCounts,MemoryJournalHistory
 
 DELIVERY_LIMIT=256
-_STATUSES=("PENDING","CLAIMED","PROCESSED","RETRY_PENDING","DEFERRED","FAILED")
+_STATUSES=("PENDING","CLAIMED","PROCESSED","RETRY_PENDING","DEFERRED","FAILED","RETIRED")
 
 
 def _journal_history(cur,uid,iid,mid,eid):
@@ -20,6 +20,10 @@ def _journal_history(cur,uid,iid,mid,eid):
                           e.memory_replay_state AS replay_state,
                           e.memory_replay_disposition_ref AS disposition_ref,
                           e.memory_replay_target_id,
+                          e.memory_payload_state AS payload_state,
+                          e.memory_payload_disposition_ref AS payload_disposition_ref,
+                          memory_journal_payload_shape_matches(e.user_id,e.instance_id,%s,e.event_id)
+                            AS payload_shape_matches,
                           e.payload IS NOT NULL AS payload_present,
                           e.payload_ref IS NOT NULL AS payload_ref_present,
                           e.source_event_key IS NOT NULL AS source_event_key_present,
@@ -27,14 +31,15 @@ def _journal_history(cur,uid,iid,mid,eid):
                    FROM events e
                    WHERE e.user_id=%s AND e.instance_id=%s AND e.event_id=%s
                      AND memory_direct_journal_event(e.user_id,e.instance_id,%s,e.event_id)""",
-                (uid,iid,eid,mid))
+                (mid,uid,iid,eid,mid))
     event=cur.fetchone()
     if event is None:
         raise PermissionDenied("exact prepared Memory event unavailable")
     target=event.pop("memory_replay_target_id")
     if target is not None and target!=mid:
         raise PermissionDenied("event retirement belongs to another prepared identity")
-    cur.execute("""SELECT dispatched_at IS NOT NULL AS dispatched
+    cur.execute("""SELECT dispatched_at IS NOT NULL AS dispatched,
+                          retired_at IS NOT NULL AS retired,retirement_disposition_ref
                    FROM outbox WHERE event_id=%s LIMIT 2""",(eid,))
     outbox=cur.fetchall()
     if len(outbox)>1:
@@ -53,7 +58,9 @@ def _journal_history(cur,uid,iid,mid,eid):
                                          truncated=len(rows)>DELIVERY_LIMIT)
         return MemoryJournalHistory(user_id=uid,instance_id=iid,memory_id=mid,**event,
             outbox_state=("ABSENT" if not outbox else
-                          "DISPATCHED" if outbox[0]["dispatched"] else "PENDING"),
+                          "DISPATCHED" if outbox[0]["dispatched"] else
+                          "RETIRED" if outbox[0]["retired"] else "PENDING"),
+            outbox_disposition_ref=outbox[0]["retirement_disposition_ref"] if outbox else None,
             deliveries=deliveries)
     except ValidationError as exc:
         raise VersionConflict("journal history metadata inconsistent") from exc
