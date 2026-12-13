@@ -11,6 +11,8 @@ WORKERS=CORE_WORKERS+OPTIONAL_WORKERS
 
 
 def run(role,dsn,stop,*,model):
+    from .restore_startup import require_service_startup
+    require_service_startup(dsn)
     if role=="text":
         import psycopg
         from .operation_control import reap_stale_operations,reap_invalid_background_queue
