@@ -95,7 +95,8 @@ def _assess(cur,auth,change,*,write=False):
         WHERE user_id=%s AND instance_id=%s LIMIT 256) bounded""",_scope_args(auth))
     if cur.fetchone()["n"]>=256:
         raise VersionConflict("owner remediation receipt bound reached")
-    prep,assessment,epoch,grouped,uncertainties,sha,blockers=_snapshot(cur,auth,review,write=write)
+    prep,assessment,epoch,grouped,uncertainties,sha,blockers=_snapshot(cur,auth,review,write=write,
+        exclusive_history=change.owner=="COGNITION")
     _,policy_revision,policy_blockers=_policy_assessment(cur,auth,review.target.memory_id,
         policy_ref=prep["policy_ref"],request_recorded_at=prep["request_recorded_at"],expires_at=review.expires_at)
     blockers.extend(policy_blockers)
