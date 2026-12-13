@@ -41,7 +41,7 @@ def bundle_activation_guard(cur):
 def bundle_schema_evidence(cur):
     cur.execute("""SELECT c.conname,c.contype::text AS kind,c.convalidated,
         pg_get_constraintdef(c.oid) AS definition
-        FROM pg_constraint c WHERE c.conrelid=to_regclass(%s)
+        FROM pg_constraint c WHERE c.conrelid=to_regclass(%s) AND c.contype IN ('c','f','p','u')
         ORDER BY c.conname LIMIT 65""",(TABLE,))
     constraints=cur.fetchall()
     if (len(constraints)>64 or not any(c["kind"]=="p" for c in constraints)
