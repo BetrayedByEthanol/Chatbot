@@ -162,3 +162,21 @@ BEGIN
 END $$;
 CREATE TRIGGER exact_memory_bundle_consumption BEFORE INSERT ON memory_disposition_bundle_consumptions
     FOR EACH ROW EXECUTE FUNCTION fence_memory_bundle_consumption();
+
+-- Existing append triggers have already acquired the scope lock before
+-- these alphabetically later triggers run. Prevent later reuse of a
+-- consumed bundle identity or new reviews for its exact prepared target.
+CREATE FUNCTION fence_bundle_reserved_request() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS(SELECT 1 FROM memory_disposition_bundle_consumptions c
+        WHERE c.user_id=NEW.user_id AND c.instance_id=NEW.instance_id
+          AND (c.request_id=NEW.request_id OR
+               (TG_TABLE_NAME='memory_owner_disposition_authorizations' AND c.memory_id=NEW.memory_id))) THEN
+        RAISE EXCEPTION 'bundle consumption identity already reserved';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER z_bundle_reserved_governance_request BEFORE INSERT ON memory_retention_governance_revisions
+    FOR EACH ROW EXECUTE FUNCTION fence_bundle_reserved_request();
+CREATE TRIGGER z_bundle_reserved_owner_request BEFORE INSERT ON memory_owner_disposition_authorizations
+    FOR EACH ROW EXECUTE FUNCTION fence_bundle_reserved_request();
