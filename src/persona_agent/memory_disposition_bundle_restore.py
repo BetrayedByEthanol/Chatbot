@@ -98,6 +98,8 @@ def _checkpoint_bundle(cur,auth):
     rows=cur.fetchall()
     if len(rows)>256:
         raise VersionConflict("bundle consumption checkpoint row bound reached")
+    if rows and bundle_activation_guard(cur):
+        raise VersionConflict("bundle rows contradict the disabled activation guard")
     seen=set()
     targets=set()
     evidence=[]
@@ -109,6 +111,13 @@ def _checkpoint_bundle(cur,auth):
                 or row["trust_level"]!="TRUSTED_PLATFORM" or row["correlation_id"]!=row["request_id"]
                 or row["event_matches"] is not True):
             raise VersionConflict("bundle consumption historical identity inconsistent")
+        cur.execute("""SELECT 1 FROM memory_retention_governance_revisions
+            WHERE user_id=%s AND instance_id=%s AND request_id=%s
+            UNION ALL SELECT 1 FROM memory_owner_disposition_authorizations
+            WHERE user_id=%s AND instance_id=%s AND request_id=%s LIMIT 1""",
+            (*_scope_args(auth),request.request_id,*_scope_args(auth),request.request_id))
+        if cur.fetchone() is not None:
+            raise VersionConflict("bundle consumption request identity reused")
         owner=LocalConfigurationAuthority(auth.user_id,auth.instance_id,row["principal_id"])
         reviews=_reviews(cur,owner,request)
         keys=set()
