@@ -77,3 +77,98 @@ CREATE INDEX memory_disposition_target_idx ON memory_owner_disposition_authoriza
     (user_id,instance_id,memory_id,kind,object_id);
 CREATE TRIGGER immutable_memory_owner_disposition BEFORE UPDATE OR DELETE
     ON memory_owner_disposition_authorizations FOR EACH ROW EXECUTE FUNCTION protect_private_admin_evidence();
+
+-- Serialize even a direct insert against the same scope lock. This is a
+-- database consistency fence, not authentication of the operator or policy.
+CREATE FUNCTION fence_retention_governance_append() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    latest bigint;
+    prior_action text;
+    prior_memory uuid;
+BEGIN
+    IF current_setting('transaction_isolation')<>'read committed' THEN
+        RAISE EXCEPTION 'retention governance append requires read committed';
+    END IF;
+    PERFORM 1 FROM memory_retention_governance_scopes s
+        WHERE s.user_id=NEW.user_id AND s.instance_id=NEW.instance_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'retention governance scope unavailable';
+    END IF;
+    SELECT coalesce(max(revision),0) INTO latest FROM memory_retention_governance_revisions
+        WHERE user_id=NEW.user_id AND instance_id=NEW.instance_id;
+    IF NEW.revision<>latest+1 THEN
+        RAISE EXCEPTION 'retention governance revision changed';
+    END IF;
+    IF EXISTS(SELECT 1 FROM memory_owner_disposition_authorizations a
+              WHERE a.user_id=NEW.user_id AND a.instance_id=NEW.instance_id AND a.request_id=NEW.request_id) THEN
+        RAISE EXCEPTION 'retention governance request already reserved';
+    END IF;
+    IF NEW.hold_id IS NOT NULL THEN
+        IF NEW.command_json->>'hold_id' IS DISTINCT FROM NEW.hold_id::text
+           OR NEW.command_json->>'memory_id' IS DISTINCT FROM NEW.memory_id::text
+           OR (NEW.memory_id IS NOT NULL AND NOT EXISTS(
+                SELECT 1 FROM memory_records m WHERE m.user_id=NEW.user_id
+                  AND m.instance_id=NEW.instance_id AND m.memory_id=NEW.memory_id)) THEN
+            RAISE EXCEPTION 'retention hold identity unavailable';
+        END IF;
+        SELECT action,memory_id INTO prior_action,prior_memory
+            FROM memory_retention_governance_revisions
+            WHERE user_id=NEW.user_id AND instance_id=NEW.instance_id AND hold_id=NEW.hold_id
+            ORDER BY revision DESC LIMIT 1;
+        IF (NEW.action='PLACE_HOLD' AND prior_action IS NOT NULL)
+            OR (NEW.action='RELEASE_HOLD' AND
+                 (prior_action IS DISTINCT FROM 'PLACE_HOLD' OR prior_memory IS DISTINCT FROM NEW.memory_id)) THEN
+            RAISE EXCEPTION 'retention hold transition denied';
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER exact_retention_governance_append BEFORE INSERT ON memory_retention_governance_revisions
+    FOR EACH ROW EXECUTE FUNCTION fence_retention_governance_append();
+
+CREATE FUNCTION fence_owner_disposition_append() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    latest bigint;
+    latest_policy bigint;
+BEGIN
+    IF current_setting('transaction_isolation')<>'read committed' THEN
+        RAISE EXCEPTION 'owner review append requires read committed';
+    END IF;
+    PERFORM 1 FROM memory_retention_governance_scopes s
+        WHERE s.user_id=NEW.user_id AND s.instance_id=NEW.instance_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'retention governance scope unavailable';
+    END IF;
+    SELECT max(revision),max(revision) FILTER (WHERE action='SET_POLICY')
+        INTO latest,latest_policy FROM memory_retention_governance_revisions
+        WHERE user_id=NEW.user_id AND instance_id=NEW.instance_id;
+    IF latest IS DISTINCT FROM NEW.governance_revision
+        OR latest_policy IS DISTINCT FROM NEW.policy_revision
+        OR EXISTS(SELECT 1 FROM memory_retention_governance_revisions g
+             WHERE g.user_id=NEW.user_id AND g.instance_id=NEW.instance_id AND g.request_id=NEW.request_id)
+        OR EXISTS(SELECT 1 FROM (
+            SELECT DISTINCT ON (hold_id) action,memory_id
+            FROM memory_retention_governance_revisions
+            WHERE user_id=NEW.user_id AND instance_id=NEW.instance_id AND hold_id IS NOT NULL
+            ORDER BY hold_id,revision DESC
+        ) h WHERE h.action='PLACE_HOLD' AND (h.memory_id IS NULL OR h.memory_id=NEW.memory_id))
+        OR NOT EXISTS(SELECT 1 FROM memory_erasure_preparations p
+             JOIN memory_retention_governance_revisions g
+               ON g.user_id=p.user_id AND g.instance_id=p.instance_id AND g.revision=NEW.policy_revision
+             WHERE p.user_id=NEW.user_id AND p.instance_id=NEW.instance_id AND p.memory_id=NEW.memory_id
+               AND p.manifest_sha256=NEW.manifest_sha256
+               AND p.policy_ref::text=g.command_json->>'policy_ref'
+               AND g.command_json->>'mode'='ALLOW_EXACT_OWNER_REVIEW'
+               AND g.command_json->'hold_inventory_reviewed'='true'::jsonb
+               AND NEW.expires_at<=(g.command_json->>'valid_until')::timestamptz)
+    THEN
+        RAISE EXCEPTION 'owner review governance boundary changed';
+    END IF;
+    NEW.recorded_at=clock_timestamp();
+    IF NEW.expires_at<=NEW.recorded_at THEN
+        RAISE EXCEPTION 'owner review expired';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER exact_memory_owner_disposition_append BEFORE INSERT ON memory_owner_disposition_authorizations
+    FOR EACH ROW EXECUTE FUNCTION fence_owner_disposition_append();
