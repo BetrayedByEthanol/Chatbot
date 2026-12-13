@@ -47,7 +47,8 @@ class SetRetentionPolicy(GovernanceChange):
     @field_validator("valid_until",mode="before")
     @classmethod
     def timestamp_input(cls,value):
-        if not isinstance(value,(str,datetime)):
+        if (not isinstance(value,(str,datetime))
+                or (isinstance(value,str) and not any(c in value for c in ("T","t"," ")))):
             raise ValueError("explicit timezone-aware expiry required")
         return value
 
@@ -99,7 +100,8 @@ class OwnerDispositionReview(Contract):
     @field_validator("expires_at",mode="before")
     @classmethod
     def timestamp_input(cls,value):
-        if not isinstance(value,(str,datetime)):
+        if (not isinstance(value,(str,datetime))
+                or (isinstance(value,str) and not any(c in value for c in ("T","t"," ")))):
             raise ValueError("explicit timezone-aware expiry required")
         return value
 
