@@ -34,7 +34,7 @@ _TRIGGERS=(
     ("memory_revisions","immutable_content_free_memory_revision","protect_content_free_memory_identity"),
     ("command_receipts","immutable_retired_memory_receipt","protect_retired_memory_receipt"),
     ("memory_candidate_audit","immutable_memory_candidate_audit","protect_private_admin_evidence"),
-    ("memory_candidate_audit","validate_memory_candidate_audit","validate_memory_candidate_audit"),
+    ("memory_candidate_audit","exact_memory_candidate_audit","validate_memory_candidate_audit"),
     ("memory_candidate_identities","immutable_memory_candidate_identity","protect_private_admin_evidence"),
     ("memory_extraction_candidates","reserve_explicit_candidate_identity","reserve_memory_candidate_identity"),
     ("memory_model_candidates","reserve_model_candidate_identity","reserve_memory_candidate_identity"),
