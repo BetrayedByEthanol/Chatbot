@@ -110,9 +110,7 @@ def _object_evidence(cur,auth,change,assessment):
     return {"object":_public(row),"event":history.model_dump(mode="json")},blockers
 
 
-def _assess(cur,auth,change,*,write):
-    deadline=monotonic()+5
-    request=change.target
+def _assess_target(cur,auth,request,*,write,exclusive_history=False):
     uid,iid=_scope_args(auth)
     args=(uid,iid,request.memory_id,request.erasure_request_id,request.requested_version,
           request.preparation_request_id)
@@ -129,7 +127,8 @@ def _assess(cur,auth,change,*,write):
     # Lock order: governance scope, request, historical fence. Existing
     # owner writers already serialize against the historical watermark.
     cur.execute("""SELECT revision FROM historical_recall_revisions
-        WHERE user_id=%s AND instance_id=%s"""+(" FOR SHARE" if write else ""),args[:2])
+        WHERE user_id=%s AND instance_id=%s"""+(
+            " FOR UPDATE" if write and exclusive_history else " FOR SHARE" if write else ""),args[:2])
     row=cur.fetchone()
     if row is None:
         raise VersionConflict("historical revision unavailable")
@@ -162,6 +161,24 @@ def _assess(cur,auth,change,*,write):
         blockers.append("INCOMING_FOREIGN_KEY_CONTRACT_CHANGED")
     if not (_activation_guards(cur) and _audit_activation_guards(cur)):
         blockers.append("EXPECTED_ACTIVATION_GUARDS_NOT_VERIFIED")
+    return prep,assessment,blockers
+
+
+def _object_pin(change,assessment,epoch,policy_revision,evidence):
+    return OwnerDispositionPin(governance_revision=epoch,policy_revision=policy_revision,
+        manifest_sha256=assessment["manifest_sha256"],
+        object_sha256=metadata_digest({"domain":"memory.owner.object.v1","kind":change.kind,"evidence":evidence}))
+
+
+def _assess(cur,auth,change,*,write):
+    deadline=monotonic()+5
+    request=change.target
+    prep,assessment,blockers=_assess_target(cur,auth,request,write=write)
+    cur.execute("""SELECT 1 FROM memory_disposition_bundle_consumptions
+        WHERE user_id=%s AND instance_id=%s AND (memory_id=%s OR request_id=%s) LIMIT 1""",
+        (*_scope_args(auth),request.memory_id,change.request_id))
+    if cur.fetchone() is not None:
+        blockers.append("BUNDLE_CONSUMPTION_IDENTITY_RESERVED")
     epoch,policy_revision,policy_blockers=_policy_assessment(cur,auth,request.memory_id,
         policy_ref=prep["policy_ref"],request_recorded_at=prep["request_recorded_at"],expires_at=change.expires_at)
     blockers.extend(policy_blockers)
@@ -175,9 +192,7 @@ def _assess(cur,auth,change,*,write):
         raise VersionConflict("owner disposition review time bound reached")
     pin=None
     if not blockers:
-        pin=OwnerDispositionPin(governance_revision=epoch,policy_revision=policy_revision,
-            manifest_sha256=assessment["manifest_sha256"],
-            object_sha256=metadata_digest({"domain":"memory.owner.object.v1","kind":change.kind,"evidence":evidence}))
+        pin=_object_pin(change,assessment,epoch,policy_revision,evidence)
     return pin,sorted(set(blockers)),epoch
 
 
@@ -209,13 +224,18 @@ def _receipt_parts(row):
         raise VersionConflict("owner disposition evidence inconsistent") from exc
 
 
-def _receipt(row,epoch,*,replayed):
+def _receipt(cur,row,epoch,*,replayed):
     change,pin=_receipt_parts(row)
+    cur.execute("""SELECT request_id FROM memory_disposition_bundle_consumptions
+        WHERE user_id=%s AND instance_id=%s AND memory_id=%s AND %s=ANY(review_ids)""",
+        (row["user_id"],row["instance_id"],row["memory_id"],row["request_id"]))
+    consumption=cur.fetchone()
     return {"type":"memory_owner_disposition_receipt",
         **_public({k:v for k,v in row.items() if k!="command_json"}),
         "change":change.model_dump(mode="json"),"pin":pin.model_dump(mode="json"),
         "current_governance_revision":epoch,"historical_only":True,"replayed":replayed,
-        "review_recorded":True,"consumed":False,**FLAGS}
+        "review_recorded":True,"consumed":consumption is not None,
+        "consumption_bundle_id":str(consumption["request_id"]) if consumption else None,**FLAGS}
 
 
 def preview_owner_disposition(connection,auth,change):
@@ -249,7 +269,7 @@ def apply_owner_disposition(connection,auth,change,*,confirmed_sha256):
                 _confirm(prior["approval_sha256"],confirmed_sha256)
                 # A replay returns historical evidence even after hold,
                 # expiry or revocation; it is never new authorization.
-                return _receipt(prior,_current_revision(cur,auth),replayed=True)
+                return _receipt(cur,prior,_current_revision(cur,auth),replayed=True)
             cur.execute("""SELECT 1 FROM memory_retention_governance_revisions
                            WHERE user_id=%s AND instance_id=%s AND request_id=%s""",
                         (*_scope_args(auth),change.request_id))
@@ -273,7 +293,7 @@ def apply_owner_disposition(connection,auth,change,*,confirmed_sha256):
                 (*_scope_args(auth),change.request_id,auth.principal_id,change.target.memory_id,
                  epoch,pin.policy_revision,change.kind,change.object_id,change.model_dump_json(),
                  pin.manifest_sha256,pin.object_sha256,digest,change.expires_at,event))
-            return _receipt(cur.fetchone(),epoch,replayed=False)
+            return _receipt(cur,cur.fetchone(),epoch,replayed=False)
     except UniqueViolation as exc:
         raise IdempotencyConflict("owner disposition request already committed") from exc
     except (CheckViolation,LockNotAvailable,DeadlockDetected,QueryCanceled) as exc:
@@ -291,10 +311,13 @@ def read_owner_disposition(connection,auth,request_id,*,check_current=False):
             row=_prior(cur,auth,request_id)
             if row is None:
                 raise PermissionDenied("owner disposition receipt unavailable")
-            result=_receipt(row,_current_revision(cur,auth),replayed=False)
+            result=_receipt(cur,row,_current_revision(cur,auth),replayed=False)
             if check_current:
                 change,saved_pin=_receipt_parts(row)
-                if result["current_governance_revision"]!=saved_pin.governance_revision:
+                if result["consumed"]:
+                    blockers=["OWNER_REVIEW_ALREADY_CONSUMED"]
+                    matches=False
+                elif result["current_governance_revision"]!=saved_pin.governance_revision:
                     blockers=["GOVERNANCE_REVISION_CHANGED"]
                     matches=False
                 elif _now(cur)>=change.expires_at:

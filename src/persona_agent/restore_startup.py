@@ -36,6 +36,9 @@ def database_startup_blockers(cur):
     row=cur.fetchone()
     if not row["registry_present"] or not row["governance_present"] or not row["origin_role"]:
         blockers.append("RETENTION_SCHEMA_NOT_VERIFIED")
+    from .memory_disposition_bundle_restore import bundle_activation_guard
+    if not bundle_activation_guard(cur):
+        blockers.append("BUNDLE_CONSUMPTION_ACTIVATION_GUARD_NOT_VERIFIED")
     return blockers
 
 
@@ -66,6 +69,11 @@ def startup_blockers(connection,*,env=None,full=False):
                     governance_schema_evidence(cur)
                 except VersionConflict:
                     blockers.append("RETENTION_GOVERNANCE_SCHEMA_NOT_VERIFIED")
+                from .memory_disposition_bundle_restore import bundle_schema_evidence
+                try:
+                    bundle_schema_evidence(cur)
+                except VersionConflict:
+                    blockers.append("RETENTION_BUNDLE_SCHEMA_NOT_VERIFIED")
             return blockers
     except Exception:
         # Never disclose SQL, connection strings or private restored data.
