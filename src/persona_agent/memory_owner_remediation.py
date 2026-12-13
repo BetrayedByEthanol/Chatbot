@@ -12,6 +12,7 @@ from .memory_cross_owner import _snapshot,_coverage,_prior as _review_prior,_par
 from .memory_owner_remediation_contracts import OwnerRemediationRequest
 from .retention_governance import _begin,_scope_args,_policy_assessment,_confirm,_event,_now
 from .runtime import PermissionDenied,VersionConflict,IdempotencyConflict
+from .conversation_contracts import StaleHistoricalContext
 
 EVENT="memory.owner.remediation.recorded.v1"
 # Only these owner-specific actions are admitted. No caller-supplied SQL.
@@ -224,7 +225,7 @@ def apply_owner_remediation(connection,auth,change,*,confirmed_sha256):
             return _receipt(cur,_prior(cur,auth,change.request_id),replayed=False)
     except UniqueViolation as exc:
         raise IdempotencyConflict("owner remediation already recorded") from exc
-    except (LockNotAvailable,DeadlockDetected,QueryCanceled,CheckViolation,RaiseException) as exc:
+    except (LockNotAvailable,DeadlockDetected,QueryCanceled,CheckViolation,RaiseException,StaleHistoricalContext) as exc:
         raise VersionConflict("owner remediation unavailable; reload") from exc
 
 
