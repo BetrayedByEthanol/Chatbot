@@ -121,6 +121,11 @@ BEGIN
             RAISE EXCEPTION 'retention hold transition denied';
         END IF;
     END IF;
+    NEW.recorded_at=clock_timestamp();
+    IF NEW.action='SET_POLICY' AND
+        ((NEW.command_json->>'valid_until')::timestamptz>NEW.recorded_at) IS NOT TRUE THEN
+        RAISE EXCEPTION 'retention policy expiry invalid';
+    END IF;
     RETURN NEW;
 END $$;
 CREATE TRIGGER exact_retention_governance_append BEFORE INSERT ON memory_retention_governance_revisions
@@ -152,14 +157,38 @@ BEGIN
             WHERE user_id=NEW.user_id AND instance_id=NEW.instance_id AND hold_id IS NOT NULL
             ORDER BY hold_id,revision DESC
         ) h WHERE h.action='PLACE_HOLD' AND (h.memory_id IS NULL OR h.memory_id=NEW.memory_id))
+        OR EXISTS(SELECT 1 FROM memory_retention_governance_revisions h
+             WHERE h.user_id=NEW.user_id AND h.instance_id=NEW.instance_id
+               AND h.hold_id IS NOT NULL AND h.revision>NEW.policy_revision
+               AND (h.memory_id IS NULL OR h.memory_id=NEW.memory_id))
         OR NOT EXISTS(SELECT 1 FROM memory_erasure_preparations p
+             JOIN memory_erasure_requests e ON e.user_id=p.user_id AND e.instance_id=p.instance_id
+               AND e.memory_id=p.memory_id AND e.request_id=p.erasure_request_id
+               AND e.requested_version=p.requested_version
+             JOIN historical_recall_revisions h ON h.user_id=p.user_id AND h.instance_id=p.instance_id
              JOIN memory_retention_governance_revisions g
                ON g.user_id=p.user_id AND g.instance_id=p.instance_id AND g.revision=NEW.policy_revision
              WHERE p.user_id=NEW.user_id AND p.instance_id=NEW.instance_id AND p.memory_id=NEW.memory_id
+               AND e.status='PENDING_RETENTION_REVIEW'
                AND p.manifest_sha256=NEW.manifest_sha256
+               AND p.request_id::text=NEW.command_json->'target'->>'preparation_request_id'
+               AND p.erasure_request_id::text=NEW.command_json->'target'->>'erasure_request_id'
+               AND p.requested_version::text=NEW.command_json->'target'->>'requested_version'
+               AND p.review_revision::text=NEW.command_json->'target'->>'expected_review_revision'
+               AND p.review_revision=(SELECT max(r.review_revision) FROM memory_retention_reviews r
+                   WHERE r.user_id=p.user_id AND r.instance_id=p.instance_id AND r.memory_id=p.memory_id)
+               AND h.revision::text=NEW.command_json->'target'->>'expected_historical_revision'
+               AND h.revision>=p.fence_revision
                AND p.policy_ref::text=g.command_json->>'policy_ref'
                AND g.command_json->>'mode'='ALLOW_EXACT_OWNER_REVIEW'
                AND g.command_json->'hold_inventory_reviewed'='true'::jsonb
+               AND (g.command_json->'residual_metadata') @> '{
+                   "idempotency_keys":"RETAIN_REVIEWED","source_event_keys":"RETAIN_REVIEWED",
+                   "source_labels":"RETAIN_REVIEWED","delivery_diagnostics":"RETAIN_REVIEWED",
+                   "consumer_identifiers":"RETAIN_REVIEWED","opaque_identity_reservations":"RETAIN_REVIEWED",
+                   "request_fingerprints":"CLEAR_ON_REVIEWED_RETIREMENT"}'::jsonb
+               AND extract(epoch FROM clock_timestamp()-e.recorded_at)>=
+                   (g.command_json->>'minimum_request_age_seconds')::integer
                AND NEW.expires_at<=(g.command_json->>'valid_until')::timestamptz)
     THEN
         RAISE EXCEPTION 'owner review governance boundary changed';
