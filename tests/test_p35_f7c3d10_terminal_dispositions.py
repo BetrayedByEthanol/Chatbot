@@ -39,6 +39,8 @@ def test_reviewed_payload_and_terminal_disposition_guards(dsn,monkeypatch):
     assert original.replay_state=="LIVE" and original.payload_state=="PRESENT"
     assert original.payload_shape_matches and original.payload_present
     assert call(dsn,read_memory_journal_history,auth,mid,source.event_id).payload_shape_matches
+    with pytest.raises(PermissionDenied):
+        call(dsn,read_memory_journal_history,auth,mid,eid,delivery_id=uuid4())
     before=snapshot(dsn,uid)
     with psycopg.connect(dsn,autocommit=True,row_factory=dict_row) as conn:
         with conn.transaction(force_rollback=True):
