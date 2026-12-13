@@ -167,7 +167,7 @@ def test_reviewed_payload_and_terminal_disposition_guards(dsn,monkeypatch):
                                 (later,)).fetchone()["dispatched_at"] is not None
             with conn.cursor() as cur:
                 final=_journal_history(cur,uid,iid,mid,eid)
-            assert final.deliveries.retired==4 and final.deliveries.processed==1
+            assert final.deliveries.retired==4 and final.deliveries.processed==original.deliveries.processed+1
             assert final.outbox_state=="RETIRED" and final.outbox_disposition_ref==outbox_ref
             assert conn.execute("SELECT dispatched_at FROM outbox WHERE event_id=%s",
                                 (eid,)).fetchone()["dispatched_at"] is None
