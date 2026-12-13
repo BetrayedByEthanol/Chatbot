@@ -100,6 +100,7 @@ def dispatch_outbox(connection: Connection, *, limit: int = 100) -> int:
                 SELECT o.outbox_id, o.event_id, e.event_type
                 FROM outbox o JOIN events e ON e.event_id = o.event_id
                 WHERE o.dispatched_at IS NULL
+                  AND e.memory_replay_state = 'LIVE'
                   AND NOT EXISTS (
                       SELECT 1
                       FROM outbox prior_o
@@ -164,6 +165,7 @@ def claim_delivery(
                 FROM event_deliveries d
                 JOIN events e ON e.event_id = d.event_id
                 WHERE d.consumer_id = %s
+                  AND e.memory_replay_state = 'LIVE'
                   AND (
                       (d.status IN ('PENDING', 'RETRY_PENDING')
                        AND d.eligible_at <= clock_timestamp())
@@ -257,13 +259,14 @@ def process_delivery(
                        e.payload, e.payload_ref
                 FROM event_deliveries d
                 JOIN events e ON e.event_id = d.event_id
-                WHERE d.delivery_id = %s
+                WHERE d.delivery_id = %s AND e.memory_replay_state = 'LIVE'
+                FOR SHARE OF e
                 """,
                 (lease.delivery_id,),
             )
             payload = cursor.fetchone()
             if payload is None:
-                raise StaleDelivery("event for delivery no longer exists")
+                raise StaleDelivery("event for delivery no longer replay eligible")
             envelope = EventEnvelope(**payload)
             handler(cursor, envelope)
             cursor.execute(
@@ -343,6 +346,8 @@ def resume_deferred(connection: Connection, *, consumer_id: str, delivery_id: UU
             SET status = 'PENDING', eligible_at = clock_timestamp(),
                 updated_at = clock_timestamp()
             WHERE delivery_id = %s AND consumer_id = %s AND status = 'DEFERRED'
+              AND EXISTS (SELECT 1 FROM events e WHERE e.event_id=event_deliveries.event_id
+                          AND e.memory_replay_state='LIVE')
             RETURNING delivery_id
             """,
             (delivery_id, consumer_id),
@@ -362,6 +367,8 @@ def reap_expired_claims(connection: Connection, *, limit: int = 100) -> int:
                 WITH expired AS (
                     SELECT delivery_id FROM event_deliveries
                     WHERE status = 'CLAIMED' AND lease_until <= clock_timestamp()
+                      AND EXISTS (SELECT 1 FROM events e WHERE e.event_id=event_deliveries.event_id
+                                  AND e.memory_replay_state='LIVE')
                     ORDER BY lease_until, delivery_id
                     LIMIT %s FOR UPDATE SKIP LOCKED
                 )
@@ -426,6 +433,7 @@ def backfill_subscription(
                 SELECT e.event_id FROM events e
                 WHERE e.user_id = %s AND e.instance_id = %s
                   AND e.event_type = %s
+                  AND e.memory_replay_state = 'LIVE'
                   AND e.stream_sequence > %s
                   AND NOT EXISTS (
                       SELECT 1 FROM event_deliveries d

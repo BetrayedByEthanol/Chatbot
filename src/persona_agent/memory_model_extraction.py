@@ -121,7 +121,7 @@ def _read_source_locked(cur,lease) -> tuple[dict,dict]:
                   d.claim_generation,d.lease_until,
                   clock_timestamp() AS db_now
            FROM event_deliveries d JOIN events e ON e.event_id=d.event_id
-           WHERE d.delivery_id=%s""",(lease.delivery_id,),
+           WHERE d.delivery_id=%s AND e.memory_replay_state='LIVE'""",(lease.delivery_id,),
     )
     event=cur.fetchone()
     if (event is None or event["event_id"]!=lease.event_id
@@ -277,6 +277,7 @@ def _resume_ready_model_deliveries(
                 AND t.user_id=e.user_id AND t.instance_id=e.instance_id
                JOIN persona_selection p ON p.user_id=e.user_id
                WHERE d.consumer_id=%s AND d.status='DEFERRED'
+                 AND e.memory_replay_state='LIVE'
                  AND e.event_type=%s
                  AND (t.status IN ('RESPONDED','SUPERSEDED')
                       OR NOT source_not_withdrawn(t.user_id,t.instance_id,t.turn_id))

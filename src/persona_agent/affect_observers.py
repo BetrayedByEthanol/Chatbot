@@ -107,6 +107,7 @@ def _resume_selected(connection:Connection,consumer:str,limit:int)->None:
                JOIN events e ON e.event_id=d.event_id
                JOIN persona_selection p ON p.user_id=e.user_id
                WHERE d.consumer_id=%s AND d.status='DEFERRED'
+                 AND e.memory_replay_state='LIVE'
                  AND p.instance_id=e.instance_id
                  AND p.mode IN ('FOREGROUND','BACKGROUND')
                ORDER BY e.recorded_at,d.delivery_id LIMIT %s""",
