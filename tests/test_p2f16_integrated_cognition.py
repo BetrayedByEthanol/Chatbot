@@ -180,7 +180,7 @@ def test_cross_session_forecast_projection_recovery_intention_and_source_correct
             assert conn.execute("SELECT count(*) FROM goal_records WHERE user_id=%s",(user,)).fetchone()==(0,)
 
 
-def test_repeated_cross_session_interpretation_is_not_corroboration_and_stale_link_is_masked(dsn):
+def test_repeated_cross_session_interpretation_is_not_corroboration_and_stale_ancestry_is_excluded(dsn):
     user,instance,_=seed(dsn)
     with available_cognitive_slots(dsn,user,instance,1):
         from test_phase2_cognition import FixedCognition
@@ -197,14 +197,26 @@ def test_repeated_cross_session_interpretation_is_not_corroboration_and_stale_li
         assert new["epistemic_status"]==old["epistemic_status"]=="MODEL_INTERPRETED"
         assert call(dsn,read_expectation,actor(user),instance,"daily walk") is None
         invalidate(dsn,user,instance,saved,"RETRACT")
-        surviving,=call(dsn,list_cognitive_proposals,actor(user),instance)
-        assert surviving["reflection_id"]==new["reflection_id"]
-        assert surviving["related_reflection_id"] is None
+        # F7c3d17 conservatively treats a recorded repeat link as a
+        # dependency. Masking the link alone would silently make the
+        # existing derived interpretation look independent.
+        assert call(dsn,list_cognitive_proposals,actor(user),instance)==()
         with psycopg.connect(dsn,autocommit=True) as conn:
             assert conn.execute("SELECT related_reflection_id FROM cognitive_reflections WHERE reflection_id=%s",
                                 (new["reflection_id"],)).fetchone()==(old["reflection_id"],)
             assert conn.execute("SELECT count(*) FROM memory_records WHERE user_id=%s AND record_status='ACTIVE'",
                                 (user,)).fetchone()==(0,)
+        # A genuinely new eligible pass may propose the same interpretation
+        # without inheriting the invalidated chain or boosting confidence.
+        _,third,lease=stage(dsn,user,instance,"Garden progress was considered anew.")
+        committed=call(dsn,run_cognition,lease,FixedCognition(intention=False))
+        assert committed.reflection_count==1 and not committed.replayed
+        fresh,=call(dsn,list_cognitive_proposals,actor(user),instance)
+        assert fresh["reflection_id"] not in (old["reflection_id"],new["reflection_id"])
+        assert fresh["related_reflection_id"] is None
+        assert fresh["evidence_turn_id"]==third[0].turn_id
+        assert fresh["confidence"]==old["confidence"]
+        assert fresh["epistemic_status"]=="MODEL_INTERPRETED"
 
 
 def test_session_review_neutral_ending_and_pending_range(dsn):
