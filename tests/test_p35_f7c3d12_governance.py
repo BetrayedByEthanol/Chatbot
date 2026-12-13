@@ -173,6 +173,24 @@ def test_effective_policy_hold_expiry_and_exact_owner_reviews(dsn):
     assert code==3 and not body["checkpoint_matches"],err
     code,body,err=cli(dsn,auth,["retention-governance-show"])
     assert code==0 and body["governance_revision"]==6,err
+    exact_hold=PlaceRetentionHold(action="PLACE_HOLD",request_id=uuid4(),expected_revision=6,
+                                  hold_id=uuid4(),memory_id=mid,basis_ref=uuid4())
+    record(dsn,auth,exact_hold)
+    assert "ACTIVE_RETENTION_HOLD" in call(dsn,preview_owner_disposition,auth,review(epoch=7))["blockers"]
+    record(dsn,auth,ReleaseRetentionHold(action="RELEASE_HOLD",request_id=uuid4(),expected_revision=7,
+        hold_id=exact_hold.hold_id,memory_id=mid,basis_ref=uuid4()))
+    reuse=exact_hold.model_copy(update={"request_id":uuid4(),"expected_revision":8})
+    assert "HOLD_IDENTITY_ALREADY_RESERVED" in call(dsn,preview_governance_change,auth,reuse)["blockers"]
+    different_policy=policy.model_copy(update={"request_id":uuid4(),"expected_revision":8,
+        "policy_ref":uuid4(),"hold_inventory_reviewed":False})
+    record(dsn,auth,different_policy)
+    blockers=call(dsn,preview_owner_disposition,auth,review(epoch=9))["blockers"]
+    assert {"PREPARED_POLICY_REFERENCE_CHANGED","HOLD_INVENTORY_NOT_REVIEWED"}<=set(blockers)
+    # Both original owner and journal activation guards remain enforced.
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with pytest.raises(psycopg.Error):
+            conn.execute("UPDATE memory_retention_governance_revisions SET recorded_at=clock_timestamp() WHERE request_id=%s",
+                         (policy.request_id,))
 
 
 def test_concurrent_governance_revisions_and_targeted_scope(dsn):
