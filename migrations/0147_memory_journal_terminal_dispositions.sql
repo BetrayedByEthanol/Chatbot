@@ -127,8 +127,9 @@ ALTER TABLE outbox
 -- Each disposition must bind an existing exact retired event. A distinct
 -- opaque reference is not itself proof of an approved policy or owner.
 CREATE FUNCTION require_retired_journal_event(eid uuid,ref uuid) RETURNS void LANGUAGE plpgsql AS $$
-DECLARE state text;
-DECLARE event_ref uuid;
+DECLARE
+    state text;
+    event_ref uuid;
 BEGIN
     SELECT memory_replay_state,memory_replay_disposition_ref INTO state,event_ref
         FROM events WHERE event_id=eid FOR SHARE;
