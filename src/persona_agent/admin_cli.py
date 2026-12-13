@@ -56,6 +56,21 @@ def build_parser():
     source_apply.add_argument("--confirm",required=True)
     source_receipt=sub.add_parser("source-withdrawal-receipt",help="read exact historical source withdrawal receipt")
     source_receipt.add_argument("--request",required=True,type=_uuid)
+    sub.add_parser("retention-governance-show",help="read scoped effective policy and active holds")
+    sub.add_parser("retention-governance-preview",help="preview exact policy, hold or invalidation command")
+    governance_apply=sub.add_parser("retention-governance-apply",help="record confirmed governance revision")
+    governance_apply.add_argument("--confirm",required=True)
+    governance_receipt=sub.add_parser("retention-governance-receipt",help="read exact historical governance receipt")
+    governance_receipt.add_argument("--request",required=True,type=_uuid)
+    sub.add_parser("memory-owner-disposition-preview",help="preview exact prepared owner-object review")
+    owner_apply=sub.add_parser("memory-owner-disposition-apply",help="record confirmed owner review; no execution")
+    owner_apply.add_argument("--confirm",required=True)
+    for action in ("memory-owner-disposition-receipt","memory-owner-disposition-check"):
+        owner=sub.add_parser(action,help="read historical owner review or compare it to current state")
+        owner.add_argument("--request",required=True,type=_uuid)
+    sub.add_parser("memory-governance-checkpoint",help="capture independent governance restoration pin")
+    governance_verify=sub.add_parser("memory-governance-verify",help="compare restored governance against external digest")
+    governance_verify.add_argument("--expected-sha256",required=True)
     sub.add_parser("retention-preview",help="preview exact retention review JSON on stdin (no deletion)")
     retention_apply=sub.add_parser("retention-apply",help="record confirmed review; request remains pending")
     retention_apply.add_argument("--confirm",required=True)
@@ -107,6 +122,14 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             if len(raw.encode("utf-8"))>262144:
                 raise ValueError("configuration exceeds bound")
             change=CHANGE.validate_json(raw)
+        elif args.action in ("retention-governance-preview","retention-governance-apply",
+                             "memory-owner-disposition-preview","memory-owner-disposition-apply"):
+            from .retention_governance_contracts import GOVERNANCE_CHANGE,OwnerDispositionReview
+            raw=source.read(32769)
+            if len(raw.encode("utf-8"))>32768:
+                raise ValueError("retention governance command exceeds bound")
+            change=(GOVERNANCE_CHANGE.validate_json(raw) if args.action.startswith("retention-governance-")
+                    else OwnerDispositionReview.model_validate_json(raw))
         elif args.action in ("retention-preview","retention-apply"):
             from .retention_contracts import RetentionReview
             raw=source.read(16385)
@@ -156,7 +179,8 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             if args.action not in ("memory-restore-checkpoint","memory-restore-verify",
                     "memory-post-restore-checkpoint","memory-post-restore-verify",
                     "memory-identity","memory-write-receipt","memory-candidate-history",
-                    "memory-journal-history"):
+                    "memory-journal-history","retention-governance-show","retention-governance-receipt",
+                    "memory-owner-disposition-receipt","memory-governance-checkpoint","memory-governance-verify"):
                 from .restore_startup import startup_blockers
                 if startup_blockers(conn,env=env):
                     errors.write("Restore startup blocked; only offline restoration metadata available.\n")
@@ -207,6 +231,31 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
                 result=(capture_post_activation_checkpoint(conn,authority)
                         if args.action=="memory-post-restore-checkpoint" else
                         verify_post_activation_checkpoint(conn,authority,change,expected_sha256=args.expected_sha256))
+            elif args.action.startswith("retention-governance-"):
+                from .retention_governance import (read_effective_governance,preview_governance_change,
+                    apply_governance_change,read_governance_receipt)
+                if args.action=="retention-governance-show":
+                    result=read_effective_governance(conn,authority)
+                elif args.action=="retention-governance-preview":
+                    result=preview_governance_change(conn,authority,change)
+                elif args.action=="retention-governance-apply":
+                    result=apply_governance_change(conn,authority,change,confirmed_sha256=args.confirm)
+                else:
+                    result=read_governance_receipt(conn,authority,args.request)
+            elif args.action.startswith("memory-owner-disposition-"):
+                from .memory_owner_disposition import (preview_owner_disposition,apply_owner_disposition,
+                    read_owner_disposition)
+                if args.action=="memory-owner-disposition-preview":
+                    result=preview_owner_disposition(conn,authority,change)
+                elif args.action=="memory-owner-disposition-apply":
+                    result=apply_owner_disposition(conn,authority,change,confirmed_sha256=args.confirm)
+                else:
+                    result=read_owner_disposition(conn,authority,args.request,
+                        check_current=args.action=="memory-owner-disposition-check")
+            elif args.action in ("memory-governance-checkpoint","memory-governance-verify"):
+                from .retention_governance_restore import capture_governance_checkpoint
+                result=capture_governance_checkpoint(conn,authority,expected_sha256=(
+                    args.expected_sha256 if args.action=="memory-governance-verify" else None))
             elif args.action=="memory-removal-preview":
                 from .memory_removal import preview_memory_removal_transaction
                 result=preview_memory_removal_transaction(conn,authority,change)
@@ -252,7 +301,10 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
         _write(result,"json",output)
         # Preserve structured drift evidence, but an offline restore check
         # must not signal shell success on a mismatch.
-        if args.action in ("memory-restore-verify","memory-post-restore-verify") and result.get("checkpoint_matches") is not True:
+        if args.action in ("memory-restore-verify","memory-post-restore-verify",
+                           "memory-governance-verify") and result.get("checkpoint_matches") is not True:
+            return 3
+        if args.action=="memory-owner-disposition-check" and result.get("review_matches_current") is not True:
             return 3
         return 0
     except PermissionDenied:
