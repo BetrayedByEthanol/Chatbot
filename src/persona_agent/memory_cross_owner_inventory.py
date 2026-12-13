@@ -257,21 +257,13 @@ _SURFACES=(
 # Count-only uncertainties intentionally exclude sensitive key identities.
 # Even zero observed rows cannot establish dependency closure.
 _COUNTS=(
-    ("MEMORY","semantic_duplicates_unsearched","memory_records","a.memory_id<>%(mid)s AND "+_SLOT),
+    ("MEMORY","other_same_slot_records_not_semantic_search","memory_records","a.memory_id<>%(mid)s AND "+_SLOT),
     ("CONVERSATION","broad_or_legacy_response_lineage","conversation_response_lineage","a.historical_revision IS NOT NULL OR a.legacy_unbound"),
     ("CONVERSATION","legacy_raw_lineage","conversation_response_raw_lineage","a.legacy_unbound"),
     ("RELATIONSHIP","preference_slots_without_opaque_id","relationship_preferences",_TURN),
     ("RUNTIME","scope_pending_operations_not_attributed","operations",
         "a.status IN ('QUEUED','RUNNING','RETRY_WAIT','SUSPEND_REQUESTED','SUSPENDED','CANCEL_REQUESTED')"),
 )
-# Bounded count subqueries and per-surface lookahead, in one snapshot.
-_SQL=_CTES+" SELECT * FROM ("+" UNION ALL ".join(
-    "("+q+" LIMIT 257)" for q in _SURFACES)+") x ORDER BY surface,object_id,revision,related_id LIMIT 257"
-_COUNTS_SQL=_CTES+" SELECT * FROM ("+" UNION ALL ".join(
-    f"""SELECT '{owner}' AS owner,'{name}' AS uncertainty,count(*) AS observed FROM (
-        SELECT 1 FROM {table} a WHERE {_SCOPE} AND ({condition}) LIMIT 257) c"""
-    for owner,name,table,condition in _COUNTS)+") x ORDER BY owner,uncertainty"
-
 # Fixed residual obligations are not observed copies and cannot be waived
 # by a zero count, review receipt, or no-copy operator attestation.
 UNRESOLVED={
