@@ -7,8 +7,8 @@ from .memory_restore_contracts import RESTORE_SURFACES,ROW_LIMIT,Digest,metadata
 
 POST_RESTORE_SURFACES=RESTORE_SURFACES+(
     "candidate_identity_reservations","candidate_decision_archives",
-    "prepared_memory_receipts","retired_journal_events",
-    "retired_event_outbox","retired_event_deliveries","retention_schema",
+    "prepared_memory_receipts","prepared_journal_events",
+    "prepared_event_outbox","prepared_event_deliveries","retention_schema",
 )
 
 
@@ -16,7 +16,7 @@ class PostRestorePin(Contract):
     surface:Literal["memory_erasure_requests","memory_retention_reviews","memory_source_withdrawals",
         "memory_erasure_preparations","pending_memory_identities","pending_memory_revisions",
         "candidate_identity_reservations","candidate_decision_archives","prepared_memory_receipts",
-        "retired_journal_events","retired_event_outbox","retired_event_deliveries","retention_schema"]
+        "prepared_journal_events","prepared_event_outbox","prepared_event_deliveries","retention_schema"]
     count:int=Field(strict=True,ge=0,le=ROW_LIMIT)
     metadata_sha256:Digest
 
