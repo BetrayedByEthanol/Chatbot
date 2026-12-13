@@ -13,7 +13,7 @@ BEGIN
         WHERE user_id=uid AND instance_id=iid FOR SHARE;
     IF NOT FOUND OR EXISTS(SELECT 1 FROM memory_source_withdrawals w
         WHERE w.user_id=uid AND w.instance_id=iid AND w.source_turn_id=ANY(ids)) THEN
-        RAISE EXCEPTION 'withdrawn owner source cannot create new evidence';
+        RAISE EXCEPTION 'withdrawn owner source cannot create new evidence' USING ERRCODE='P7501';
     END IF;
 END $$;
 
