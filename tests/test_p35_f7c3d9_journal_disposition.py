@@ -117,6 +117,7 @@ def test_journal_history_and_reserved_replay_block(dsn,monkeypatch):
     code,body,err=cli(dsn,auth,["memory-journal-history","--memory",str(saved.memory_id),"--event",str(saved.event_id)])
     assert code==0,err
     assert body==history.model_dump(mode="json")
+    independent=turn(dsn,foreign,fid,uuid4(),"A separate source.")
     before=snapshot(dsn,uid)
     first,parked,late=("f7c3d9-"+uuid4().hex for _ in range(3))
     did,later_id,parked_id=uuid4(),uuid4(),uuid4()
@@ -124,8 +125,9 @@ def test_journal_history_and_reserved_replay_block(dsn,monkeypatch):
     with psycopg.connect(dsn,autocommit=True,row_factory=dict_row) as conn:
         with conn.transaction(force_rollback=True):
             conn.execute("SET LOCAL lock_timeout='2s'")
-            assert _audit_activation_guards(conn.cursor(row_factory=dict_row))
-            assert _fk_contract(conn.cursor(row_factory=dict_row))["matches"]
+            with conn.cursor() as cur:
+                assert _audit_activation_guards(cur)
+                assert _fk_contract(cur)["matches"]
             later=conn.execute("""SELECT event_id FROM memory_revisions
                 WHERE memory_id=%s AND version=2""",(saved.memory_id,)).fetchone()["event_id"]
             for name in (first,parked,late):
@@ -136,6 +138,10 @@ def test_journal_history_and_reserved_replay_block(dsn,monkeypatch):
                     (later_id,later,first,"PENDING"),(parked_id,saved.event_id,parked,"DEFERRED")):
                 conn.execute("""INSERT INTO event_deliveries(delivery_id,event_id,consumer_id,status)
                     VALUES(%s,%s,%s,%s)""",(ident,event,consumer,status))
+            # Ensure the exact synthetic outbox would be first if replay
+            # eligibility were ignored. All effects of dispatch roll back.
+            conn.execute("""UPDATE outbox SET dispatched_at=NULL,created_at='-infinity'::timestamptz
+                            WHERE event_id=%s""",(saved.event_id,))
             with pytest.raises(psycopg.errors.CheckViolation) as exc,conn.transaction():
                 conn.execute(_RETIRE,retirement)
             assert exc.value.diag.constraint_name=="memory_journal_retirement_activation_disabled"
@@ -164,6 +170,19 @@ def test_journal_history_and_reserved_replay_block(dsn,monkeypatch):
             assert not delivery.resume_deferred(conn,consumer_id=parked,delivery_id=parked_id)
             assert delivery.backfill_subscription(conn,actor(uid),instance_id=iid,
                 consumer_id=late,event_type=history.event_type)==0
+            delivery.dispatch_outbox(conn,limit=1)
+            assert conn.execute("SELECT dispatched_at FROM outbox WHERE event_id=%s",
+                                (saved.event_id,)).fetchone()["dispatched_at"] is None
+            assert conn.execute("SELECT count(*) AS n FROM event_deliveries WHERE event_id=%s AND consumer_id=%s",
+                                (saved.event_id,late)).fetchone()["n"]==0
+            independent_id=uuid4()
+            conn.execute("INSERT INTO event_deliveries(delivery_id,event_id,consumer_id) VALUES(%s,%s,%s)",
+                         (independent_id,independent.event_id,first))
+            free=delivery.claim_delivery(conn,consumer_id=first,worker_id="retirement-test")
+            assert free.delivery_id==independent_id
+            seen=[]
+            delivery.process_delivery(conn,free,lambda cur,event: seen.append(event.event_id))
+            assert seen==[independent.event_id]
             with pytest.raises(delivery.StaleDelivery):
                 delivery.process_delivery(conn,lease,lambda *_: pytest.fail("retired handler ran"))
             for sql,args in (
