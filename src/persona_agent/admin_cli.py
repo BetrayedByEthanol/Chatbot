@@ -71,6 +71,11 @@ def build_parser():
     sub.add_parser("memory-disposition-bundle-preview",help="derive exact required direct reviews and compare a bundle")
     bundle_history=sub.add_parser("memory-disposition-bundle-history",help="read exact historical consumption metadata")
     bundle_history.add_argument("--request",required=True,type=_uuid)
+    owner_effect_history=sub.add_parser("memory-owner-effect-history",help="verify exact historical owner effect receipt")
+    owner_effect_history.add_argument("--request",required=True,type=_uuid)
+    sub.add_parser("memory-governance-checkpoint-v3",help="capture governance and verified owner effect evidence")
+    effect_verify=sub.add_parser("memory-governance-verify-v3",help="compare restored governance and owner effects")
+    effect_verify.add_argument("--expected-sha256",required=True)
     sub.add_parser("memory-governance-checkpoint-v2",help="capture governance and bundle restoration pin")
     bundle_verify=sub.add_parser("memory-governance-verify-v2",help="compare restored governance and bundles")
     bundle_verify.add_argument("--expected-sha256",required=True)
@@ -193,7 +198,8 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
                     "memory-identity","memory-write-receipt","memory-candidate-history",
                     "memory-journal-history","retention-governance-show","retention-governance-receipt",
                     "memory-owner-disposition-receipt","memory-governance-checkpoint","memory-governance-verify",
-                    "memory-disposition-bundle-history","memory-governance-checkpoint-v2","memory-governance-verify-v2"):
+                    "memory-disposition-bundle-history","memory-governance-checkpoint-v2","memory-governance-verify-v2",
+                    "memory-owner-effect-history","memory-governance-checkpoint-v3","memory-governance-verify-v3"):
                 from .restore_startup import startup_blockers
                 if startup_blockers(conn,env=env):
                     errors.write("Restore startup blocked; only offline restoration metadata available.\n")
@@ -271,6 +277,13 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             elif args.action=="memory-disposition-bundle-history":
                 from .memory_disposition_bundle import read_bundle_consumption
                 result=read_bundle_consumption(conn,authority,args.request)
+            elif args.action=="memory-owner-effect-history":
+                from .memory_owner_effects import read_owner_effect_history
+                result=read_owner_effect_history(conn,authority,args.request)
+            elif args.action in ("memory-governance-checkpoint-v3","memory-governance-verify-v3"):
+                from .memory_owner_effect_restore import capture_owner_effect_checkpoint
+                result=capture_owner_effect_checkpoint(conn,authority,expected_sha256=(
+                    args.expected_sha256 if args.action=="memory-governance-verify-v3" else None))
             elif args.action in ("memory-governance-checkpoint-v2","memory-governance-verify-v2"):
                 from .memory_disposition_bundle_restore import capture_bundle_governance_checkpoint
                 result=capture_bundle_governance_checkpoint(conn,authority,expected_sha256=(
@@ -325,7 +338,8 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
         # Preserve structured drift evidence, but an offline restore check
         # must not signal shell success on a mismatch.
         if args.action in ("memory-restore-verify","memory-post-restore-verify",
-                           "memory-governance-verify","memory-governance-verify-v2") and result.get("checkpoint_matches") is not True:
+                           "memory-governance-verify","memory-governance-verify-v2",
+                           "memory-governance-verify-v3") and result.get("checkpoint_matches") is not True:
             return 3
         if args.action=="memory-owner-disposition-check" and result.get("review_matches_current") is not True:
             return 3
