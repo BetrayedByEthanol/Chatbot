@@ -2,7 +2,7 @@
 from uuid import UUID
 from time import monotonic
 from psycopg.rows import dict_row
-from psycopg.errors import UniqueViolation,LockNotAvailable,DeadlockDetected,QueryCanceled
+from psycopg.errors import UniqueViolation,LockNotAvailable,DeadlockDetected,QueryCanceled,CheckViolation,RaiseException
 from pydantic import ValidationError
 
 from .admin_configuration import _authority,LocalConfigurationAuthority
@@ -212,7 +212,7 @@ def apply_cross_owner_review(connection,auth,change,*,confirmed_sha256):
             return _receipt(_prior(cur,auth,change.request_id),replayed=False)
     except UniqueViolation as exc:
         raise IdempotencyConflict("cross-owner review request already recorded") from exc
-    except (LockNotAvailable,DeadlockDetected,QueryCanceled) as exc:
+    except (LockNotAvailable,DeadlockDetected,QueryCanceled,CheckViolation,RaiseException) as exc:
         raise VersionConflict("cross-owner review unavailable; reload") from exc
 
 
