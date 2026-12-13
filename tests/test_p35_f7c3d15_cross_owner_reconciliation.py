@@ -53,7 +53,7 @@ def linked_fixture(dsn,uid,iid):
                     'synthetic private reflection',0.9,'fixture',%s)""",
                 (reflection,job,uid,iid,conv,sid,"1"*64,seq))
             conn.execute("""INSERT INTO cognitive_intentions(intention_id,reflection_id,user_id,instance_id,
-                description,expires_at) VALUES(%s,%s,%s,%s,'synthetic private intention',clock_timestamp()+interval '1 day')""",
+                trigger_text,expires_at) VALUES(%s,%s,%s,%s,'synthetic private intention',clock_timestamp()+interval '1 day')""",
                 (intention,reflection,uid,iid))
             conn.execute("INSERT INTO persona_emotion_state(user_id,instance_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",(uid,iid))
             conn.execute("INSERT INTO relationship_state(user_id,instance_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",(uid,iid))
