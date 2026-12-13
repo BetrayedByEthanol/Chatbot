@@ -441,6 +441,12 @@ def main(argv=None) -> int:
     dsn=os.environ.get("ACCEPTANCE_DATABASE_URL")
     if not dsn:
         parser.error("ACCEPTANCE_DATABASE_URL is required")
+    from .restore_startup import require_service_startup,RestoreStartupBlocked
+    try:
+        require_service_startup(dsn)
+    except RestoreStartupBlocked:
+        print("Restore startup blocked.",file=sys.stderr)
+        return 4
     if args.command=="seed":
         identity=seed_local_demo(dsn)
         _emit_json({"type":"identity","user_id":str(identity.user_id),
