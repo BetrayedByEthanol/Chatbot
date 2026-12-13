@@ -501,3 +501,28 @@ def has_saved_relationship_preference_history(
             (actor.user_id, instance_id, preference_key, scope_key),
         )
         return bool(cur.fetchone()["ever_saved"])
+
+def _reappraise_retention_projection(cur,user_id,instance_id,expected_version,*,apply=False):
+    """Replay effective feedback without rewriting preferences or interactions."""
+    cur.execute("""SELECT * FROM relationship_state WHERE user_id=%s AND instance_id=%s"""
+                +(" FOR UPDATE NOWAIT" if apply else ""),(user_id,instance_id))
+    state=cur.fetchone()
+    if state is None or state["version"]!=expected_version:
+        raise VersionConflict("Relationship projection version changed")
+    fence=capture_historical_read_fence(cur,user_id,instance_id)
+    if projection_current(state,fence):
+        raise VersionConflict("Relationship projection already current")
+    rapport=effective_rapport(cur,user_id,instance_id,state,fence,limit=256)
+    if rapport is None:
+        raise VersionConflict("Relationship reappraisal replay bound reached")
+    if apply:
+        require_historical_read_fence(cur,user_id,instance_id,fence)
+        cur.execute("""UPDATE relationship_state SET version=version+1,rapport=%s,
+            evidence_revision=%s,evidence_next_expiry=%s,updated_at=clock_timestamp()
+            WHERE user_id=%s AND instance_id=%s AND version=%s""",
+            (rapport,fence.revision,fence.next_expiry,user_id,instance_id,expected_version))
+        if cur.rowcount!=1:
+            raise VersionConflict("Relationship reappraisal lost version fence")
+    return {"previous_version":expected_version,"final_version":expected_version+1,
+            "historical_revision":fence.revision,"next_expiry":fence.next_expiry,
+            "outcome":"REAPPRAISED","owner_event_id":None}
