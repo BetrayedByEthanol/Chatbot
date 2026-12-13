@@ -17,7 +17,7 @@ ALTER TABLE events
 -- VOLATILE permits a fresh READ COMMITTED snapshot after a waiting row
 -- lock in the transition trigger. Read-only history uses REPEATABLE READ.
 CREATE FUNCTION memory_journal_payload_shape_matches(uid uuid,iid uuid,mid uuid,eid uuid)
-RETURNS boolean LANGUAGE sql VOLATILE AS $
+RETURNS boolean LANGUAGE sql VOLATILE AS $$
     SELECT memory_direct_journal_event(uid,iid,mid,eid) AND EXISTS (
         SELECT 1 FROM events e
         WHERE e.user_id=uid AND e.instance_id=iid AND e.event_id=eid
