@@ -26,7 +26,7 @@ def test_cleared_payload_and_terminal_counts_are_not_processing():
                   {"payload_disposition_ref":None},{"payload_disposition_ref":ref},
                   {"payload_state":"PRESENT"},{"replay_state":"LIVE","disposition_ref":None},
                   {"outbox_disposition_ref":None},{"outbox_disposition_ref":ref},
-                  {"outbox_state":"DISPATCHED"},{"deliveries":counts(retired=1)},
+                  {"outbox_state":"DISPATCHED"},{"deliveries":{**counts().model_dump(),"retired":1}},
                   {"content_deleted":True},{"processing_confirmed":True}):
         with pytest.raises(ValidationError):
             MemoryJournalHistory(**{**fields,**extra})
