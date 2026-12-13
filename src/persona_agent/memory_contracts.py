@@ -134,6 +134,7 @@ class MemoryHistoricalReceipt(BaseModel):
     receipt_id: UUID
     identity: MemoryIdentitySnapshot
     result: MemoryWriteResult
+    replay_state: Literal["LIVE","RETIRED"] = "LIVE"
     historical_only: Literal[True] = True
     execution_authorized: Literal[False] = False
 
