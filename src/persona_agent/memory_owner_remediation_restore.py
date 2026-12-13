@@ -52,7 +52,11 @@ _LATE_TRIGGERS=(
 _FUNCTIONS=("require_unwithdrawn_owner_sources(uuid,uuid,uuid[])",
     "owner_summary_source_ids(uuid,uuid,uuid,bigint,bigint,uuid[])",
     "owner_job_source_ids(uuid,uuid,uuid)","fence_withdrawn_owner_evidence()",
-    "fence_owner_remediation_receipt()")
+    "fence_owner_remediation_receipt()",
+    "cognitive_reflection_ancestry(uuid,uuid,uuid)",
+    "cognitive_reflection_withdrawn_dependency(uuid,uuid,uuid,uuid)",
+    "protect_cognitive_reflection_parent()",
+    "fence_transitive_cognitive_evidence()")
 
 
 def remediation_schema_evidence(cur):
@@ -63,6 +67,8 @@ def remediation_schema_evidence(cur):
     constraints=cur.fetchall()
     if (len(constraints)>64 or not any(c["definition"]=="PRIMARY KEY (user_id, instance_id, request_id)" for c in constraints)
             or not any(c["definition"]=="UNIQUE (user_id, instance_id, review_id)" for c in constraints)
+            or not {"remediation_owner_v2","remediation_outcome_v2","remediation_owner_shape_v2"}.issubset(
+                {c["conname"] for c in constraints if c["kind"]=="c"})
             or sum(c["kind"]=="f" for c in constraints)!=3
             or any(c["convalidated"] is not True or c["definition"] is None for c in constraints)):
         raise VersionConflict("owner remediation constraints inconsistent")
@@ -70,6 +76,9 @@ def remediation_schema_evidence(cur):
               for table,name,shape,op in _LATE_TRIGGERS}
     expected["immutable_memory_owner_remediation"]=(TABLE,"protect_private_admin_evidence",False,None,None)
     expected["exact_memory_owner_remediation"]=(TABLE,"fence_owner_remediation_receipt",False,None,None)
+    expected["zz_transitive_cognitive_reflection"]=("cognitive_reflections","fence_transitive_cognitive_evidence",True,None,"INSERT OR UPDATE")
+    expected["zz_transitive_cognitive_intention"]=("cognitive_intentions","fence_transitive_cognitive_evidence",True,None,"INSERT")
+    expected["protect_cognitive_reflection_parent"]=("cognitive_reflections","protect_cognitive_reflection_parent",False,None,None)
     cur.execute("""SELECT t.tgname,t.tgenabled::text AS enabled,t.tgdeferrable,t.tginitdeferred,
         p.proname,c.relname,pg_get_triggerdef(t.oid) AS definition,
         pg_get_functiondef(p.oid) AS function_definition
@@ -86,8 +95,11 @@ def remediation_schema_evidence(cur):
                 or row["definition"] is None or row["function_definition"] is None):
             raise VersionConflict("owner remediation trigger boundary inconsistent")
         if deferred and (f"AFTER {op} ON " not in row["definition"]
-                or f"fence_withdrawn_owner_evidence('{shape}')" not in row["definition"]):
+                or (shape is not None and f"fence_withdrawn_owner_evidence('{shape}')" not in row["definition"])
+                or (shape is None and "fence_transitive_cognitive_evidence()" not in row["definition"])):
             raise VersionConflict("owner remediation trigger shape inconsistent")
+        if row["tgname"]=="protect_cognitive_reflection_parent" and "BEFORE UPDATE ON " not in row["definition"]:
+            raise VersionConflict("reflection ancestry protection inconsistent")
     cur.execute("""SELECT name,pg_get_functiondef(to_regprocedure(name)) AS definition
         FROM unnest(%s::text[]) AS names(name) ORDER BY name""",(list(_FUNCTIONS),))
     functions=cur.fetchall()
