@@ -35,6 +35,18 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
     )
 $$;
 
+-- The relationship is recorded when the reflection is created. Detaching
+-- an existing link would make known withdrawn ancestry look independent.
+CREATE FUNCTION protect_cognitive_reflection_parent() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.related_reflection_id IS DISTINCT FROM OLD.related_reflection_id THEN
+        RAISE EXCEPTION 'cognitive reflection ancestry is immutable';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER protect_cognitive_reflection_parent BEFORE UPDATE ON cognitive_reflections
+    FOR EACH ROW EXECUTE FUNCTION protect_cognitive_reflection_parent();
+
 -- The original one-hop deferred triggers remain enabled. This additional
 -- boundary serializes on the same historical fence and checks every
 -- ancestor of newly linked evidence, including late parent-link updates.
@@ -156,6 +168,8 @@ BEGIN
                 WHERE c.user_id=NEW.user_id AND c.instance_id=NEW.instance_id
                   AND c.reflection_id=NEW.object_id AND c.review_version=NEW.final_version
                   AND c.review_status='REJECTED'
+                  AND EXISTS(SELECT 1 FROM cognitive_reflection_ancestry(c.user_id,c.instance_id,c.reflection_id) a
+                      WHERE a.related_reflection_id IS NULL)
                   AND cognitive_reflection_withdrawn_dependency(c.user_id,c.instance_id,c.reflection_id,r.memory_id))
             WHEN 'RUNTIME' THEN EXISTS(SELECT 1 FROM operations o
                 JOIN events e ON e.user_id=o.user_id AND e.instance_id=o.instance_id AND e.event_id=NEW.owner_event_id
