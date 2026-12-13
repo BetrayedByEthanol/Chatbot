@@ -1,4 +1,5 @@
 """Fixed scoped journal metadata, never an executable event envelope."""
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -67,3 +68,21 @@ class MemoryJournalHistory(Contract):
                     or self.payload_disposition_ref==self.disposition_ref))):
             raise ValueError("inconsistent journal payload disposition")
         return self
+
+
+class RetiredJournalDelivery(Contract):
+    """Exact historical nonprocessing evidence, never a successful ACK."""
+    user_id:UUID
+    instance_id:UUID
+    memory_id:UUID
+    event_id:UUID
+    delivery_id:UUID
+    status:Literal["RETIRED"]="RETIRED"
+    retired_from_status:Literal["PENDING","RETRY_PENDING","DEFERRED","FAILED"]
+    retired_at:datetime
+    retirement_disposition_ref:UUID
+    attempt_count:int=Field(strict=True,ge=0)
+    claim_generation:int=Field(strict=True,ge=0)
+    historical_only:Literal[True]=True
+    processing_confirmed:Literal[False]=False
+    execution_authorized:Literal[False]=False
