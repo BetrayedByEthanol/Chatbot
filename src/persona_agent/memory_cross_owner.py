@@ -36,9 +36,10 @@ def _digest(auth,change,manifest,policy_revision):
         "manifest_sha256":manifest,"policy_revision":policy_revision})
 
 
-def _snapshot(cur,auth,request,*,write=False):
+def _snapshot(cur,auth,request,*,write=False,exclusive_history=False):
     deadline=monotonic()+5
-    prep,assessment,blockers=_assess_target(cur,auth,request.target,write=write)
+    prep,assessment,blockers=_assess_target(cur,auth,request.target,write=write,
+        exclusive_history=exclusive_history)
     epoch=_current_revision(cur,auth)
     if epoch!=request.expected_governance_revision:
         blockers.append("GOVERNANCE_REVISION_CHANGED")
