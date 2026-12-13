@@ -112,15 +112,15 @@ def _latest_hold(cur,auth,hold_id):
     return row
 
 
-def _hold_state(cur,auth,mid):
+def _hold_state(cur,auth,mid,*,all_targets=False):
     # Scope-wide and exact-target holds both block. A released hold is never
     # inferred from elapsed time, policy replacement, or absence of evidence.
     cur.execute("""SELECT * FROM (
         SELECT DISTINCT ON (hold_id) * FROM memory_retention_governance_revisions
         WHERE user_id=%s AND instance_id=%s AND hold_id IS NOT NULL
         ORDER BY hold_id,revision DESC
-        ) h WHERE memory_id IS NULL OR memory_id=%s
-        ORDER BY hold_id LIMIT 257""",(*_scope_args(auth),mid))
+        ) h WHERE %s OR memory_id IS NULL OR memory_id=%s
+        ORDER BY hold_id LIMIT 257""",(*_scope_args(auth),all_targets,mid))
     rows=cur.fetchall()
     if len(rows)>256:
         raise VersionConflict("retention hold inventory bound reached")
@@ -259,6 +259,8 @@ def apply_governance_change(connection,auth,change,*,confirmed_sha256):
             new_revision=revision+1
             event=_event(cur,auth,"memory.retention.governance.recorded.v1",change.request_id,
                          {"revision":new_revision,"action":change.action,"approval_sha256":digest})
+            if change.action=="SET_POLICY" and change.valid_until<=_now(cur):
+                raise VersionConflict("policy expired before recording")
             cur.execute("""INSERT INTO memory_retention_governance_revisions
                 (user_id,instance_id,revision,request_id,principal_id,action,hold_id,memory_id,
                  command_json,approval_sha256,event_id)
@@ -293,8 +295,11 @@ def read_effective_governance(connection,auth):
         _begin(cur,auth,write=False)
         row,policy=_latest_policy(cur,auth)
         now=_now(cur)
+        holds=_hold_state(cur,auth,None,all_targets=True)
         return {"type":"memory_retention_governance","user_id":str(auth.user_id),
                 "instance_id":str(auth.instance_id),"governance_revision":_current_revision(cur,auth),
                 "policy_revision":row["revision"] if row else None,
                 "policy":policy.model_dump(mode="json") if policy else None,
-                "policy_expired":policy is None or policy.valid_until<=now,**FLAGS}
+                "policy_expired":policy is None or policy.valid_until<=now,
+                "active_holds":[_public({k:h[k] for k in ("hold_id","memory_id","revision","recorded_at")})
+                                for h in holds if h["action"]=="PLACE_HOLD"],**FLAGS}
