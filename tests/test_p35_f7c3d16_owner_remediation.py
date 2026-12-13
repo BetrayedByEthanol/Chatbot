@@ -97,9 +97,35 @@ def prepare_review(dsn,auth,target,owner,object_id):
     return cmd
 
 
-@pytest.mark.parametrize("running",[False,True])
-def test_confirmed_owner_reappraisal_and_stopped_summary_reconstruction(dsn,monkeypatch,running):
+@pytest.fixture
+def isolated_affect_subscriptions(dsn):
+    """Keep earlier tests' global subscribers out of this bounded inventory.
+
+    register() drains the preexisting outbox before adding two isolated
+    consumers. Older enabled subscriptions otherwise receive every new
+    input, generating hundreds of unrelated test-consumer delivery rows
+    for this target. Preserve existing journal/delivery history and
+    restore all previous subscription flags even if the test fails.
+    """
     consumers=register(dsn)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        disabled=conn.execute("""UPDATE event_subscriptions SET enabled=false
+            WHERE enabled AND NOT (consumer_id=ANY(%s))
+            RETURNING consumer_id,event_type""",(list(consumers),)).fetchall()
+    try:
+        yield consumers
+    finally:
+        with psycopg.connect(dsn,autocommit=True) as conn,conn.transaction(),conn.cursor() as cur:
+            cur.execute("UPDATE event_subscriptions SET enabled=false WHERE consumer_id=ANY(%s)",
+                        (list(consumers),))
+            cur.executemany("""UPDATE event_subscriptions SET enabled=true
+                WHERE consumer_id=%s AND event_type=%s""",disabled)
+
+
+@pytest.mark.parametrize("running",[False,True])
+def test_confirmed_owner_reappraisal_and_stopped_summary_reconstruction(
+        dsn,monkeypatch,running,isolated_affect_subscriptions):
+    consumers=isolated_affect_subscriptions
     uid,iid,sibling=seed(dsn,two=True)
     _,_,auth,source,saved,change=fixture(dsn,uid,iid)
     conv=uuid4()
