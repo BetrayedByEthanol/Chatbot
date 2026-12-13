@@ -160,7 +160,11 @@ def _post_snapshot(cur,authority):
             blockers.add("CANDIDATE_RESERVATION_INCONSISTENT")
 
     # Any tombstone, including an unexpected unprepared one, is inspected.
-    tombstones=rows("""SELECT m.memory_id,p.memory_id IS NOT NULL AS prepared,p.owner_counts
+    tombstones=rows("""SELECT m.memory_id,p.memory_id IS NOT NULL AS prepared,p.owner_counts,
+         (m.memory_kind IS NULL AND m.subject_key IS NULL AND m.predicate_key IS NULL
+          AND m.value_text IS NULL AND m.confidence IS NULL AND m.epistemic_status IS NULL
+          AND m.privacy_class IS NULL AND m.source_turn_at IS NULL AND m.source_quote IS NULL
+          AND m.source_id IS NULL AND m.expires_at IS NULL AND m.record_status='RETRACTED') AS content_free
          FROM memory_records m LEFT JOIN memory_erasure_preparations p
            ON p.user_id=m.user_id AND p.instance_id=m.instance_id AND p.memory_id=m.memory_id
          WHERE m.user_id=%s AND m.instance_id=%s AND m.content_state='TOMBSTONE' ORDER BY m.memory_id""",
@@ -168,10 +172,15 @@ def _post_snapshot(cur,authority):
     tomb_ids={r["memory_id"] for r in tombstones}
     if any(not t["prepared"] for t in tombstones):
         blockers.add("UNPREPARED_TOMBSTONE")
+    if any(not t["content_free"] for t in tombstones):
+        blockers.add("TOMBSTONE_CONTENT_REMAINS")
     bounded()
     cur.execute("""SELECT EXISTS(SELECT 1 FROM memory_revisions v JOIN memory_records m
         ON m.user_id=v.user_id AND m.instance_id=v.instance_id AND m.memory_id=v.memory_id
-        WHERE v.user_id=%s AND v.instance_id=%s AND v.content_state<>m.content_state) AS inconsistent""",
+        WHERE v.user_id=%s AND v.instance_id=%s AND (v.content_state<>m.content_state
+          OR (v.content_state='TOMBSTONE' AND (v.value_text IS NOT NULL OR v.confidence IS NOT NULL
+              OR v.source_turn_at IS NOT NULL OR v.source_quote IS NOT NULL OR v.source_id IS NOT NULL))))
+        AS inconsistent""",
         (uid,iid))
     if cur.fetchone()["inconsistent"]:
         blockers.add("TOMBSTONE_REVISION_SHAPE_INCONSISTENT")
