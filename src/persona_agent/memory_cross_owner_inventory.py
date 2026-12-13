@@ -187,8 +187,12 @@ _SURFACES=(
         ("source_turn_ids","source_episode_ids","start_sequence","end_sequence","admission_attempt","committed_at")),
     _surface("reflection","cognitive_reflections","reflection_id",_in("reflection_id","reflections"),
         ("operation_id","evidence_turn_id","related_reflection_id","review_status","review_version")),
-    _surface("intention","cognitive_intentions","intention_id",_in("reflection_id","reflections"),
-        ("reflection_id","status","expires_at","comparison_id","expectation_revision_id")),
+    _surface("intention","cognitive_intentions","intention_id",_in("reflection_id","reflections")+
+        f""" OR EXISTS(SELECT 1 FROM cognitive_expectation_comparisons c WHERE c.user_id=a.user_id
+            AND c.instance_id=a.instance_id AND c.comparison_id=a.comparison_id
+            AND (c.source_turn_ids && {_TURNS} OR c.outcome_turn_id IN (SELECT id FROM roots)
+                OR c.operation_id IN (SELECT id FROM jobs)))""",
+        ("reflection_id","status","expires_at","comparison_id","expectation_revision_id","already_asked")),
     _surface("prediction","cognitive_predictions","prediction_id",
         f"a.source_turn_ids && {_TURNS} OR "+_in("commitment_turn_id","roots")+" OR "+_in("operation_id","jobs"),
         ("operation_id","expectation_revision_id","control_version","source_turn_ids","expires_at")),
