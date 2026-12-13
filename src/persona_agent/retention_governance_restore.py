@@ -80,7 +80,10 @@ def _checkpoint(cur,auth):
     if scope_present!=bool(ledger):
         raise VersionConflict("retention governance scope and ledger inconsistent")
     policy_at={}
+    policies={}
     hold_at={}
+    hold_revisions={}
+    hold_changes_at={}
     current_policy=None
     holds={}
     ledger_evidence=[]
@@ -92,7 +95,10 @@ def _checkpoint(cur,auth):
                 or row["event_matches"] is not True):
             raise VersionConflict("retention governance event or revision inconsistent")
         if change.action=="SET_POLICY":
+            if change.valid_until<=row["recorded_at"]:
+                raise VersionConflict("retention policy was expired at recording")
             current_policy=revision
+            policies[revision]=change
         elif change.action=="PLACE_HOLD":
             if change.hold_id in holds:
                 raise VersionConflict("retention hold identity reused")
@@ -101,8 +107,11 @@ def _checkpoint(cur,auth):
             if holds.get(change.hold_id)!=(change.memory_id,True):
                 raise VersionConflict("retention hold history inconsistent")
             holds[change.hold_id]=(change.memory_id,False)
+        if change.action in ("PLACE_HOLD","RELEASE_HOLD"):
+            hold_revisions[change.memory_id]=revision
         policy_at[revision]=current_policy
         hold_at[revision]=frozenset(mid for mid,active in holds.values() if active)
+        hold_changes_at[revision]=dict(hold_revisions)
         ledger_evidence.append({**_public({k:v for k,v in row.items() if k!="command_json"}),
                                 "change":change.model_dump(mode="json")})
     bounded()
@@ -121,9 +130,16 @@ def _checkpoint(cur,auth):
         bounded()
         change,pin=_receipt_parts(row)
         active=hold_at.get(pin.governance_revision)
+        policy=policies.get(pin.policy_revision)
+        changes=hold_changes_at.get(pin.governance_revision,{})
         if (row["request_id"] in requests or active is None or None in active
                 or change.target.memory_id in active
-                or policy_at[pin.governance_revision]!=pin.policy_revision
+                or policy_at[pin.governance_revision]!=pin.policy_revision or policy is None
+                or policy.mode!="ALLOW_EXACT_OWNER_REVIEW" or not policy.hold_inventory_reviewed
+                or not policy.residual_metadata.permits_review()
+                or changes.get(None,0)>pin.policy_revision
+                or changes.get(change.target.memory_id,0)>pin.policy_revision
+                or not row["recorded_at"]<change.expires_at<=policy.valid_until
                 or row["event_type"]!="memory.owner.disposition.reviewed.v1"
                 or row["trust_level"]!="TRUSTED_PLATFORM" or row["correlation_id"]!=row["request_id"]
                 or row["event_matches"] is not True):
