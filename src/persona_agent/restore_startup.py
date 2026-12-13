@@ -76,3 +76,12 @@ def require_service_startup(dsn,*,env=None):
         raise RestoreStartupBlocked("restore startup blocked") from None
     if blockers:
         raise RestoreStartupBlocked("restore startup blocked")
+
+
+def worker_startup_allowed(dsn):
+    """Sanitized executable worker entrypoint result; no partial start."""
+    try:
+        require_service_startup(dsn)
+    except RestoreStartupBlocked:
+        return False
+    return True
