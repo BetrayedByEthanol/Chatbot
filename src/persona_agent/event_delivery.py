@@ -99,7 +99,7 @@ def dispatch_outbox(connection: Connection, *, limit: int = 100) -> int:
                 """
                 SELECT o.outbox_id, o.event_id, e.event_type
                 FROM outbox o JOIN events e ON e.event_id = o.event_id
-                WHERE o.dispatched_at IS NULL
+                WHERE o.dispatched_at IS NULL AND o.retired_at IS NULL
                   AND e.memory_replay_state = 'LIVE'
                   AND NOT EXISTS (
                       SELECT 1
@@ -108,6 +108,7 @@ def dispatch_outbox(connection: Connection, *, limit: int = 100) -> int:
                       WHERE prior_e.stream_id = e.stream_id
                         AND prior_e.stream_sequence < e.stream_sequence
                         AND prior_o.dispatched_at IS NULL
+                        AND NOT (prior_o.retired_at IS NOT NULL AND prior_e.memory_replay_state='RETIRED')
                   )
                 ORDER BY o.created_at, o.outbox_id
                 LIMIT %s
@@ -181,6 +182,7 @@ def claim_delivery(
                         AND prior_e.stream_id = e.stream_id
                         AND prior_e.stream_sequence < e.stream_sequence
                         AND earlier.status <> 'PROCESSED'
+                        AND NOT (earlier.status='RETIRED' AND prior_e.memory_replay_state='RETIRED')
                   )
                 ORDER BY e.recorded_at, e.stream_sequence, d.delivery_id
                 LIMIT 1
