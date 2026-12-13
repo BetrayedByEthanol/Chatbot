@@ -477,6 +477,9 @@ def main(argv=None) -> int:
     args=parser.parse_args(argv)
     if not args.dsn:
         parser.error("database URL required via --dsn or DATABASE_URL")
+    from .restore_startup import worker_startup_allowed
+    if not worker_startup_allowed(args.dsn):
+        return 4
     policy=AutoSummaryPolicy(
         min_candidate_turns=args.min_turns,
         retain_recent=args.retain_recent,
