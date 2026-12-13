@@ -165,6 +165,7 @@ def _claimed_event(connection: Connection, lease):
                FROM event_deliveries d
                JOIN events e ON e.event_id=d.event_id
                WHERE d.delivery_id=%s AND d.consumer_id=%s
+                 AND e.memory_replay_state='LIVE'
                  AND d.status='CLAIMED' AND d.worker_id=%s
                  AND d.claim_generation=%s AND d.lease_until>clock_timestamp()""",
             (lease.delivery_id,lease.consumer_id,lease.worker_id,
@@ -238,6 +239,7 @@ def _resume_active(connection: Connection, consumer_id: str, limit: int) -> None
                JOIN events e ON e.event_id=d.event_id
                JOIN persona_selection p ON p.user_id=e.user_id
                WHERE d.consumer_id=%s AND d.status='DEFERRED'
+                 AND e.memory_replay_state='LIVE'
                  AND p.instance_id=e.instance_id
                  AND p.mode IN ('FOREGROUND','BACKGROUND')
                ORDER BY e.recorded_at,d.delivery_id LIMIT %s""",
