@@ -359,7 +359,7 @@ def run_one_text_tool(
                                       payload["conversation_id"],payload["turn_id"]):
                     raise ToolResultNotReady("tool request invalidated during execution")
     except ToolResultNotReady:
-        fail_operation(connection,lease,reason="tool request invalidated during execution")
+        _settle_text_tool_failure(connection,lease,"tool request invalidated during execution")
         return lease
     # The P0 completion fence rejects expired/revoked claims. Orphaned
     # attempt results cannot be used unless COMPLETED references this attempt.
