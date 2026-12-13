@@ -27,6 +27,9 @@ def build_parser():
     candidate_history.add_argument("--memory",required=True,type=_uuid)
     candidate_history.add_argument("--candidate",required=True,type=_uuid)
     candidate_history.add_argument("--origin",required=True,choices=("EXPLICIT_EXTRACTION","REVIEWED_MODEL"))
+    journal=sub.add_parser("memory-journal-history",help="read exact prepared Memory event metadata and delivery disposition")
+    journal.add_argument("--memory",required=True,type=_uuid)
+    journal.add_argument("--event",required=True,type=_uuid)
     plan=sub.add_parser("memory-erasure-plan",help="read-only exact pending Memory dependency inventory")
     plan.add_argument("--memory",required=True,type=_uuid)
     plan.add_argument("--request",required=True,type=_uuid)
@@ -160,6 +163,9 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
                 from .memory_audit import read_memory_candidate_decision
                 result=read_memory_candidate_decision(conn,authority,args.memory,args.candidate,
                     origin=args.origin).model_dump(mode="json")
+            elif args.action=="memory-journal-history":
+                from .memory_journal import read_memory_journal_history
+                result=read_memory_journal_history(conn,authority,args.memory,args.event).model_dump(mode="json")
             elif args.action=="memory-erasure-plan":
                 from .memory_erasure_contracts import MemoryErasurePlanRequest
                 from .memory_erasure_planning import preview_memory_erasure_plan
