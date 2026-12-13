@@ -42,6 +42,9 @@ def build_parser():
     sub.add_parser("memory-restore-checkpoint",help="capture scoped metadata baseline for independent protected storage")
     restore=sub.add_parser("memory-restore-verify",help="compare restored scope against independently pinned checkpoint")
     restore.add_argument("--expected-sha256",required=True)
+    sub.add_parser("memory-post-restore-checkpoint",help="capture v2 scoped offline retention metadata")
+    post_restore=sub.add_parser("memory-post-restore-verify",help="compare restored scope against external v2 checkpoint")
+    post_restore.add_argument("--expected-sha256",required=True)
     sub.add_parser("memory-removal-preview",help="read-only exact prepared Memory removal transaction preflight")
     sub.add_parser("memory-erasure-prepare-preview",help="preview exact Memory owner preparation (no erasure)")
     prepare_apply=sub.add_parser("memory-erasure-prepare-apply",help="freeze exact linked Memory owner rows (no erasure)")
@@ -116,6 +119,12 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             if len(raw.encode("utf-8"))>32768:
                 raise ValueError("Memory restoration checkpoint exceeds bound")
             change=MemoryRestoreCheckpoint.model_validate_json(raw)
+        elif args.action=="memory-post-restore-verify":
+            from .memory_post_restore_contracts import PostActivationRestoreCheckpoint
+            raw=source.read(32769)
+            if len(raw.encode("utf-8"))>32768:
+                raise ValueError("v2 restoration checkpoint exceeds bound")
+            change=PostActivationRestoreCheckpoint.model_validate_json(raw)
         elif args.action=="memory-removal-preview":
             from .memory_removal_contracts import MemoryRemovalPlanRequest
             raw=source.read(16385)
@@ -142,6 +151,16 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             change=DIAGNOSTIC_CHANGE.validate_json(raw)
         with psycopg.connect(dsn,autocommit=True,connect_timeout=3,
                              options="-c statement_timeout=5000 -c lock_timeout=2000") as conn:
+            # Offline restoration and historical identity reads remain
+            # available under the existing trusted local scope.
+            if args.action not in ("memory-restore-checkpoint","memory-restore-verify",
+                    "memory-post-restore-checkpoint","memory-post-restore-verify",
+                    "memory-identity","memory-write-receipt","memory-candidate-history",
+                    "memory-journal-history"):
+                from .restore_startup import startup_blockers
+                if startup_blockers(conn,env=env):
+                    errors.write("Restore startup blocked; only offline restoration metadata available.\n")
+                    return 4
             if args.action=="scopes":
                 result=list_configuration_scopes(conn,authority)
             elif args.action=="show":
@@ -183,6 +202,11 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
                 result=(capture_memory_restore_checkpoint(conn,authority)
                         if args.action=="memory-restore-checkpoint" else
                         verify_memory_restore_checkpoint(conn,authority,change,expected_sha256=args.expected_sha256))
+            elif args.action in ("memory-post-restore-checkpoint","memory-post-restore-verify"):
+                from .memory_post_restore import capture_post_activation_checkpoint,verify_post_activation_checkpoint
+                result=(capture_post_activation_checkpoint(conn,authority)
+                        if args.action=="memory-post-restore-checkpoint" else
+                        verify_post_activation_checkpoint(conn,authority,change,expected_sha256=args.expected_sha256))
             elif args.action=="memory-removal-preview":
                 from .memory_removal import preview_memory_removal_transaction
                 result=preview_memory_removal_transaction(conn,authority,change)
@@ -228,7 +252,7 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
         _write(result,"json",output)
         # Preserve structured drift evidence, but an offline restore check
         # must not signal shell success on a mismatch.
-        if args.action=="memory-restore-verify" and result.get("checkpoint_matches") is not True:
+        if args.action in ("memory-restore-verify","memory-post-restore-verify") and result.get("checkpoint_matches") is not True:
             return 3
         return 0
     except PermissionDenied:

@@ -50,7 +50,13 @@ class Settings:
 
 
 def check_dependencies(settings,*,probe=True):
-    result={"database":"UNAVAILABLE","schema":"NOT_CHECKED","provider":"NOT_CHECKED"}
+    from .restore_startup import external_startup_blockers,startup_blockers
+    result={"database":"UNAVAILABLE","schema":"NOT_CHECKED","provider":"NOT_CHECKED",
+            "restore_startup":"NOT_CHECKED","restore_blockers":[]}
+    external=external_startup_blockers()
+    if external:
+        result.update(restore_startup="BLOCKED",restore_blockers=external)
+        return result
     try:
         import psycopg
         with psycopg.connect(settings.dsn,autocommit=True,connect_timeout=3,
@@ -65,6 +71,11 @@ def check_dependencies(settings,*,probe=True):
                           AND column_name='review_version')""").fetchone()[0]
             result["schema"]="FEATURE_SENTINELS_PRESENT" if not missing and version else "INCOMPLETE"
             result["missing_features"]=missing+([] if version else ["cognitive_reflections.review_version"])
+            blockers=startup_blockers(conn,full=True)
+            result.update(restore_startup="BLOCKED" if blockers else "PREACTIVATION_READY",
+                          restore_blockers=blockers)
+            if blockers:
+                return result
     except Exception:
         return result
     if settings.registry:
@@ -105,6 +116,7 @@ def service_environment(env):
 
 def _ready(report):
     return (report["database"]=="REACHABLE" and report["schema"]=="FEATURE_SENTINELS_PRESENT"
+            and report.get("restore_startup")=="PREACTIVATION_READY"
             and report["provider"] in ("MODELS_LISTED","REGISTRY_OWNER_PROBE_REQUIRED"))
 
 

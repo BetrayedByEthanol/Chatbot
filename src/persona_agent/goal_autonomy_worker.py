@@ -68,6 +68,9 @@ def main(argv=None)->int:
     opts=parser.parse_args(argv)
     if not opts.dsn:
         parser.error("--dsn or DATABASE_URL required")
+    from .restore_startup import worker_startup_allowed
+    if not worker_startup_allowed(opts.dsn):
+        return 4
     logging.basicConfig(level=logging.INFO)
     run_goal_evaluation_worker(
         opts.dsn,configured_gateway(opts.model,registry=True) if registry_mode_enabled()

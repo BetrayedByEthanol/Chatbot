@@ -68,6 +68,10 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
     try:
         with psycopg.connect(dsn,autocommit=True,connect_timeout=3,
                              options="-c statement_timeout=5000 -c lock_timeout=2000") as conn:
+            from .restore_startup import startup_blockers
+            if startup_blockers(conn,env=env):
+                errors.write("Restore startup blocked; model administration unavailable.\n")
+                return 4
             if args.action=="show":
                 result=read_registry(conn,actor,iid)
             elif args.action=="replace":

@@ -369,6 +369,10 @@ def main(argv=None,*,env=None,stdout=None,stderr=None):
     try:
         with psycopg.connect(dsn,autocommit=True,connect_timeout=3,
                 options="-c statement_timeout=5000 -c lock_timeout=2000") as conn:
+            from .restore_startup import startup_blockers
+            if startup_blockers(conn,env=env):
+                errors.write("Restore startup blocked; inspection unavailable.\n")
+                return 4
             return _execute(conn,token,instance,args,output)
     except PermissionDenied:
         errors.write("Inspection denied or target unavailable. Check credential, scope and expiry.\n")

@@ -383,6 +383,9 @@ def main(argv=None)->int:
     args=parser.parse_args(argv)
     if not args.dsn:
         parser.error("--dsn or DATABASE_URL required")
+    from .restore_startup import worker_startup_allowed
+    if not worker_startup_allowed(args.dsn):
+        return 4
     if args.once:
         with psycopg.connect(args.dsn,autocommit=True) as connection:
             register_cognitive_consumer(connection)

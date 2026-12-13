@@ -178,8 +178,13 @@ class AuthenticatedTextApplication:
             observe(DiagnosticCode.REQUEST_FAILED,severity=severity,outcome=outcome,reason=reason)
             return {"type":"error","code":reason.value}
 
+        from .restore_startup import external_startup_blockers,startup_blockers
+        if external_startup_blockers():
+            return {"type":"error","code":"RESTORE_STARTUP_BLOCKED"}
         try:
             with psycopg.connect(self._dsn,autocommit=True) as conn:
+                if startup_blockers(conn):
+                    return {"type":"error","code":"RESTORE_STARTUP_BLOCKED"}
                 request=envelope.request
                 # A separately authenticated monotonic withdrawal is safe
                 # after selection changes; never mint a conversation actor.
@@ -314,6 +319,8 @@ def main():
         sys.stderr.write("Application operator configuration is missing.\n")
         return 2
     try:
+        from .restore_startup import require_service_startup
+        require_service_startup(dsn)
         gateway=configured_gateway(model,registry=registry,
             base_url=os.environ.get("PERSONA_APPLICATION_MODEL_URL","http://127.0.0.1:11434"))
         # Explicit operator opt-in, one scope; never a client-provided actor.

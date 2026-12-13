@@ -36,6 +36,9 @@ def main(argv=None)->int:
     args=parser.parse_args(argv)
     if not args.dsn:
         parser.error("database URL required via --dsn or DATABASE_URL")
+    from .restore_startup import worker_startup_allowed
+    if not worker_startup_allowed(args.dsn):
+        return 4
     if args.once:
         with psycopg.connect(args.dsn,autocommit=True) as connection:
             run_preparation_scan(connection,limit=args.limit)
