@@ -134,6 +134,8 @@ def _candidate_history(cur,uid,iid,mid,origin,candidate_id):
     row=cur.fetchone()
     storage_state="ARCHIVED"
     if row is None:
+        if identity.content_state!="PRESENT":
+            raise PermissionDenied("content-free identity requires archived candidate history")
         storage_state="LIVE_PROJECTION"
         # Only the fixed table/column literals above may form a query.
         matches=[spec for spec in _CANDIDATES if spec[0]==origin]
