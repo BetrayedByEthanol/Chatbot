@@ -32,7 +32,8 @@ def database_startup_blockers(cur):
                           (to_regclass('memory_retention_governance_scopes') IS NOT NULL
                            AND to_regclass('memory_retention_governance_revisions') IS NOT NULL
                            AND to_regclass('memory_owner_disposition_authorizations') IS NOT NULL
-                           AND to_regclass('memory_cross_owner_reviews') IS NOT NULL) AS governance_present,
+                           AND to_regclass('memory_cross_owner_reviews') IS NOT NULL
+                           AND to_regclass('memory_owner_remediation_receipts') IS NOT NULL) AS governance_present,
                           current_setting('session_replication_role')='origin' AS origin_role""")
     row=cur.fetchone()
     if not row["registry_present"] or not row["governance_present"] or not row["origin_role"]:
@@ -88,6 +89,11 @@ def startup_blockers(connection,*,env=None,full=False):
                     cross_owner_schema_evidence(cur)
                 except VersionConflict:
                     blockers.append("RETENTION_CROSS_OWNER_SCHEMA_NOT_VERIFIED")
+                from .memory_owner_remediation_restore import remediation_schema_evidence
+                try:
+                    remediation_schema_evidence(cur)
+                except VersionConflict:
+                    blockers.append("RETENTION_OWNER_REMEDIATION_SCHEMA_NOT_VERIFIED")
             return blockers
     except Exception:
         # Never disclose SQL, connection strings or private restored data.
