@@ -24,4 +24,6 @@ class OwnerRemediationRequest(Contract):
     def distinct_identity(self):
         if self.request_id==self.review_id:
             raise ValueError("remediation request must differ from its review")
+        if self.owner=="COGNITION" and self.expected_version<1:
+            raise ValueError("exact positive reflection review version required")
         return self
