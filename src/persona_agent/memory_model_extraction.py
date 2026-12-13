@@ -531,6 +531,9 @@ def main(argv=None)->int:
     args=parser.parse_args(argv)
     if not args.dsn or not 0.1<=args.poll_seconds<=30:
         parser.error("valid --dsn and --poll-seconds are required")
+    from .restore_startup import worker_startup_allowed
+    if not worker_startup_allowed(args.dsn):
+        return 4
     gateway=(configured_gateway(args.model,registry=True) if registry_mode_enabled()
              else OllamaChatGateway(model=args.model,timeout_seconds=50))
     import time
