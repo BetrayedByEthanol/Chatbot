@@ -73,6 +73,16 @@ def build_parser():
     bundle_history.add_argument("--request",required=True,type=_uuid)
     owner_effect_history=sub.add_parser("memory-owner-effect-history",help="verify exact historical owner effect receipt")
     owner_effect_history.add_argument("--request",required=True,type=_uuid)
+    sub.add_parser("memory-cross-owner-inventory",help="discover exact known cross-owner dependency identities")
+    sub.add_parser("memory-cross-owner-review-preview",help="preview one owner's exact review attestations")
+    cross_apply=sub.add_parser("memory-cross-owner-review-apply",help="record confirmed cross-owner review; no execution")
+    cross_apply.add_argument("--confirm",required=True)
+    cross_history=sub.add_parser("memory-cross-owner-review-receipt",help="read exact historical cross-owner review")
+    cross_history.add_argument("--request",required=True,type=_uuid)
+    sub.add_parser("memory-cross-owner-reconcile",help="compare selected owner reviews with current known inventory")
+    sub.add_parser("memory-governance-checkpoint-v4",help="capture governance and cross-owner review evidence")
+    cross_verify=sub.add_parser("memory-governance-verify-v4",help="compare restored governance and cross-owner reviews")
+    cross_verify.add_argument("--expected-sha256",required=True)
     sub.add_parser("memory-governance-checkpoint-v3",help="capture governance and verified owner effect evidence")
     effect_verify=sub.add_parser("memory-governance-verify-v3",help="compare restored governance and owner effects")
     effect_verify.add_argument("--expected-sha256",required=True)
@@ -133,6 +143,18 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             if len(raw.encode("utf-8"))>262144:
                 raise ValueError("configuration exceeds bound")
             change=CHANGE.validate_json(raw)
+        elif args.action in ("memory-cross-owner-inventory","memory-cross-owner-review-preview",
+                             "memory-cross-owner-review-apply","memory-cross-owner-reconcile"):
+            from .memory_cross_owner_contracts import (CrossOwnerInventoryRequest,CrossOwnerReview,
+                CrossOwnerReconciliation)
+            raw=source.read(131073)
+            if len(raw.encode("utf-8"))>131072:
+                raise ValueError("cross-owner command exceeds bound")
+            contract={"memory-cross-owner-inventory":CrossOwnerInventoryRequest,
+                "memory-cross-owner-review-preview":CrossOwnerReview,
+                "memory-cross-owner-review-apply":CrossOwnerReview,
+                "memory-cross-owner-reconcile":CrossOwnerReconciliation}[args.action]
+            change=contract.model_validate_json(raw)
         elif args.action=="memory-disposition-bundle-preview":
             from .memory_disposition_bundle_contracts import DispositionBundleRequest
             raw=source.read(32769)
@@ -199,7 +221,8 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
                     "memory-journal-history","retention-governance-show","retention-governance-receipt",
                     "memory-owner-disposition-receipt","memory-governance-checkpoint","memory-governance-verify",
                     "memory-disposition-bundle-history","memory-governance-checkpoint-v2","memory-governance-verify-v2",
-                    "memory-owner-effect-history","memory-governance-checkpoint-v3","memory-governance-verify-v3"):
+                    "memory-owner-effect-history","memory-governance-checkpoint-v3","memory-governance-verify-v3",
+                    "memory-cross-owner-review-receipt","memory-governance-checkpoint-v4","memory-governance-verify-v4"):
                 from .restore_startup import startup_blockers
                 if startup_blockers(conn,env=env):
                     errors.write("Restore startup blocked; only offline restoration metadata available.\n")
@@ -277,6 +300,23 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
             elif args.action=="memory-disposition-bundle-history":
                 from .memory_disposition_bundle import read_bundle_consumption
                 result=read_bundle_consumption(conn,authority,args.request)
+            elif args.action.startswith("memory-cross-owner-"):
+                from .memory_cross_owner import (preview_cross_owner_inventory,preview_cross_owner_review,
+                    apply_cross_owner_review,read_cross_owner_review,reconcile_cross_owner_reviews)
+                if args.action=="memory-cross-owner-inventory":
+                    result=preview_cross_owner_inventory(conn,authority,change)
+                elif args.action=="memory-cross-owner-review-preview":
+                    result=preview_cross_owner_review(conn,authority,change)
+                elif args.action=="memory-cross-owner-review-apply":
+                    result=apply_cross_owner_review(conn,authority,change,confirmed_sha256=args.confirm)
+                elif args.action=="memory-cross-owner-reconcile":
+                    result=reconcile_cross_owner_reviews(conn,authority,change)
+                else:
+                    result=read_cross_owner_review(conn,authority,args.request)
+            elif args.action in ("memory-governance-checkpoint-v4","memory-governance-verify-v4"):
+                from .memory_cross_owner_restore import capture_cross_owner_checkpoint
+                result=capture_cross_owner_checkpoint(conn,authority,expected_sha256=(
+                    args.expected_sha256 if args.action=="memory-governance-verify-v4" else None))
             elif args.action=="memory-owner-effect-history":
                 from .memory_owner_effects import read_owner_effect_history
                 result=read_owner_effect_history(conn,authority,args.request)
@@ -339,9 +379,11 @@ def main(argv=None,*,env=None,stdin=None,stdout=None,stderr=None):
         # must not signal shell success on a mismatch.
         if args.action in ("memory-restore-verify","memory-post-restore-verify",
                            "memory-governance-verify","memory-governance-verify-v2",
-                           "memory-governance-verify-v3") and result.get("checkpoint_matches") is not True:
+                           "memory-governance-verify-v3","memory-governance-verify-v4") and result.get("checkpoint_matches") is not True:
             return 3
         if args.action=="memory-owner-disposition-check" and result.get("review_matches_current") is not True:
+            return 3
+        if args.action=="memory-cross-owner-reconcile" and result.get("review_coverage_matches") is not True:
             return 3
         return 0
     except PermissionDenied:
