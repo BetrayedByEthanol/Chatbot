@@ -73,14 +73,23 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
         SELECT 1 FROM memory_erasure_preparations p
         JOIN memory_revisions v ON v.user_id=p.user_id AND v.instance_id=p.instance_id
             AND v.memory_id=p.memory_id AND v.version<=p.requested_version
+        JOIN events ev ON ev.event_id=v.event_id AND ev.user_id=v.user_id AND ev.instance_id=v.instance_id
         WHERE p.user_id=uid AND p.instance_id=iid AND p.memory_id=mid AND v.event_id=eid
+          AND ev.schema_version=1
+          AND ((v.action='ADMIT' AND ev.event_type='memory.record.admitted.v1')
+            OR (v.action='CORRECT' AND ev.event_type='memory.record.corrected.v1')
+            OR (v.action='RETRACT' AND ev.event_type IN ('memory.record.retracted.v1','memory.admin.retracted.v1')))
     ) OR EXISTS(
         SELECT 1 FROM memory_erasure_preparations p
         JOIN memory_source_withdrawals w ON w.user_id=p.user_id AND w.instance_id=p.instance_id
             AND w.memory_id=p.memory_id
         JOIN conversation_turns t ON t.user_id=w.user_id AND t.instance_id=w.instance_id
             AND t.conversation_id=w.conversation_id AND t.turn_id=w.source_turn_id
+        JOIN events ev ON ev.event_id=t.source_input_event_id
+            AND ev.user_id=t.user_id AND ev.instance_id=t.instance_id
         WHERE p.user_id=uid AND p.instance_id=iid AND p.memory_id=mid AND t.source_input_event_id=eid
+          AND ev.schema_version=1 AND ev.event_type='conversation.user_text.received.v1'
+          AND ev.trust_level='AUTHENTICATED_USER'
     )
 $$;
 
