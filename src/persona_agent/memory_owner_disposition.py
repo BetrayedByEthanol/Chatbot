@@ -110,9 +110,7 @@ def _object_evidence(cur,auth,change,assessment):
     return {"object":_public(row),"event":history.model_dump(mode="json")},blockers
 
 
-def _assess(cur,auth,change,*,write):
-    deadline=monotonic()+5
-    request=change.target
+def _assess_target(cur,auth,request,*,write):
     uid,iid=_scope_args(auth)
     args=(uid,iid,request.memory_id,request.erasure_request_id,request.requested_version,
           request.preparation_request_id)
@@ -162,6 +160,19 @@ def _assess(cur,auth,change,*,write):
         blockers.append("INCOMING_FOREIGN_KEY_CONTRACT_CHANGED")
     if not (_activation_guards(cur) and _audit_activation_guards(cur)):
         blockers.append("EXPECTED_ACTIVATION_GUARDS_NOT_VERIFIED")
+    return prep,assessment,blockers
+
+
+def _object_pin(change,assessment,epoch,policy_revision,evidence):
+    return OwnerDispositionPin(governance_revision=epoch,policy_revision=policy_revision,
+        manifest_sha256=assessment["manifest_sha256"],
+        object_sha256=metadata_digest({"domain":"memory.owner.object.v1","kind":change.kind,"evidence":evidence}))
+
+
+def _assess(cur,auth,change,*,write):
+    deadline=monotonic()+5
+    request=change.target
+    prep,assessment,blockers=_assess_target(cur,auth,request,write=write)
     epoch,policy_revision,policy_blockers=_policy_assessment(cur,auth,request.memory_id,
         policy_ref=prep["policy_ref"],request_recorded_at=prep["request_recorded_at"],expires_at=change.expires_at)
     blockers.extend(policy_blockers)
@@ -175,9 +186,7 @@ def _assess(cur,auth,change,*,write):
         raise VersionConflict("owner disposition review time bound reached")
     pin=None
     if not blockers:
-        pin=OwnerDispositionPin(governance_revision=epoch,policy_revision=policy_revision,
-            manifest_sha256=assessment["manifest_sha256"],
-            object_sha256=metadata_digest({"domain":"memory.owner.object.v1","kind":change.kind,"evidence":evidence}))
+        pin=_object_pin(change,assessment,epoch,policy_revision,evidence)
     return pin,sorted(set(blockers)),epoch
 
 
