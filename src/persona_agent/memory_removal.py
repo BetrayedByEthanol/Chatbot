@@ -105,6 +105,23 @@ def _activation_guards(cur):
                 "".join(r["expression"].split()).replace("(","").replace(")","").replace("::text","")
                 =="content_state='PRESENT'" for r in rows))
 
+def _audit_activation_guards(cur):
+    # The v1 restore and removal contracts remain strictly pre-activation.
+    cur.execute("""SELECT c.conname,c.convalidated,pg_get_expr(c.conbin,c.conrelid) AS expression
+                   FROM pg_constraint c WHERE c.contype='c' AND
+                   ((c.conrelid=to_regclass('command_receipts') AND
+                     c.conname='memory_receipts_retirement_activation_disabled')
+                    OR (c.conrelid=to_regclass('memory_candidate_audit') AND
+                        c.conname='memory_candidate_audit_activation_disabled'))""")
+    rows=cur.fetchall()
+    expected={"memory_receipts_retirement_activation_disabled":"memory_replay_state='LIVE'",
+              "memory_candidate_audit_activation_disabled":"false"}
+    return (len(rows)==2 and {r["conname"] for r in rows}==set(expected)
+            and all(r["convalidated"] is True and
+                "".join(r["expression"].split()).replace("(","").replace(")","").replace("::text","")
+                ==expected[r["conname"]] for r in rows))
+
+
 def _journal_inventory(cur,uid,iid,mid):
     # Count exact top-level owner matches; never return result_json,
     # request_fingerprint, event payloads, source labels or raw text.
@@ -192,7 +209,8 @@ def preview_memory_removal_transaction(connection,authority,request):
             if not fk["matches"]:
                 blockers.append("INCOMING_FOREIGN_KEY_CONTRACT_CHANGED")
             guards=_activation_guards(cur)
-            if not guards:
+            audit_guards=_audit_activation_guards(cur)
+            if not (guards and audit_guards):
                 blockers.append("EXPECTED_ACTIVATION_GUARDS_NOT_VERIFIED")
             # Produce exact cardinalities only for a matching, bounded owner
             # manifest and current pinned state. Even then this is not ready
@@ -210,7 +228,7 @@ def preview_memory_removal_transaction(connection,authority,request):
                 "owner_counts_lower_bounds":assessment["owner_counts"],
                 "truncated_surfaces":assessment["truncated_surfaces"],
                 "source_count":assessment["source_count"],"foreign_key_contract":fk,
-                "activation_guards_present":guards,"proposed_steps":list(steps),
+                "activation_guards_present":guards and audit_guards,"proposed_steps":list(steps),
                 "known_journal_copies":journal,"owner_blockers":blockers,
                 "remaining_activation_blockers":list(_EXTERNAL_BLOCKERS),
                 "read_only":True,"ready_to_execute":False,"erasure_authorized":False,

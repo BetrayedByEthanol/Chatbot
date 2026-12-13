@@ -487,10 +487,12 @@ def approve_extraction_conflict(
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                """SELECT * FROM memory_extraction_candidates
-                   WHERE candidate_id=%s AND user_id=%s
-                     AND source_not_withdrawn(user_id,instance_id,source_turn_id)
-                   FOR UPDATE""",
+                """SELECT c.* FROM memory_extraction_candidates c
+                   WHERE c.candidate_id=%s AND c.user_id=%s
+                     AND source_not_withdrawn(c.user_id,c.instance_id,c.source_turn_id)
+                     AND NOT EXISTS (SELECT 1 FROM memory_candidate_audit a
+                         WHERE a.origin='EXPLICIT_EXTRACTION' AND a.candidate_id=c.candidate_id)
+                   FOR UPDATE OF c""",
                 (candidate_id,actor.user_id),
             )
             candidate=cur.fetchone()

@@ -12,7 +12,7 @@ from .admin_configuration import _authority
 from .model_registry import _scope
 from .operation_contracts import require_idle
 from .operator_retention import _public,_timeouts
-from .memory_removal import _activation_guards
+from .memory_removal import _activation_guards,_audit_activation_guards
 from .memory_removal_contracts import DirectMemoryRemovalCounts
 from .memory_restore_contracts import (MemoryRestoreCheckpoint,RestoreSurfacePin,
     RESTORE_SURFACES,ROW_LIMIT,metadata_digest,checkpoint_digest)
@@ -116,6 +116,8 @@ def _snapshot(cur,authority):
         blockers.append("WITHDRAWAL_GATE_INCONSISTENT")
     if not _activation_guards(cur):
         blockers.append("TOMBSTONE_ACTIVATION_GUARDS_NOT_VERIFIED")
+    if not _audit_activation_guards(cur):
+        blockers.append("AUDIT_ACTIVATION_GUARDS_NOT_VERIFIED")
     if monotonic()>deadline:
         raise VersionConflict("Memory restoration checkpoint time bound reached")
     return MemoryRestoreCheckpoint(user_id=uid,instance_id=iid,historical_revision=revision,

@@ -3,6 +3,7 @@ from typing import Literal
 from uuid import UUID
 from pydantic import Field,model_validator
 from .model_registry_contracts import Contract
+from .memory_contracts import MemoryIdentitySnapshot
 
 class CandidateDecisionSnapshot(Contract):
     origin:Literal["EXPLICIT_EXTRACTION","REVIEWED_MODEL"]
@@ -23,4 +24,18 @@ class CandidateDecisionSnapshot(Contract):
         # command, its author or its exact idempotency outcome.
         if self.origin=="REVIEWED_MODEL" and self.status!="APPROVED":
             raise ValueError("linked model candidate status inconsistent")
+        return self
+
+
+class CandidateDecisionHistory(Contract):
+    """Exact historical mapping; no candidate body, approval or new admission."""
+    identity:MemoryIdentitySnapshot
+    decision:CandidateDecisionSnapshot
+    storage_state:Literal["LIVE_PROJECTION","ARCHIVED"]
+
+    @model_validator(mode="after")
+    def exact_target(self):
+        if (self.decision.target_memory_id!=self.identity.memory_id
+                or self.decision.target_version>self.identity.version):
+            raise ValueError("candidate history does not match target identity")
         return self

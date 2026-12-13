@@ -62,12 +62,19 @@ def _receipt(cur, actor: TrustedActor, instance_id: UUID, kind: str,
     if cur.fetchone() is not None:
         return receipt_id, None
     cur.execute(
-        """SELECT request_fingerprint,result_json FROM command_receipts
+        """SELECT memory_replay_state,request_fingerprint,
+                  CASE WHEN memory_replay_state='LIVE' THEN result_json END AS result_json
+           FROM command_receipts
            WHERE user_id=%s AND instance_id=%s AND command_type=%s
-             AND idempotency_key=%s""",
+             AND idempotency_key=%s FOR SHARE""",
         (actor.user_id,instance_id,kind,command.idempotency_key),
     )
     prior=cur.fetchone()
+    # Retirement is denial, not a matchable fingerprint or a free key.
+    # The unique scope/key is still occupied; never parse a retired result
+    # or fall through to a new admission. SHARE serializes a future retirement.
+    if prior is not None and prior["memory_replay_state"]!="LIVE":
+        raise IdempotencyConflict("memory idempotency key retired; historical read only")
     if (prior is None or prior["request_fingerprint"]!=fingerprint
             or prior["result_json"] is None):
         raise IdempotencyConflict("memory idempotency key reused with different command")

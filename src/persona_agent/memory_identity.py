@@ -34,7 +34,7 @@ def require_content_identity(cur,uid,iid,mid):
 
 def historical_write_receipt(cur,uid,iid,mid,receipt_id):
     identity=identity_snapshot(cur,uid,iid,mid)
-    cur.execute("""SELECT receipt_id,event_id,result_json FROM command_receipts
+    cur.execute("""SELECT receipt_id,event_id,result_json,memory_replay_state FROM command_receipts
                    WHERE user_id=%s AND instance_id=%s AND receipt_id=%s
                      AND command_type=ANY(%s::text[])
                      AND result_json->>'memory_id'=%s""",
@@ -55,7 +55,8 @@ def historical_write_receipt(cur,uid,iid,mid,receipt_id):
         if revision is None or (result.event_id is not None and revision["event_id"]!=result.event_id):
             raise ValueError("receipt revision mismatch")
         result=result.model_copy(update={"replayed":True})
-        return MemoryHistoricalReceipt(receipt_id=row["receipt_id"],identity=identity,result=result)
+        return MemoryHistoricalReceipt(receipt_id=row["receipt_id"],identity=identity,result=result,
+                                       replay_state=row["memory_replay_state"])
     except (ValidationError,ValueError,TypeError) as exc:
         raise VersionConflict("historical Memory receipt inconsistent") from exc
 
