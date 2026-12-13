@@ -146,6 +146,16 @@ def test_exact_bundle_and_reserved_atomic_consumption(dsn):
                 drift=_assess_bundle(cur,auth,complete)
                 assert "BUNDLE_REQUIRED_REVIEWS_MISSING" in drift["blockers"]
                 assert any(o["object_id"]==str(fresh) for o in drift["missing"])
+            with conn.transaction(force_rollback=True):
+                # Equal aggregate counts do not permit substituting another
+                # delivery identity for an already reviewed delivery.
+                cur.execute("DELETE FROM event_deliveries WHERE delivery_id=%s",(did,))
+                replacement=uuid4()
+                cur.execute("INSERT INTO event_deliveries(delivery_id,event_id,consumer_id) VALUES(%s,%s,%s)",
+                            (replacement,eid,consumer))
+                drift=_assess_bundle(cur,auth,complete)
+                assert drift["inventory_counts"]==match["inventory_counts"]
+                assert {"BUNDLE_REQUIRED_REVIEWS_MISSING","BUNDLE_UNEXPECTED_REVIEWS"}<=set(drift["blockers"])
             with pytest.raises(PermissionDenied):
                 _stage_bundle_consumption(cur,auth,complete,confirmed_sha256="0"*64)
             assert bundle_activation_guard(cur)
