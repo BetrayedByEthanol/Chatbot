@@ -57,7 +57,9 @@ BEGIN
       INTO latest,latest_policy FROM memory_retention_governance_revisions
       WHERE user_id=NEW.user_id AND instance_id=NEW.instance_id;
     NEW.recorded_at=clock_timestamp();
-    IF latest IS DISTINCT FROM NEW.governance_revision OR latest_policy IS DISTINCT FROM NEW.policy_revision
+    IF (SELECT count(*) FROM (SELECT 1 FROM memory_cross_owner_reviews r
+            WHERE r.user_id=NEW.user_id AND r.instance_id=NEW.instance_id LIMIT 256) bounded)>=256
+       OR latest IS DISTINCT FROM NEW.governance_revision OR latest_policy IS DISTINCT FROM NEW.policy_revision
        OR NEW.expires_at<=NEW.recorded_at
        OR EXISTS(SELECT 1 FROM memory_disposition_bundle_consumptions b
             WHERE b.user_id=NEW.user_id AND b.instance_id=NEW.instance_id AND b.memory_id=NEW.memory_id)
