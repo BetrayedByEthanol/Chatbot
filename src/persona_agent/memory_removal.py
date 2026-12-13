@@ -112,11 +112,14 @@ def _audit_activation_guards(cur):
                    ((c.conrelid=to_regclass('command_receipts') AND
                      c.conname='memory_receipts_retirement_activation_disabled')
                     OR (c.conrelid=to_regclass('memory_candidate_audit') AND
-                        c.conname='memory_candidate_audit_activation_disabled'))""")
+                        c.conname='memory_candidate_audit_activation_disabled')
+                    OR (c.conrelid=to_regclass('events') AND
+                        c.conname='memory_journal_retirement_activation_disabled'))""")
     rows=cur.fetchall()
     expected={"memory_receipts_retirement_activation_disabled":"memory_replay_state='LIVE'",
-              "memory_candidate_audit_activation_disabled":"false"}
-    return (len(rows)==2 and {r["conname"] for r in rows}==set(expected)
+              "memory_candidate_audit_activation_disabled":"false",
+              "memory_journal_retirement_activation_disabled":"memory_replay_state='LIVE'"}
+    return (len(rows)==3 and {r["conname"] for r in rows}==set(expected)
             and all(r["convalidated"] is True and
                 "".join(r["expression"].split()).replace("(","").replace(")","").replace("::text","")
                 ==expected[r["conname"]] for r in rows))
