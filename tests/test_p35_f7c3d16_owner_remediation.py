@@ -17,8 +17,8 @@ from persona_agent.memory_owner_remediation_contracts import OwnerRemediationReq
 from persona_agent.memory_owner_remediation import (preview_owner_remediation,apply_owner_remediation,
     read_owner_remediation_receipt)
 from persona_agent.memory_owner_remediation_restore import capture_remediation_checkpoint,remediation_schema_evidence
-from persona_agent.retention_governance_contracts import SetRetentionPolicy,PlaceRetentionHold
-from persona_agent.runtime import PermissionDenied,VersionConflict,IdempotencyConflict
+from persona_agent.retention_governance_contracts import SetRetentionPolicy
+from persona_agent.runtime import PermissionDenied,VersionConflict
 from persona_agent.restore_startup import startup_blockers
 from persona_agent.emotion_state import read_emotion_state
 from persona_agent.relationship_state import read_relationship_state
@@ -97,7 +97,8 @@ def prepare_review(dsn,auth,target,owner,object_id):
     return cmd
 
 
-def test_confirmed_owner_reappraisal_and_stopped_summary_reconstruction(dsn):
+@pytest.mark.parametrize("running",[False,True])
+def test_confirmed_owner_reappraisal_and_stopped_summary_reconstruction(dsn,monkeypatch,running):
     consumers=register(dsn)
     uid,iid,sibling=seed(dsn,two=True)
     _,_,auth,source,saved,change=fixture(dsn,uid,iid)
@@ -120,6 +121,11 @@ def test_confirmed_owner_reappraisal_and_stopped_summary_reconstruction(dsn):
     call(dsn,configure_resource_pool,SUMMARY_RESOURCE,capacity_units=3,p0_reserved_units=1)
     job=schedule(dsn,uid,iid,conv,max_turns=2)
     assert job is not None
+    original_lease=claim(dsn) if running else None
+    if running:
+        assert original_lease.operation_id==job.operation_id
+        work=call(dsn,prepare_summary,original_lease)
+        assert any(row["turn_id"]==negative.turn_id and row["source_eligible"] for row in work.turns)
     change=withdraw_all(dsn,auth,saved,change)
     assert commit(dsn,auth,command(dsn,uid,iid,saved,change.erasure_request_id,negative))["source_withdrawn"]
     change=change.model_copy(update={"expected_historical_revision":revision(dsn,uid,iid)})
@@ -145,6 +151,18 @@ def test_confirmed_owner_reappraisal_and_stopped_summary_reconstruction(dsn):
         with pytest.raises(PermissionDenied):
             call(dsn,apply_owner_remediation,replace(auth,principal_id=uuid4()),request,
                  confirmed_sha256=draft["approval_sha256"])
+        if owner=="EMOTION":
+            # Failure after owner DML must roll the rebuilt projection back.
+            import persona_agent.memory_owner_remediation as remediation
+            def reject_event(*args,**kwargs):
+                raise VersionConflict("fixture late receipt failure")
+            with monkeypatch.context() as patch:
+                patch.setattr(remediation,"_event",reject_event)
+                with pytest.raises(VersionConflict,match="fixture late receipt failure"):
+                    call(dsn,apply_owner_remediation,auth,request,confirmed_sha256=draft["approval_sha256"])
+            assert call(dsn,preview_owner_remediation,auth,request)["approval_sha256"]==draft["approval_sha256"]
+            with pytest.raises(PermissionDenied):
+                call(dsn,read_owner_remediation_receipt,auth,request.request_id)
         result=call(dsn,apply_owner_remediation,auth,request,confirmed_sha256=draft["approval_sha256"])
         assert result["remediation_committed"] and result["outcome"]=="REAPPRAISED"
         assert not result["erasure_confirmed"] and not result["propagation_complete"]
@@ -171,7 +189,12 @@ def test_confirmed_owner_reappraisal_and_stopped_summary_reconstruction(dsn):
     draft=call(dsn,preview_owner_remediation,auth,request)
     assert draft["remediation_allowed"],draft
     result=call(dsn,apply_owner_remediation,auth,request,confirmed_sha256=draft["approval_sha256"])
-    assert result["outcome"]=="CANCELLED" and result["operation_stop_confirmed"]
+    from persona_agent.operation_control import acknowledge_cancel,cancel_operation,CancelOperationCommand
+    if running:
+        assert result["outcome"]=="CANCEL_REQUESTED" and not result["operation_stop_confirmed"]
+        call(dsn,acknowledge_cancel,original_lease)
+    else:
+        assert result["outcome"]=="CANCELLED" and result["operation_stop_confirmed"]
     assert not result["execution_authorized"]
     with pytest.raises(StaleSummary):
         schedule(dsn,uid,iid,conv,max_turns=2)
@@ -181,8 +204,12 @@ def test_confirmed_owner_reappraisal_and_stopped_summary_reconstruction(dsn):
     assert lease.operation_id==replacement.operation_id
     work=call(dsn,prepare_summary,lease)
     assert not any(row["turn_id"]==negative.turn_id and row["source_eligible"] for row in work.turns)
-    from persona_agent.operation_control import fail_operation
-    call(dsn,fail_operation,lease,"fixture stopped",retryable=False)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        replacement_version=conn.execute("SELECT version FROM operations WHERE operation_id=%s",
+            (replacement.operation_id,)).fetchone()[0]
+    call(dsn,cancel_operation,actor(uid),CancelOperationCommand(operation_id=replacement.operation_id,
+        expected_version=replacement_version,idempotency_key=str(uuid4())))
+    call(dsn,acknowledge_cancel,lease)
     latest=call(dsn,capture_remediation_checkpoint,auth)
     assert latest["owner_remediation_count"]==3 and latest["checkpoint_sha256"]!=baseline["checkpoint_sha256"]
     code,body,err=cli(dsn,auth,["memory-governance-verify-v5","--expected-sha256",latest["checkpoint_sha256"]])
