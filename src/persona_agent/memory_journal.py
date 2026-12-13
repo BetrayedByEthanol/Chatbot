@@ -81,8 +81,6 @@ def _retired_delivery_history(cur,history,delivery_id):
             raise ValueError("delivery disposition must be separate from event")
         return RetiredJournalDelivery(user_id=history.user_id,instance_id=history.instance_id,
             memory_id=history.memory_id,event_id=history.event_id,**row)
-    except ValidationError as exc:
-        raise VersionConflict("terminal delivery metadata inconsistent") from exc
     except ValueError as exc:
         raise VersionConflict("terminal delivery metadata inconsistent") from exc
 
