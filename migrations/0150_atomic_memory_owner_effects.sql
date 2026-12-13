@@ -163,6 +163,13 @@ RETURNS boolean LANGUAGE sql VOLATILE AS $$
           AND h.revision>=r.final_historical_revision
           AND ev.event_type='memory.owner.removal.effects.staged.v1' AND ev.schema_version=1
           AND ev.trust_level='TRUSTED_PLATFORM' AND ev.correlation_id=bid
+          AND EXISTS(SELECT 1 FROM outbox o WHERE o.event_id=ev.event_id)
+          AND (SELECT count(*) FROM memory_owner_disposition_authorizations a
+                WHERE a.user_id=uid AND a.instance_id=iid AND a.request_id=ANY(b.review_ids)
+                  AND a.principal_id=b.principal_id AND a.memory_id=b.memory_id
+                  AND a.governance_revision=b.governance_revision AND a.policy_revision=b.policy_revision
+                  AND a.manifest_sha256=b.manifest_sha256 AND a.command_json->'target'=b.command_json->'target'
+                  AND a.recorded_at<=b.recorded_at AND r.recorded_at<a.expires_at)=cardinality(b.review_ids)
           AND ev.payload=jsonb_build_object('postcondition_sha256',r.postcondition_sha256,
             'bundle_approval_sha256',r.bundle_approval_sha256,'final_historical_revision',r.final_historical_revision,
             'execution_authorized',false)
@@ -233,6 +240,16 @@ CREATE FUNCTION verify_memory_owner_effect_receipt() RETURNS trigger LANGUAGE pl
 BEGIN
     IF NOT memory_bundle_staged_here(NEW.user_id,NEW.instance_id,NEW.memory_id)
         OR NOT memory_owner_effects_match(NEW.user_id,NEW.instance_id,NEW.bundle_request_id)
+        OR NOT EXISTS(SELECT 1 FROM historical_recall_revisions h
+            WHERE h.user_id=NEW.user_id AND h.instance_id=NEW.instance_id
+              AND h.revision=NEW.final_historical_revision)
+        OR NOT EXISTS(SELECT 1 FROM memory_disposition_bundle_consumptions b
+            WHERE b.user_id=NEW.user_id AND b.instance_id=NEW.instance_id AND b.request_id=NEW.bundle_request_id
+              AND b.governance_revision=(SELECT max(g.revision) FROM memory_retention_governance_revisions g
+                    WHERE g.user_id=b.user_id AND g.instance_id=b.instance_id)
+              AND NOT EXISTS(SELECT 1 FROM memory_owner_disposition_authorizations a
+                    WHERE a.user_id=b.user_id AND a.instance_id=b.instance_id
+                      AND a.request_id=ANY(b.review_ids) AND a.expires_at<=clock_timestamp()))
     THEN
         RAISE EXCEPTION 'Memory owner effect receipt postconditions not satisfied';
     END IF;
