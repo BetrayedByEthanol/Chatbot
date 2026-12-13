@@ -441,6 +441,8 @@ def approve_model_memory_candidate(
                      AND t.user_id=c.user_id AND t.instance_id=c.instance_id
                    WHERE c.candidate_id=%s AND c.user_id=%s
                      AND source_not_withdrawn(c.user_id,c.instance_id,c.source_turn_id)
+                     AND NOT EXISTS (SELECT 1 FROM memory_candidate_audit a
+                         WHERE a.origin='REVIEWED_MODEL' AND a.candidate_id=c.candidate_id)
                    FOR UPDATE OF c""",
                 (candidate_id,actor.user_id),
             )
