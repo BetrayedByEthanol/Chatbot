@@ -342,7 +342,7 @@ BEGIN
                     'previous_version',NEW.previous_version,'final_version',NEW.final_version,
                     'historical_revision',NEW.historical_revision,'outcome',NEW.outcome,
                     'owner_event_id',NEW.owner_event_id,'execution_authorized',false))
-        OR NOT CASE NEW.owner
+        OR NOT (CASE NEW.owner
             WHEN 'EMOTION' THEN EXISTS(SELECT 1 FROM persona_emotion_state s
                 WHERE s.user_id=NEW.user_id AND s.instance_id=NEW.instance_id
                   AND s.version=NEW.final_version AND s.evidence_revision=NEW.historical_revision
@@ -361,7 +361,7 @@ BEGIN
                   AND e.schema_version=1 AND e.trust_level='TRUSTED_PLATFORM'
                   AND e.payload->>'operation_id'=NEW.object_id::text
                   AND EXISTS(SELECT 1 FROM outbox ob WHERE ob.event_id=e.event_id))
-            ELSE false END
+            ELSE false END)
     THEN
         RAISE EXCEPTION 'owner remediation receipt boundary or effect changed';
     END IF;
