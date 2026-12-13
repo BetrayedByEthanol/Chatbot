@@ -82,6 +82,9 @@ def main(argv=None)->int:
     args=parser.parse_args(argv)
     if not args.dsn or (not args.model and not registry_mode_enabled()):
         parser.error("DATABASE_URL and SUMMARY_MODEL (or --dsn/--model) required")
+    from .restore_startup import worker_startup_allowed
+    if not worker_startup_allowed(args.dsn):
+        return 4
     run_summary_inference_worker(
         args.dsn,model=args.model,poll_seconds=args.poll_seconds,
         worker_id=args.worker_id,
