@@ -5,6 +5,7 @@ candidate content are never returned. This projection does not approve their
 retention, deletion, or replay.
 """
 from time import monotonic
+from uuid import UUID
 from psycopg.rows import dict_row
 from psycopg.errors import LockNotAvailable,DeadlockDetected,QueryCanceled
 from pydantic import ValidationError
@@ -14,7 +15,7 @@ from .operation_contracts import require_idle
 from .operator_retention import _timeouts
 from .memory_erasure_contracts import MemoryErasurePlanRequest
 from .memory_identity import historical_write_receipt,identity_snapshot,_WRITE_TYPES
-from .memory_audit_contracts import CandidateDecisionSnapshot
+from .memory_audit_contracts import CandidateDecisionSnapshot,CandidateDecisionHistory
 from .memory_removal import _journal_inventory
 from .runtime import PermissionDenied,VersionConflict
 
@@ -109,10 +110,73 @@ def preview_memory_audit(connection,authority,request):
                 "memory_write_receipts":receipts,"inconsistent_receipt_count":invalid,
                 "known_journal_copies":journal,"audit_blockers":blockers,
                 "fingerprint_disposition":"REVIEW_REQUIRED; existing exact command replay unchanged",
-                "candidate_disposition":"PROJECTION_ONLY; deletion and durable decision history not approved",
+                "candidate_disposition":"LIVE_PROJECTION; archive schema reserved, activation not approved",
                 "event_payload_disposition":"REVIEW_REQUIRED; top-level counts are not payload certification",
                 "read_only":True,"audit_complete":False,"retention_approved":False,
                 "execution_authorized":False,"erasure_authorized":False,"erasure_confirmed":False,
                 "propagation_complete":False,"content_deleted":False,"selection_changed":False}
     except (LockNotAvailable,DeadlockDetected,QueryCanceled) as exc:
         raise VersionConflict("Memory audit unavailable; reload") from exc
+
+
+def _candidate_history(cur,uid,iid,mid,origin,candidate_id):
+    """Fixed exact metadata read, including the reserved archived shape."""
+    cur.execute("""SELECT 1 FROM memory_erasure_preparations
+                   WHERE user_id=%s AND instance_id=%s AND memory_id=%s""",(uid,iid,mid))
+    if cur.fetchone() is None:
+        raise PermissionDenied("prepared Memory candidate history unavailable")
+    identity=identity_snapshot(cur,uid,iid,mid)
+    cur.execute("""SELECT candidate_id,source_turn_id,source_event_id,status,
+                          target_memory_id,target_version,target_revision_event_id
+                   FROM memory_candidate_audit
+                   WHERE user_id=%s AND instance_id=%s AND origin=%s AND candidate_id=%s
+                     AND target_memory_id=%s""",(uid,iid,origin,candidate_id,mid))
+    row=cur.fetchone()
+    storage_state="ARCHIVED"
+    if row is None:
+        storage_state="LIVE_PROJECTION"
+        # Only the fixed table/column literals above may form a query.
+        matches=[spec for spec in _CANDIDATES if spec[0]==origin]
+        if len(matches)!=1:
+            raise ValueError("unknown candidate origin")
+        _,table,key,version=matches[0]
+        cur.execute(f"""SELECT c.candidate_id,c.source_turn_id,c.source_event_id,c.status,
+                                c.{key} AS target_memory_id,c.{version} AS target_version,
+                                v.event_id AS target_revision_event_id
+                         FROM {table} c LEFT JOIN memory_revisions v
+                           ON v.user_id=c.user_id AND v.instance_id=c.instance_id
+                          AND v.memory_id=c.{key} AND v.version=c.{version}
+                         WHERE c.user_id=%s AND c.instance_id=%s AND c.{key}=%s
+                           AND c.candidate_id=%s""",(uid,iid,mid,candidate_id))
+        row=cur.fetchone()
+    if row is None:
+        raise PermissionDenied("exact Memory candidate history unavailable")
+    try:
+        decision=CandidateDecisionSnapshot(origin=origin,**row)
+        cur.execute("""SELECT event_id FROM memory_revisions
+                       WHERE user_id=%s AND instance_id=%s AND memory_id=%s AND version=%s""",
+                    (uid,iid,mid,decision.target_version))
+        revision=cur.fetchone()
+        if revision is None or revision["event_id"]!=decision.target_revision_event_id:
+            raise ValueError("candidate target revision mismatch")
+        return CandidateDecisionHistory(identity=identity,decision=decision,storage_state=storage_state)
+    except (ValidationError,ValueError,TypeError) as exc:
+        raise VersionConflict("Memory candidate history inconsistent") from exc
+
+
+def read_memory_candidate_decision(connection,authority,memory_id,candidate_id,*,origin):
+    """Trusted, read-only exact candidate history for an already prepared target."""
+    require_idle(connection)
+    _authority(authority)
+    if (type(memory_id) is not UUID or type(candidate_id) is not UUID
+            or type(origin) is not str or origin not in ("EXPLICIT_EXTRACTION","REVIEWED_MODEL")):
+        raise ValueError("exact opaque candidate identity and origin required")
+    try:
+        with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            _timeouts(cur)
+            uid,iid=authority.user_id,authority.instance_id
+            _scope(cur,uid,iid)
+            return _candidate_history(cur,uid,iid,memory_id,origin,candidate_id)
+    except (LockNotAvailable,DeadlockDetected,QueryCanceled) as exc:
+        raise VersionConflict("Memory candidate history unavailable; reload") from exc
