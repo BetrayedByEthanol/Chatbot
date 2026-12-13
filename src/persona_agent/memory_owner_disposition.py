@@ -174,6 +174,11 @@ def _assess(cur,auth,change,*,write):
     deadline=monotonic()+5
     request=change.target
     prep,assessment,blockers=_assess_target(cur,auth,request,write=write)
+    cur.execute("""SELECT 1 FROM memory_disposition_bundle_consumptions
+        WHERE user_id=%s AND instance_id=%s AND (memory_id=%s OR request_id=%s) LIMIT 1""",
+        (*_scope_args(auth),request.memory_id,change.request_id))
+    if cur.fetchone() is not None:
+        blockers.append("BUNDLE_CONSUMPTION_IDENTITY_RESERVED")
     epoch,policy_revision,policy_blockers=_policy_assessment(cur,auth,request.memory_id,
         policy_ref=prep["policy_ref"],request_recorded_at=prep["request_recorded_at"],expires_at=change.expires_at)
     blockers.extend(policy_blockers)
