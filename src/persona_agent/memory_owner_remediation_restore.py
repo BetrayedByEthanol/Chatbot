@@ -1,0 +1,146 @@
+"""Governance v5 pins narrow remediation receipts and late-write schema."""
+import hmac
+from time import monotonic
+from psycopg.rows import dict_row
+from psycopg.errors import LockNotAvailable,DeadlockDetected,QueryCanceled
+from .admin_configuration import _authority
+from .operation_contracts import require_idle
+from .retention_governance import _begin,_scope_args,FLAGS
+from .memory_restore_contracts import metadata_digest
+from .memory_cross_owner_restore import _checkpoint_cross_owner
+from .memory_owner_remediation import _RECEIPTS,_receipt
+from .runtime import PermissionDenied,VersionConflict
+
+TABLE="memory_owner_remediation_receipts"
+_LATE_TRIGGERS=(
+    ("conversation_responses","zz_withdrawn_owner_conversation_responses","RESPONSE","INSERT"),
+    ("conversation_assistant_followups","zz_withdrawn_owner_conversation_assistant_followups","FOLLOWUP","INSERT"),
+    ("conversation_tool_results","zz_withdrawn_owner_conversation_tool_results","TOOL_RESULT","INSERT"),
+    ("procedure_agent_operation_results","zz_withdrawn_owner_procedure_agent_operation_results","AGENT_RESULT","INSERT"),
+    ("dialogue_referents","zz_withdrawn_owner_dialogue_referents","DIRECT","INSERT"),
+    ("conversation_response_raw_lineage","zz_withdrawn_owner_conversation_response_raw_lineage","RAW_RESPONSE","INSERT"),
+    ("conversation_summaries","zz_withdrawn_owner_conversation_summaries","SUMMARY","INSERT"),
+    ("memory_episodes","zz_withdrawn_owner_memory_episodes","EPISODE","INSERT"),
+    ("cognitive_jobs","zz_withdrawn_owner_cognitive_jobs","COGNITIVE_JOB","INSERT OR UPDATE"),
+    ("cognitive_reflections","zz_withdrawn_owner_cognitive_reflections","REFLECTION","INSERT"),
+    ("cognitive_intentions","zz_withdrawn_owner_cognitive_intentions","INTENTION","INSERT"),
+    ("cognitive_expectation_revisions","zz_withdrawn_owner_cognitive_expectation_revisions","ARRAY","INSERT"),
+    ("cognitive_predictions","zz_withdrawn_owner_cognitive_predictions","PREDICTION","INSERT"),
+    ("cognitive_expectation_comparisons","zz_withdrawn_owner_cognitive_expectation_comparisons","COMPARISON","INSERT"),
+    ("cognitive_prediction_resolutions","zz_withdrawn_owner_cognitive_prediction_resolutions","PREDICTION_RESOLUTION","INSERT"),
+    ("emotion_appraisals","zz_withdrawn_owner_emotion_appraisals","DIRECT","INSERT"),
+    ("relationship_observations","zz_withdrawn_owner_relationship_observations","RELATIONSHIP","INSERT"),
+    ("relationship_preference_revisions","zz_withdrawn_owner_relationship_preference_revisions","DIRECT","INSERT"),
+    ("goal_records","zz_withdrawn_owner_goal_records","DIRECT","INSERT"),
+    ("goal_evidence","zz_withdrawn_owner_goal_evidence","DIRECT","INSERT"),
+    ("goal_strategies","zz_withdrawn_owner_goal_strategies","DIRECT","INSERT"),
+    ("goal_strategy_selections","zz_withdrawn_owner_goal_strategy_selections","DIRECT","INSERT"),
+    ("goal_tasks","zz_withdrawn_owner_goal_tasks","APPROVAL","INSERT"),
+    ("task_outcome_reports","zz_withdrawn_owner_task_outcome_reports","APPROVAL","INSERT"),
+    ("task_user_confirmations","zz_withdrawn_owner_task_user_confirmations","APPROVAL","INSERT"),
+    ("task_priority_rules","zz_withdrawn_owner_task_priority_rules","APPROVAL","INSERT"),
+    ("goal_outcome_assessments","zz_withdrawn_owner_goal_outcome_assessments","APPROVAL","INSERT"),
+    ("personalized_procedure_revisions","zz_withdrawn_owner_personalized_procedure_revisions","APPROVAL","INSERT"),
+    ("procedure_template_versions","zz_withdrawn_owner_procedure_template_versions","PUBLISHER","INSERT"),
+    ("procedure_runs","zz_withdrawn_owner_procedure_runs","APPROVAL","INSERT"),
+    ("procedure_run_step_events","zz_withdrawn_owner_procedure_run_step_events","APPROVAL","INSERT"),
+    ("procedure_agent_operation_authorizations","zz_withdrawn_owner_procedure_agent_operation_authorizations","APPROVAL","INSERT"),
+    ("procedure_run_evaluations","zz_withdrawn_owner_procedure_run_evaluations","DIRECT","INSERT"),
+    ("procedure_adaptation_proposals","zz_withdrawn_owner_procedure_adaptation_proposals","DIRECT","INSERT"),
+    ("procedure_adaptation_decisions","zz_withdrawn_owner_procedure_adaptation_decisions","APPROVAL","INSERT"),
+)
+_FUNCTIONS=("require_unwithdrawn_owner_sources(uuid,uuid,uuid[])",
+    "owner_summary_source_ids(uuid,uuid,uuid,bigint,bigint,uuid[])",
+    "owner_job_source_ids(uuid,uuid,uuid)","fence_withdrawn_owner_evidence()",
+    "fence_owner_remediation_receipt()")
+
+
+def remediation_schema_evidence(cur):
+    cur.execute("""SELECT conname,contype::text AS kind,convalidated,
+        pg_get_constraintdef(oid) AS definition FROM pg_constraint
+        WHERE conrelid=to_regclass(%s) AND contype IN ('c','f','p','u')
+        ORDER BY conname LIMIT 65""",(TABLE,))
+    constraints=cur.fetchall()
+    if (len(constraints)>64 or not any(c["definition"]=="PRIMARY KEY (user_id, instance_id, request_id)" for c in constraints)
+            or not any(c["definition"]=="UNIQUE (user_id, instance_id, review_id)" for c in constraints)
+            or sum(c["kind"]=="f" for c in constraints)!=3
+            or any(c["convalidated"] is not True or c["definition"] is None for c in constraints)):
+        raise VersionConflict("owner remediation constraints inconsistent")
+    expected={name:(table,"fence_withdrawn_owner_evidence",True,shape,op)
+              for table,name,shape,op in _LATE_TRIGGERS}
+    expected["immutable_memory_owner_remediation"]=(TABLE,"protect_private_admin_evidence",False,None,None)
+    expected["exact_memory_owner_remediation"]=(TABLE,"fence_owner_remediation_receipt",False,None,None)
+    cur.execute("""SELECT t.tgname,t.tgenabled::text AS enabled,t.tgdeferrable,t.tginitdeferred,
+        p.proname,c.relname,pg_get_triggerdef(t.oid) AS definition,
+        pg_get_functiondef(p.oid) AS function_definition
+        FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_class c ON c.oid=t.tgrelid
+        WHERE NOT t.tgisinternal AND t.tgname=ANY(%s::text[])
+          AND c.oid=to_regclass(c.relname) ORDER BY t.tgname""",(list(expected),))
+    rows=cur.fetchall()
+    if len(rows)!=len(expected) or {r["tgname"] for r in rows}!=set(expected):
+        raise VersionConflict("owner remediation trigger inventory inconsistent")
+    for row in rows:
+        table,fn,deferred,shape,op=expected[row["tgname"]]
+        if (row["relname"]!=table or row["proname"]!=fn or row["enabled"] not in ("O","A")
+                or row["tgdeferrable"] is not deferred or row["tginitdeferred"] is not deferred
+                or row["definition"] is None or row["function_definition"] is None):
+            raise VersionConflict("owner remediation trigger boundary inconsistent")
+        if deferred and (f"AFTER {op} ON " not in row["definition"]
+                or f"fence_withdrawn_owner_evidence('{shape}')" not in row["definition"]):
+            raise VersionConflict("owner remediation trigger shape inconsistent")
+    cur.execute("""SELECT name,pg_get_functiondef(to_regprocedure(name)) AS definition
+        FROM unnest(%s::text[]) AS names(name) ORDER BY name""",(list(_FUNCTIONS),))
+    functions=cur.fetchall()
+    if len(functions)!=len(_FUNCTIONS) or any(r["definition"] is None for r in functions):
+        raise VersionConflict("owner remediation fence functions unavailable")
+    return {"constraints":[{"name":r["conname"],"kind":r["kind"],
+        "definition_sha256":metadata_digest(r["definition"])} for r in constraints],
+        "triggers":[{"name":r["tgname"],"enabled":r["enabled"],
+        "definition_sha256":metadata_digest(r["definition"]),
+        "function_sha256":metadata_digest(r["function_definition"])} for r in rows],
+        "functions":[{"name":r["name"],"definition_sha256":metadata_digest(r["definition"])} for r in functions]}
+
+
+def _checkpoint_remediation(cur,auth):
+    deadline=monotonic()+5
+    def bounded():
+        if monotonic()>deadline:
+            raise VersionConflict("owner remediation checkpoint time bound reached")
+    prior=_checkpoint_cross_owner(cur,auth)
+    bounded()
+    schema=remediation_schema_evidence(cur)
+    cur.execute(_RECEIPTS+""" WHERE r.user_id=%s AND r.instance_id=%s
+        ORDER BY r.request_id LIMIT 257""",_scope_args(auth))
+    rows=cur.fetchall()
+    if len(rows)>256:
+        raise VersionConflict("owner remediation checkpoint bound reached")
+    evidence=[]
+    for row in rows:
+        bounded()
+        evidence.append(_receipt(cur,row,replayed=False))
+    bounded()
+    checkpoint={"contract_version":5,"user_id":str(auth.user_id),"instance_id":str(auth.instance_id),
+        "governance_v4_sha256":prior["checkpoint_sha256"],"owner_remediation_count":len(rows),
+        "owner_remediation_sha256":metadata_digest(evidence),"remediation_schema_sha256":metadata_digest(schema)}
+    return {**checkpoint,"checkpoint_sha256":metadata_digest({"domain":"memory.governance.restore.v5",
+        "checkpoint":checkpoint})}
+
+
+def capture_remediation_checkpoint(connection,auth,*,expected_sha256=None):
+    require_idle(connection)
+    _authority(auth)
+    if expected_sha256 is not None and (type(expected_sha256) is not str or len(expected_sha256)!=64
+            or any(c not in "0123456789abcdef" for c in expected_sha256)):
+        raise PermissionDenied("independently retained scoped governance v5 digest required")
+    try:
+        with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
+            _begin(cur,auth,write=False)
+            result={"type":"memory_governance_v5_checkpoint",**_checkpoint_remediation(cur,auth),
+                    "startup_authorized":False,"restoration_complete":False,
+                    "dependency_closure_complete":False,**FLAGS}
+            if expected_sha256 is not None:
+                result.update(type="memory_governance_v5_verification",
+                    checkpoint_matches=hmac.compare_digest(result["checkpoint_sha256"],expected_sha256))
+            return result
+    except (LockNotAvailable,DeadlockDetected,QueryCanceled) as exc:
+        raise VersionConflict("owner remediation checkpoint unavailable; reload") from exc
