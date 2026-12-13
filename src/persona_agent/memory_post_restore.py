@@ -24,7 +24,15 @@ _CANDIDATES="""SELECT i.origin,i.candidate_id,
          ELSE m.candidate_id IS NOT NULL END AS live_present,
     a.candidate_id IS NOT NULL AS archive_present,
     CASE WHEN i.origin='EXPLICIT_EXTRACTION' THEN x.target_memory_id
-         ELSE m.approved_memory_id END AS live_target
+         ELSE m.approved_memory_id END AS live_target,
+    CASE WHEN i.origin='EXPLICIT_EXTRACTION' THEN x.target_version
+         ELSE m.approved_version END AS live_target_version,
+    CASE WHEN i.origin='EXPLICIT_EXTRACTION' THEN x.source_turn_id
+         ELSE m.source_turn_id END AS live_source_turn_id,
+    CASE WHEN i.origin='EXPLICIT_EXTRACTION' THEN x.source_event_id
+         ELSE m.source_event_id END AS live_source_event_id,
+    CASE WHEN i.origin='EXPLICIT_EXTRACTION' THEN x.status
+         ELSE m.status END AS live_status
     FROM memory_candidate_identities i
     LEFT JOIN memory_extraction_candidates x ON i.origin='EXPLICIT_EXTRACTION'
         AND x.candidate_id=i.candidate_id AND x.user_id=i.user_id AND x.instance_id=i.instance_id
@@ -69,6 +77,7 @@ _EVENTS="""WITH direct AS (
         AND t.conversation_id=w.conversation_id AND t.turn_id=w.source_turn_id
       WHERE p.user_id=%(uid)s AND p.instance_id=%(iid)s
     ) SELECT e.event_id,e.event_type,e.schema_version,e.stream_id,e.stream_sequence,
+       e.trust_level,e.correlation_id,e.causation_id,e.recorded_at,e.occurred_at,
        d.memory_id AS linked_memory_id,e.memory_replay_state,e.memory_replay_target_id,
        e.memory_replay_disposition_ref,e.memory_payload_state,e.memory_payload_disposition_ref,
        e.payload IS NOT NULL AS payload_present,e.payload_ref IS NOT NULL AS payload_ref_present,
@@ -80,12 +89,13 @@ _EVENTS="""WITH direct AS (
     WHERE e.user_id=%(uid)s AND e.instance_id=%(iid)s
       AND (d.event_id IS NOT NULL OR e.memory_replay_state='RETIRED' OR e.memory_payload_state='CLEARED')
     ORDER BY e.event_id,d.memory_id"""
-_OUTBOX="""SELECT o.outbox_id,o.event_id,o.dispatched_at,o.retired_at,o.retirement_disposition_ref
+_OUTBOX="""SELECT o.outbox_id,o.event_id,o.created_at,o.dispatched_at,o.retired_at,o.retirement_disposition_ref
     FROM outbox o JOIN events e ON e.event_id=o.event_id
     WHERE e.user_id=%s AND e.instance_id=%s AND (o.event_id=ANY(%s::uuid[]) OR o.retired_at IS NOT NULL)
     ORDER BY o.outbox_id"""
-_DELIVERIES="""SELECT d.delivery_id,d.event_id,d.status,d.attempt_count,d.max_attempts,
+_DELIVERIES="""SELECT d.delivery_id,d.event_id,d.consumer_id,d.status,d.attempt_count,d.max_attempts,
         d.claim_generation,d.processed_at,d.retired_from_status,d.retired_at,d.retirement_disposition_ref,
+        d.eligible_at,d.created_at,d.updated_at,d.lease_until,d.worker_id IS NOT NULL AS worker_present,
         d.last_error IS NOT NULL AS diagnostic_present
     FROM event_deliveries d JOIN events e ON e.event_id=d.event_id
     WHERE e.user_id=%s AND e.instance_id=%s AND (d.event_id=ANY(%s::uuid[]) OR d.status='RETIRED')
@@ -126,8 +136,16 @@ def _post_snapshot(cur,authority):
     candidates=rows(_CANDIDATES,(uid,iid))
     pin("candidate_identity_reservations",candidates)
     archives=rows(_ARCHIVES,(uid,iid))
-    if any(not a["lineage_valid"] for a in archives):
-        blockers.add("CANDIDATE_ARCHIVE_LINEAGE_INCONSISTENT")
+    by_candidate={(c["origin"],c["candidate_id"]):c for c in candidates}
+    for a in archives:
+        c=by_candidate.get((a["origin"],a["candidate_id"]))
+        if (not a["lineage_valid"] or c is None
+                or (c["live_present"] and
+                    (c["live_target"],c["live_target_version"],c["live_source_turn_id"],
+                     c["live_source_event_id"],c["live_status"])!=
+                    (a["target_memory_id"],a["target_version"],a["source_turn_id"],
+                     a["source_event_id"],a["status"]))):
+            blockers.add("CANDIDATE_ARCHIVE_LINEAGE_INCONSISTENT")
     pin("candidate_decision_archives",archives)
     # Detect missing or cross-scope reservations even when no archive exists.
     for origin,table in (("EXPLICIT_EXTRACTION","memory_extraction_candidates"),
@@ -231,6 +249,7 @@ def _post_snapshot(cur,authority):
         if (e is None or (e["memory_replay_state"]=="RETIRED" and d["status"]=="CLAIMED")
                 or (d["status"]=="RETIRED" and
                     (e["memory_replay_state"]!="RETIRED" or d["processed_at"] is not None
+                     or d["worker_present"] or d["lease_until"] is not None
                      or d["retired_at"] is None or d["retired_from_status"] not in
                         ("PENDING","RETRY_PENDING","DEFERRED","FAILED")
                      or d["retirement_disposition_ref"] in (None,e["memory_replay_disposition_ref"])))):
