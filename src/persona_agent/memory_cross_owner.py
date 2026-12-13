@@ -96,6 +96,10 @@ def _assess_review(cur,auth,change,*,write=False):
     _,policy_revision,policy_blockers=_policy_assessment(cur,auth,change.target.memory_id,
         policy_ref=prep["policy_ref"],request_recorded_at=prep["request_recorded_at"],expires_at=change.expires_at)
     blockers.extend(policy_blockers)
+    cur.execute("""SELECT count(*) AS n FROM (SELECT 1 FROM memory_cross_owner_reviews
+        WHERE user_id=%s AND instance_id=%s LIMIT 256) bounded""",_scope_args(auth))
+    if cur.fetchone()["n"]>=256:
+        blockers.append("CROSS_OWNER_REVIEW_LEDGER_BOUND_REACHED")
     if sha!=change.expected_inventory_sha256:
         blockers.append("CROSS_OWNER_INVENTORY_CHANGED")
     missing,unexpected=_coverage(change,grouped[change.owner])
