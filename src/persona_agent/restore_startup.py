@@ -29,9 +29,12 @@ def database_startup_blockers(cur):
     if not _audit_activation_guards(cur):
         blockers.append("AUDIT_ACTIVATION_GUARDS_NOT_VERIFIED")
     cur.execute("""SELECT to_regclass('memory_candidate_identities') IS NOT NULL AS registry_present,
+                          (to_regclass('memory_retention_governance_scopes') IS NOT NULL
+                           AND to_regclass('memory_retention_governance_revisions') IS NOT NULL
+                           AND to_regclass('memory_owner_disposition_authorizations') IS NOT NULL) AS governance_present,
                           current_setting('session_replication_role')='origin' AS origin_role""")
     row=cur.fetchone()
-    if not row["registry_present"] or not row["origin_role"]:
+    if not row["registry_present"] or not row["governance_present"] or not row["origin_role"]:
         blockers.append("RETENTION_SCHEMA_NOT_VERIFIED")
     return blockers
 
@@ -57,6 +60,12 @@ def startup_blockers(connection,*,env=None,full=False):
             if full and not blockers:
                 from .memory_restore_schema import retention_schema_evidence
                 _,blockers=retention_schema_evidence(cur)
+                from .retention_governance_restore import governance_schema_evidence
+                from .runtime import VersionConflict
+                try:
+                    governance_schema_evidence(cur)
+                except VersionConflict:
+                    blockers.append("RETENTION_GOVERNANCE_SCHEMA_NOT_VERIFIED")
             return blockers
     except Exception:
         # Never disclose SQL, connection strings or private restored data.
