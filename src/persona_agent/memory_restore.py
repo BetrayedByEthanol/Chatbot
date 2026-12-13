@@ -178,8 +178,8 @@ def verify_memory_restore_checkpoint(connection,authority,checkpoint,*,expected_
                 "remaining_blockers":["LATEST_EXTERNAL_CHECKPOINT_PROVENANCE_NOT_VERIFIED",
                     "EVENT_AND_RECEIPT_CONTENT_REPLAY_DISPOSITION_MISSING",
                     "CROSS_OWNER_AND_EXTERNAL_COPY_RECONCILIATION_REQUIRED",
-                    "AUTOMATIC_STARTUP_INTERLOCK_NOT_IMPLEMENTED",
-                    "POST_ACTIVATION_TOMBSTONE_RESTORE_CONTRACT_MISSING"],
+                    "POST_ACTIVATION_STARTUP_RELEASE_NOT_AUTHORIZED",
+                    "V2_POST_ACTIVATION_CHECKPOINT_REQUIRED"],
                 **_FLAGS,"semantics":"EXACT SCOPED METADATA COMPARISON ONLY; keep restore offline until authorized"}
     except (LockNotAvailable,DeadlockDetected,QueryCanceled) as exc:
         raise VersionConflict("Memory restoration verification unavailable") from exc
