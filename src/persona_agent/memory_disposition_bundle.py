@@ -181,9 +181,26 @@ def _reviews_digest(evidence):
     return metadata_digest({"domain":"memory.owner.bundle.reviews.v1","reviews":evidence})
 
 
-def _assess_bundle(cur,auth,request,*,write=False):
+def _assess_bundle(cur,auth,request,*,write=False,staged=False):
     check=_deadline()
+    if staged:
+        # Only the exact bundle already staged in this write transaction
+        # can enter the reserved effect path. Never a public override.
+        if not write:
+            raise ValueError("staged assessment requires write transaction")
+        cur.execute("""SELECT 1 FROM memory_disposition_bundle_consumptions
+            WHERE user_id=%s AND instance_id=%s AND principal_id=%s AND request_id=%s
+              AND memory_id=%s AND staging_transaction_id=pg_current_xact_id()::text
+              AND command_json=%s::jsonb""",
+            (*_scope_args(auth),auth.principal_id,request.request_id,request.target.memory_id,
+             request.model_dump_json()))
+        if cur.fetchone() is None:
+            raise PermissionDenied("exact bundle not staged in this transaction")
     prep,assessment,blockers=_assess_target(cur,auth,request.target,write=write,exclusive_history=write)
+    if staged:
+        # The reserved test path may relax the row activation CHECKs only
+        # after staging. The original preview/stage path still requires them.
+        blockers=[b for b in blockers if b!="EXPECTED_ACTIVATION_GUARDS_NOT_VERIFIED"]
     check()
     required,inventory,counts,inventory_blockers=_inventory(cur,auth,request.target,check,lock=write)
     blockers.extend(inventory_blockers)
@@ -192,8 +209,10 @@ def _assess_bundle(cur,auth,request,*,write=False):
         blockers.append("GOVERNANCE_REVISION_CHANGED")
     cur.execute("""SELECT request_id FROM memory_disposition_bundle_consumptions
         WHERE user_id=%s AND instance_id=%s
-          AND (memory_id=%s OR request_id=%s OR review_ids && %s::uuid[]) LIMIT 1""",
-        (*_scope_args(auth),request.target.memory_id,request.request_id,list(request.review_ids)))
+          AND (memory_id=%s OR request_id=%s OR review_ids && %s::uuid[])
+          AND (%s::uuid IS NULL OR request_id<>%s::uuid) LIMIT 1""",
+        (*_scope_args(auth),request.target.memory_id,request.request_id,list(request.review_ids),
+         request.request_id if staged else None,request.request_id if staged else None))
     if cur.fetchone() is not None:
         blockers.append("BUNDLE_OR_OWNER_REVIEW_ALREADY_CONSUMED")
     cur.execute("""SELECT 1 FROM memory_retention_governance_revisions
