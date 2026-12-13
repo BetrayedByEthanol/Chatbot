@@ -39,6 +39,9 @@ def database_startup_blockers(cur):
     from .memory_disposition_bundle_restore import bundle_activation_guard
     if not bundle_activation_guard(cur):
         blockers.append("BUNDLE_CONSUMPTION_ACTIVATION_GUARD_NOT_VERIFIED")
+    from .memory_owner_effect_restore import effect_activation_guard
+    if not effect_activation_guard(cur):
+        blockers.append("OWNER_EFFECT_ACTIVATION_GUARD_NOT_VERIFIED")
     return blockers
 
 
@@ -74,6 +77,11 @@ def startup_blockers(connection,*,env=None,full=False):
                     bundle_schema_evidence(cur)
                 except VersionConflict:
                     blockers.append("RETENTION_BUNDLE_SCHEMA_NOT_VERIFIED")
+                from .memory_owner_effect_restore import effect_schema_evidence
+                try:
+                    effect_schema_evidence(cur)
+                except VersionConflict:
+                    blockers.append("RETENTION_OWNER_EFFECT_SCHEMA_NOT_VERIFIED")
             return blockers
     except Exception:
         # Never disclose SQL, connection strings or private restored data.
