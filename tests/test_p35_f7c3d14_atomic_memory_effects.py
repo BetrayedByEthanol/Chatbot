@@ -13,7 +13,7 @@ from persona_agent.memory_disposition_bundle_contracts import DispositionBundleR
 from persona_agent.memory_removal_contracts import MemoryRemovalPlanRequest
 from persona_agent.retention_governance_contracts import SetRetentionPolicy
 from persona_agent.restore_startup import startup_blockers,database_startup_blockers
-from persona_agent.runtime import PermissionDenied,VersionConflict,IdempotencyConflict
+from persona_agent.runtime import PermissionDenied,VersionConflict
 from persona_agent.memory import admit_memory
 from persona_agent.memory_identity import historical_write_receipt
 from test_p35_f7c3d4_memory_erasure_preparation import fixture,withdraw_all,preview,apply
@@ -173,6 +173,15 @@ def test_atomic_owner_effects_and_failure_rollback(dsn,monkeypatch):
             assert cur.fetchone()["matches"]
             history=effects._effect_history(cur,auth,bundle.request_id)
             assert history["postconditions_match"] and history["receipt"]==receipt.model_dump(mode="json")
+            assert "tea" not in receipt.model_dump_json() and consumer not in receipt.model_dump_json()
+            # A shape-valid receipt cannot certify changed audit evidence.
+            with conn.transaction(force_rollback=True):
+                cur.execute("UPDATE events SET payload=payload||'{\"unexpected\":true}'::jsonb WHERE event_id=%s",
+                            (receipt.event_id,))
+                cur.execute("SELECT memory_owner_effects_match(%s,%s,%s) AS matches",(uid,iid,bundle.request_id))
+                assert not cur.fetchone()["matches"]
+                with pytest.raises(VersionConflict,match="postconditions changed"):
+                    effects._effect_history(cur,auth,bundle.request_id)
             with pytest.raises(PermissionDenied):
                 effects._effect_history(cur,replace(auth,principal_id=uuid4()),bundle.request_id)
             assert _checkpoint_effects(cur,auth)["effect_receipt_count"]==1
@@ -186,6 +195,10 @@ def test_atomic_owner_effects_and_failure_rollback(dsn,monkeypatch):
                 r for r in before["deliveries"] if r["delivery_id"]==processed)
             assert next(r for r in after["deliveries"] if r["delivery_id"]==pending)["status"]=="RETIRED"
             assert historical_write_receipt(cur,uid,iid,mid,rid).replay_state=="RETIRED"
+            from persona_agent.memory import _admit_memory_in_transaction
+            from persona_agent.runtime import IdempotencyConflict
+            with pytest.raises(IdempotencyConflict,match="retired"),conn.transaction():
+                _admit_memory_in_transaction(cur,actor(uid),candidate(iid,source.conversation_id,source,key=key))
             cur.execute("SELECT to_jsonb(m) AS row FROM memory_records m WHERE memory_id=%s",(other.memory_id,))
             assert cur.fetchone()["row"]==unrelated
             cur.execute("SELECT 1 FROM memory_entities WHERE entity_id=%s",(entity,))
