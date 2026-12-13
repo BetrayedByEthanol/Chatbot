@@ -288,7 +288,7 @@ def inventory(cur,auth,target):
     params=dict(uid=auth.user_id,iid=auth.instance_id,mid=target.memory_id)
     # Combine the fixed uncertainty projections with the exact identities in
     # one statement too, so no READ COMMITTED split snapshot is certified.
-    query=_CTES+""" SELECT
+    query=(_CTES+""" SELECT
        (SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY surface,object_id,revision,related_id),'[]'::jsonb)
         FROM (SELECT * FROM ("""+ " UNION ALL ".join("("+q+" LIMIT 257)" for q in _SURFACES)+
        """) all_rows ORDER BY surface,object_id,revision,related_id LIMIT 257) x) AS objects,
@@ -296,7 +296,7 @@ def inventory(cur,auth,target):
         FROM ("""+ " UNION ALL ".join(
         f"""SELECT '{owner}' AS owner,'{name}' AS uncertainty,count(*) AS observed FROM (
             SELECT 1 FROM {table} a WHERE {_SCOPE} AND ({condition}) LIMIT 257) q"""
-        for owner,name,table,condition in _COUNTS)+""") c) AS uncertainties"""
+        for owner,name,table,condition in _COUNTS)+""") c) AS uncertainties""")
     cur.execute(query,params)
     snapshot=cur.fetchone()
     rows=snapshot["objects"]
