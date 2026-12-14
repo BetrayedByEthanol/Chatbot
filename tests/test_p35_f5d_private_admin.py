@@ -185,6 +185,42 @@ def test_reflection_rejection_invalidates_intention_without_fact_promotion(dsn):
         assert conn.execute("SELECT count(*) FROM cognitive_admin_rejections WHERE reflection_id=%s",
                             (rid,)).fetchone()==(1,)
 
+    # Repeating the rejected root intention with new eligible input must
+    # commit the entire batch, not link to the rejected row and trip the
+    # deferred ancestry fence. An unrelated valid repeat still links.
+    from test_p2f12_contextual_expectations import stage,available_cognitive_slots
+    original_hypothesis=next(r for r in rows if r["kind"]=="HYPOTHESIS")
+    with available_cognitive_slots(dsn,uid,iid,1):
+        _,sources,lease=stage(dsn,uid,iid,"Garden progress was discussed again.")
+        committed=call(dsn,run_cognition,lease,FixedCognition())
+        assert (committed.reflection_count,committed.intention_count)==(2,1)
+        repeated={r["kind"]:r for r in call(dsn,list_cognitive_proposals,actor(uid),iid)
+                  if r["evidence_turn_id"]==sources[0].turn_id}
+        fresh_intention=repeated["INTENTION"]
+        child=repeated["HYPOTHESIS"]
+        assert fresh_intention["reflection_id"]!=rid
+        assert fresh_intention["related_reflection_id"] is None
+        assert child["related_reflection_id"]==original_hypothesis["reflection_id"]
+        assert {r["reflection_id"] for r in call(dsn,list_eligible_cognitive_intentions,actor(uid),iid)}=={fresh_intention["reflection_id"]}
+
+        # Reject the latest non-root hypothesis while its older parent is
+        # still eligible. The next repeat must select the eligible parent,
+        # not the rejected child.
+        p=preview(app,cred,change("REJECT_REFLECTION",child["reflection_id"],1))
+        assert approve(app,cred,p)["result_status"]=="REJECTED"
+        _,sources,lease=stage(dsn,uid,iid,"Garden progress was considered anew.")
+        committed=call(dsn,run_cognition,lease,FixedCognition(intention=False))
+        assert committed.reflection_count==1 and not committed.replayed
+        latest=next(r for r in call(dsn,list_cognitive_proposals,actor(uid),iid)
+                    if r["evidence_turn_id"]==sources[0].turn_id)
+        assert latest["related_reflection_id"]==original_hypothesis["reflection_id"]
+        assert latest["confidence"]==original_hypothesis["confidence"]
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            assert conn.execute("""SELECT related_reflection_id FROM cognitive_reflections
+                WHERE reflection_id=%s""",(child["reflection_id"],)).fetchone()==(original_hypothesis["reflection_id"],)
+            assert conn.execute("""SELECT review_status,review_version FROM cognitive_reflections
+                WHERE reflection_id=%s""",(rid,)).fetchone()==("REJECTED",2)
+
 
 def test_dismiss_estimate_does_not_change_mood_or_infer_opposite(dsn):
     from test_phase2_affect import register,tick,turn as affect_turn

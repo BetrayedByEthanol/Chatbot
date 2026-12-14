@@ -1,4 +1,4 @@
-"""Bounded identity-level dependency inventory, not transitive closure.
+"""Bounded identity-level dependency inventory with selected transitive edges.
 
 One SQL statement provides a consistent snapshot of fixed known links.
 Only UUIDs, versions, timestamps, enumerated states and explicit metadata
@@ -20,7 +20,7 @@ _RANGE="""EXISTS(SELECT 1 FROM conversation_turns t JOIN roots r ON r.id=t.turn_
 _REF="""a.evidence_refs @> jsonb_build_array(jsonb_build_object('kind','MEMORY','id',%(mid)s::text))"""
 _TURNS="ARRAY(SELECT id FROM roots)"
 _CTES=f"""
-WITH roots AS MATERIALIZED (
+WITH RECURSIVE roots AS MATERIALIZED (
     SELECT source_turn_id AS id FROM memory_source_withdrawals
     WHERE user_id=%(uid)s AND instance_id=%(iid)s AND memory_id=%(mid)s
 ), target_slot AS MATERIALIZED (
@@ -57,9 +57,10 @@ WITH roots AS MATERIALIZED (
     SELECT a.reflection_id AS id FROM cognitive_reflections a WHERE {_SCOPE} AND
        (a.evidence_turn_id IN (SELECT id FROM roots) OR a.operation_id IN (SELECT id FROM jobs))
 ), reflections AS MATERIALIZED (
-    SELECT a.reflection_id AS id FROM cognitive_reflections a WHERE {_SCOPE} AND
-       (a.reflection_id IN (SELECT id FROM reflection_roots)
-        OR a.related_reflection_id IN (SELECT id FROM reflection_roots))
+    SELECT id FROM reflection_roots
+    UNION
+    SELECT a.reflection_id AS id FROM cognitive_reflections a JOIN reflections p
+        ON a.related_reflection_id=p.id WHERE {_SCOPE}
 ), goal_roots AS MATERIALIZED (
     SELECT a.goal_id AS id FROM goal_records a WHERE {_SCOPE} AND {_TURN}
     UNION SELECT a.goal_id FROM goal_evidence a WHERE {_SCOPE} AND {_TURN}
@@ -71,11 +72,18 @@ WITH roots AS MATERIALIZED (
     UNION SELECT a.goal_id FROM task_user_confirmations a WHERE {_SCOPE} AND ({_APPROVAL})
     UNION SELECT a.goal_id FROM task_priority_rules a WHERE {_SCOPE} AND ({_APPROVAL})
 ), goals AS MATERIALIZED (
-    SELECT a.goal_id AS id FROM goal_records a WHERE {_SCOPE} AND
-       (a.goal_id IN (SELECT id FROM goal_roots) OR a.parent_goal_id IN (SELECT id FROM goal_roots))
-), tasks AS MATERIALIZED (
+    SELECT id FROM goal_roots
+    UNION
+    SELECT a.goal_id AS id FROM goal_records a JOIN goals p ON a.parent_goal_id=p.id
+        WHERE {_SCOPE}
+), task_roots AS MATERIALIZED (
     SELECT a.task_id AS id FROM goal_tasks a WHERE {_SCOPE} AND
        (a.goal_id IN (SELECT id FROM goals) OR ({_APPROVAL}))
+), tasks AS MATERIALIZED (
+    SELECT id FROM task_roots
+    UNION
+    SELECT a.task_id AS id FROM task_dependencies a JOIN tasks p ON a.prerequisite_task_id=p.id
+        WHERE {_SCOPE}
 ), variants AS MATERIALIZED (
     SELECT a.variant_id AS id FROM personalized_procedures a WHERE {_SCOPE} AND
         (a.goal_id IN (SELECT id FROM goals) OR EXISTS(SELECT 1 FROM personalized_procedure_revisions v
@@ -273,11 +281,11 @@ _COUNTS=(
 UNRESOLVED={
     "MEMORY":["SEMANTIC_UNLINKED_AND_TRANSITIVE_COPIES","ENTITY_OWNER_AUTHORITY"],
     "CONVERSATION":["LEGACY_AND_NESTED_LINEAGE","SHARED_RAW_AND_DELIVERED_CONTENT"],
-    "COGNITION":["TRANSITIVE_REFLECTION_EXPECTATION_AND_LATE_INFERENCE"],
+    "COGNITION":["UNREPRESENTED_REFLECTION_EXPECTATION_AND_LATE_INFERENCE"],
     "EMOTION":["AGGREGATE_REAPPRAISAL_AND_LATE_OBSERVER_COMMIT"],
     "RELATIONSHIP":["AGGREGATE_REAPPRAISAL_AND_SENSITIVE_SLOT_KEYS"],
-    "GOAL":["TRANSITIVE_GOAL_EVIDENCE_AND_APPROVED_STATE"],
-    "TASK":["TRANSITIVE_TASK_DEPENDENCY_AND_EXECUTION_STATE"],
+    "GOAL":["TRANSITIVE_GOAL_EVIDENCE_OUTSIDE_HIERARCHY_AND_APPROVED_STATE"],
+    "TASK":["UNREPRESENTED_TASK_DEPENDENCIES_AND_EXECUTION_STATE"],
     "PROCEDURE":["SHARED_PUBLISHER_CONSUMER_AND_VARIANT_LINEAGE"],
     "RUNTIME":["UNKNOWN_PAYLOAD_FIELDS_OPERATION_RESULTS_AUDIO_DIAGNOSTICS"],
     "EXTERNAL":["PROVIDER_EXPORT_INDEX_BACKUP_WAL_AND_RESTORE_EVIDENCE_UNVERIFIED"],

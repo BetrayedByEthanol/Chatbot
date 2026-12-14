@@ -180,7 +180,7 @@ def test_cross_session_forecast_projection_recovery_intention_and_source_correct
             assert conn.execute("SELECT count(*) FROM goal_records WHERE user_id=%s",(user,)).fetchone()==(0,)
 
 
-def test_repeated_cross_session_interpretation_is_not_corroboration_and_stale_link_is_masked(dsn):
+def test_repeated_cross_session_interpretation_is_not_corroboration_and_stale_ancestry_is_excluded(dsn):
     user,instance,_=seed(dsn)
     with available_cognitive_slots(dsn,user,instance,1):
         from test_phase2_cognition import FixedCognition
@@ -197,14 +197,113 @@ def test_repeated_cross_session_interpretation_is_not_corroboration_and_stale_li
         assert new["epistemic_status"]==old["epistemic_status"]=="MODEL_INTERPRETED"
         assert call(dsn,read_expectation,actor(user),instance,"daily walk") is None
         invalidate(dsn,user,instance,saved,"RETRACT")
-        surviving,=call(dsn,list_cognitive_proposals,actor(user),instance)
-        assert surviving["reflection_id"]==new["reflection_id"]
-        assert surviving["related_reflection_id"] is None
+        # F7c3d17 conservatively treats a recorded repeat link as a
+        # dependency. Masking the link alone would silently make the
+        # existing derived interpretation look independent.
+        assert call(dsn,list_cognitive_proposals,actor(user),instance)==()
         with psycopg.connect(dsn,autocommit=True) as conn:
             assert conn.execute("SELECT related_reflection_id FROM cognitive_reflections WHERE reflection_id=%s",
                                 (new["reflection_id"],)).fetchone()==(old["reflection_id"],)
             assert conn.execute("SELECT count(*) FROM memory_records WHERE user_id=%s AND record_status='ACTIVE'",
                                 (user,)).fetchone()==(0,)
+        # A genuinely new eligible pass may propose the same interpretation
+        # without inheriting the invalidated chain or boosting confidence.
+        _,third,lease=stage(dsn,user,instance,"Garden progress was considered anew.")
+        committed=call(dsn,run_cognition,lease,FixedCognition(intention=False))
+        assert committed.reflection_count==1 and not committed.replayed
+        fresh,=call(dsn,list_cognitive_proposals,actor(user),instance)
+        assert fresh["reflection_id"] not in (old["reflection_id"],new["reflection_id"])
+        assert fresh["related_reflection_id"] is None
+        assert fresh["evidence_turn_id"]==third[0].turn_id
+        assert fresh["confidence"]==old["confidence"]
+        assert fresh["epistemic_status"]=="MODEL_INTERPRETED"
+
+
+def test_repeat_parent_reserves_ancestry_capacity_without_losing_valid_history(dsn):
+    from persona_agent.cognitive_lineage import reflection_lineage_current_sql
+    from test_phase2_cognition import FixedCognition
+
+    user,instance,_=seed(dsn)
+
+    def extend(conn,parent,ids):
+        # Seed the long, otherwise eligible history efficiently using the
+        # exact persisted source, fingerprint and interpretation of a real
+        # owner commit. All original deferred evidence fences remain active.
+        conn.execute("""INSERT INTO cognitive_reflections(
+            reflection_id,operation_id,user_id,instance_id,conversation_id,
+            evidence_turn_id,related_reflection_id,content_fingerprint,
+            evidence_quote,kind,subject,content,confidence,temporal_scope,
+            model_id,processed_through_sequence,created_at)
+            SELECT added.reflection_id,r.operation_id,r.user_id,r.instance_id,
+                r.conversation_id,r.evidence_turn_id,
+                lag(added.reflection_id,1,r.reflection_id) OVER (ORDER BY added.ordinal),
+                r.content_fingerprint,r.evidence_quote,r.kind,r.subject,
+                r.content,r.confidence,r.temporal_scope,r.model_id,
+                r.processed_through_sequence,
+                r.created_at+added.ordinal*interval '1 microsecond'
+            FROM cognitive_reflections r
+            CROSS JOIN unnest(%s::uuid[]) WITH ORDINALITY AS added(reflection_id,ordinal)
+            WHERE r.user_id=%s AND r.instance_id=%s AND r.reflection_id=%s
+            ORDER BY added.ordinal""",(ids,user,instance,parent))
+
+    def ancestry(conn,rid):
+        return conn.execute("""SELECT count(*),bool_or(related_reflection_id IS NULL)
+            FROM cognitive_reflection_ancestry(%s,%s,%s)""",
+            (user,instance,rid)).fetchone()
+
+    def eligibility(conn,rid):
+        return conn.execute(f"""SELECT {reflection_lineage_current_sql()},
+            {reflection_lineage_current_sql("r",reserve_child=True)}
+            FROM cognitive_reflections r WHERE r.user_id=%s AND r.instance_id=%s
+            AND r.reflection_id=%s""",(user,instance,rid)).fetchone()
+
+    def committed_reflection(conn,lease):
+        return conn.execute("""SELECT reflection_id,related_reflection_id,confidence,epistemic_status
+            FROM cognitive_reflections WHERE operation_id=%s AND kind='HYPOTHESIS'""",
+            (lease.operation_id,)).fetchone()
+
+    with available_cognitive_slots(dsn,user,instance,1):
+        _,_,lease=stage(dsn,user,instance,"Garden progress was slow.")
+        call(dsn,run_cognition,lease,FixedCognition(intention=False))
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            root,_,confidence,epistemic=committed_reflection(conn,lease)
+            ids=[uuid4() for _ in range(254)]
+            extend(conn,root,ids)
+            parent255=ids[-1]
+            assert ancestry(conn,parent255)==(255,True)
+            assert eligibility(conn,parent255)==(True,True)
+
+        # The 256th row is legal, and a second unrelated proposal in this
+        # same batch must also commit.
+        _,_,lease=stage(dsn,user,instance,"Garden progress was discussed again.")
+        committed=call(dsn,run_cognition,lease,FixedCognition())
+        assert (committed.reflection_count,committed.intention_count)==(2,1)
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            full,parent,actual_confidence,actual_epistemic=committed_reflection(conn,lease)
+            assert (parent,actual_confidence,actual_epistemic)==(parent255,confidence,epistemic)
+            assert ancestry(conn,full)==(256,True)
+            assert eligibility(conn,full)==(True,False)
+            # Do not weaken the database boundary to accommodate admission.
+            with pytest.raises(psycopg.Error) as error:
+                extend(conn,full,[uuid4()])
+            assert error.value.sqlstate=="P7501"
+
+        # The 257th repeated interpretation takes the newest shorter
+        # eligible parent, not the full chain. It is not treated as fresh
+        # corroboration and the rest of the batch is not lost.
+        for _ in range(2):
+            _,_,lease=stage(dsn,user,instance,"Garden progress was considered anew.")
+            committed=call(dsn,run_cognition,lease,FixedCognition())
+            assert (committed.reflection_count,committed.intention_count)==(2,1)
+            assert not committed.replayed
+            with psycopg.connect(dsn,autocommit=True) as conn:
+                child,parent,actual_confidence,actual_epistemic=committed_reflection(conn,lease)
+                assert (parent,actual_confidence,actual_epistemic)==(parent255,confidence,epistemic)
+                assert ancestry(conn,child)==(256,True)
+                assert eligibility(conn,child)==(True,False)
+                assert eligibility(conn,full)==(True,False)
+                assert conn.execute("""SELECT related_reflection_id FROM cognitive_reflections
+                    WHERE reflection_id=%s""",(full,)).fetchone()==(parent255,)
 
 
 def test_session_review_neutral_ending_and_pending_range(dsn):
