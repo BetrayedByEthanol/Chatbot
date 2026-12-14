@@ -452,6 +452,9 @@ def read_shared_procedure(connection: Connection, actor: TrustedActor, instance_
             if template is None:
                 raise PermissionDenied("shared template is not visible to this persona")
             pinned=version if version is not None else template["current_version"]
+            cur.execute("SELECT workflow_shared_template_current(%s,%s) AS eligible",(template_id,pinned))
+            if not cur.fetchone()["eligible"]:
+                raise PermissionDenied("shared procedure version evidence unavailable")
             definition=_definition(cur,template_id,pinned,persona_id)
             return SharedProcedureView(template_id=template_id,persona_id=persona_id,
                                        version=pinned,definition=definition,
@@ -522,6 +525,7 @@ def list_shared_procedures(connection: Connection, actor: TrustedActor,
                      ON v.template_id=t.template_id
                     AND v.version=t.current_version
                    WHERE t.persona_id=%s AND t.approved
+                     AND workflow_shared_template_current(t.template_id,t.current_version)
                    ORDER BY t.created_at,t.template_id LIMIT %s""",
                 (persona_id,limit),
             )

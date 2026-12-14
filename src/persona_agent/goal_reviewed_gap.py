@@ -51,6 +51,7 @@ def choose_gap(cur,connection,actor,instance_id,epoch):
                  WHERE n.goal_id=r.goal_id AND n.review_revision>r.review_revision)
              AND workflow_source_current(r.user_id,r.instance_id,r.source_conversation_id,
                                           r.source_turn_id,r.approval_turn_id)
+             AND NOT workflow_retention_dependency(r.user_id,r.instance_id,r.review_id,NULL,'goal_plan')
              AND NOT EXISTS(SELECT 1 FROM goal_autonomy_jobs j
                  LEFT JOIN operations o ON o.operation_id=j.operation_id
                  WHERE j.user_id=g.user_id AND j.instance_id=g.instance_id

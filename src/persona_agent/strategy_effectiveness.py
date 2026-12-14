@@ -21,7 +21,7 @@ from .goal_state import _command,_publish,_read_selected,_version
 from .operation_contracts import require_idle
 from .runtime import PermissionDenied,VersionConflict
 from .task_state import _graph_read_lock
-from .workflow_evidence import lock_scope,require_command_source,source_current
+from .workflow_evidence import lock_scope,require_command_source,source_current,retained_review_current
 
 MAX_HISTORY=64
 MAX_ALTERNATIVES=16
@@ -268,6 +268,7 @@ def _view(cur,actor,lineage,row,selection):
               outcome_assessment_id=row["outcome_assessment_id"])
     assessment=(_current_assessment(cur,actor,lineage,selection,window,row["outcome_assessment_id"])
                 if selection and selection["strategy_id"]==row["strategy_id"]
+                and retained_review_current(cur,actor.user_id,goal["instance_id"],row["review_id"],"strategy_effectiveness")
                 and source_current(cur,actor.user_id,goal["instance_id"],
                                    row["source_conversation_id"],row["source_turn_id"],row["approval_turn_id"])
                 else None)
@@ -323,6 +324,7 @@ def pending_strategy_feedback(cur,goal,selection_id):
                                       WHERE n.previous_review_id=r.review_id)
                        AND workflow_source_current(r.user_id,r.instance_id,r.source_conversation_id,
                                                    r.source_turn_id,r.approval_turn_id)
+                       AND NOT workflow_retention_dependency(r.user_id,r.instance_id,r.review_id,NULL,'strategy_effectiveness')
                  )
            ) AS pending""",(*_scope(goal),selection_id))
     return cur.fetchone()["pending"]

@@ -22,7 +22,7 @@ from .conversation import _require_actor
 from .task_state import _graph_read_lock
 from .operation_contracts import require_idle
 from .runtime import PermissionDenied,VersionConflict
-from .workflow_evidence import lock_scope,source_current
+from .workflow_evidence import lock_scope,source_current,retained_review_current
 
 
 class ResearchSuitabilitySnapshot(BaseModel):
@@ -161,6 +161,7 @@ def _current(cur,record,snapshot,row):
         return False
     encoded=_encoded(snapshot)
     return (row["snapshot"]==encoded and row["snapshot_sha256"]==digest(encoded)
+        and retained_review_current(cur,record["user_id"],record["instance_id"],row["review_id"],"research_suitability")
         and row["notes_sha256"]==digest(row["notes"])
         and row["event_type"]=="goal.research.suitability_reviewed.v1"
         and row["trust_level"]=="AUTHENTICATED_USER" and row["payload"]==_event(row)

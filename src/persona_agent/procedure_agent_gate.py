@@ -34,6 +34,8 @@ def require_agent_evidence_current(cur,stage,*,serialize=False,check_goal_alignm
     uid,iid=stage["user_id"],stage["instance_id"]
     if serialize:
         lock_scope(cur,uid,iid)
+        from .workflow_evidence import require_shared_run_evidence
+        require_shared_run_evidence(cur,uid,iid,stage["run_id"])
     require_current(cur,uid,iid,"agent_grant",stage["operation_id"])
     require_current(cur,uid,iid,"run",stage["run_id"])
     observed=prerequisite_snapshot(cur,TrustedActor(user_id=uid,source_id="procedure.gate"),

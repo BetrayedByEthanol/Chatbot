@@ -30,7 +30,16 @@ EXCLUSION_TARGETS={
     "task_research_completion":("task_research_completions","completion_id"),
     "agent_authorization":("procedure_agent_operation_authorizations","operation_id"),
     "adaptation_decision":("procedure_adaptation_decisions","proposal_id"),
+    "strategy_effectiveness":("goal_strategy_effectiveness_reviews","review_id"),
+    "goal_learning":("goal_learning_reviews","learning_id"),
+    "goal_contribution":("goal_contribution_reviews","review_id"),
+    "goal_plan":("goal_plan_reviews","review_id"),
+    "research_suitability":("goal_research_suitability_reviews","review_id"),
+    "procedure_contribution":("procedure_contribution_reviews","review_id"),
+    "runtime_branch":("procedure_runtime_branch_decisions","decision_id"),
+    "template_publication":("procedure_template_versions","published_event_id"),
 }
+EXCLUSION_SCOPE_COLUMNS={"template_publication":("source_user_id","source_instance_id")}
 EXCLUSION_OUTCOMES={"response":"RESPONSE_EXCLUDED","summary":"SUMMARY_EXCLUDED","episode":"EPISODE_EXCLUDED",
     "thread":"THREAD_EXCLUDED","referent":"REFERENT_EXCLUDED","pending_act":"PENDING_ACT_EXCLUDED",
     "tool_call":"TOOL_CALL_EXCLUDED","followup":"FOLLOWUP_EXCLUDED",
@@ -47,6 +56,14 @@ EXCLUSION_OUTCOMES={"response":"RESPONSE_EXCLUDED","summary":"SUMMARY_EXCLUDED",
     "task_research_completion":"RESEARCH_COMPLETION_EXCLUDED",
     "agent_authorization":"AGENT_AUTHORIZATION_EXCLUDED",
     "adaptation_decision":"ADAPTATION_DECISION_EXCLUDED",
+    "strategy_effectiveness":"STRATEGY_EFFECTIVENESS_EXCLUDED",
+    "goal_learning":"GOAL_LEARNING_EXCLUDED",
+    "goal_contribution":"GOAL_CONTRIBUTION_EXCLUDED",
+    "goal_plan":"GOAL_PLAN_EXCLUDED",
+    "research_suitability":"RESEARCH_SUITABILITY_EXCLUDED",
+    "procedure_contribution":"PROCEDURE_CONTRIBUTION_EXCLUDED",
+    "runtime_branch":"RUNTIME_BRANCH_EXCLUDED",
+    "template_publication":"TEMPLATE_PUBLICATION_EXCLUDED",
 }
 EXCLUSION_OWNERS={"CONVERSATION":("response","summary","thread","referent","pending_act","tool_call","followup"),
     "MEMORY":("episode",),**WORKFLOW_EXCLUSION_SURFACES}
@@ -69,6 +86,12 @@ def exclusion_plan(cur,auth,change,review,*,apply=False):
     """Independently prove withdrawn lineage; the review alone is insufficient."""
     surface=exclusion_surface(change,review)
     uid,iid=auth.user_id,auth.instance_id
+    if surface=="template_publication":
+        cur.execute("""SELECT count(*) AS n FROM procedure_template_versions
+                       WHERE source_user_id=%s AND source_instance_id=%s AND published_event_id=%s""",
+                    (uid,iid,change.object_id))
+        if cur.fetchone()["n"]!=1:
+            raise VersionConflict("exact shared publication identity unavailable")
     fence=capture_historical_read_fence(cur,uid,iid)
     if change.owner in WORKFLOW_EXCLUSION_SURFACES:
         dependency,marker="workflow_retention_dependency","workflow_retention_excluded"

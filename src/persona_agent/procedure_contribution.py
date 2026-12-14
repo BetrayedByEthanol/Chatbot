@@ -24,7 +24,7 @@ from .procedure_obstacle_context import (
     obstacle_context,obstacle_digest,latest_relevant_report,legacy_context_covered,
 )
 from .runtime import VersionConflict
-from .workflow_evidence import current,lock_scope,require_command_source,source_current
+from .workflow_evidence import current,lock_scope,require_command_source,source_current,retained_review_current
 
 
 def _selection(cur,variant):
@@ -123,6 +123,7 @@ def _report_context_current(cur,variant,goal,row):
 
 def _current(cur,variant,goal,selection,row):
     return bool(row and row.get("decision","ACCEPT")=="ACCEPT" and goal and selection
+        and retained_review_current(cur,variant["user_id"],variant["instance_id"],row["review_id"],"procedure_contribution")
         and row["goal_id"]==variant["goal_id"]==goal["goal_id"]
         and row["variant_revision"]==variant["current_revision"]
         and row["selection_id"]==selection["selection_id"]

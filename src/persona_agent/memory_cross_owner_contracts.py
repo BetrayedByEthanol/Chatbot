@@ -22,20 +22,24 @@ OWNER_SURFACES={
     "EMOTION":("appraisal","emotion_state"),
     "RELATIONSHIP":("relationship_observation","relationship_preference_revision","relationship_state"),
     "GOAL":("goal","goal_evidence","goal_assessment","strategy","strategy_selection","goal_status_revision",
-            "research_authorization","synthesis_authorization"),
+            "research_authorization","synthesis_authorization",
+            "strategy_effectiveness","goal_learning","goal_contribution","goal_plan","research_suitability"),
     "TASK":("task","task_dependency","task_outcome","task_confirmation","task_priority",
             "task_agent_completion","task_research_completion"),
     "PROCEDURE":("variant","variant_revision","template_version","run","run_step_event","agent_authorization",
-                 "procedure_evaluation","procedure_proposal","adaptation_decision"),
+                 "procedure_evaluation","procedure_proposal","adaptation_decision",
+                 "procedure_contribution","runtime_branch","template_publication"),
     "RUNTIME":("journal_event","delivery","outbox","receipt","operation","diagnostic","model_dispatch"),
     "EXTERNAL":("provider_store","external_index_cache","export_copy","backup_replica_wal",
         "process_buffer","restore_replay"),
 }
 SURFACE_OWNER={surface:owner for owner,surfaces in OWNER_SURFACES.items() for surface in surfaces}
 WORKFLOW_EXCLUSION_SURFACES={
-    "GOAL":("goal_evidence","goal_assessment","research_authorization","synthesis_authorization"),
+    "GOAL":("goal_evidence","goal_assessment","research_authorization","synthesis_authorization",
+            "strategy_effectiveness","goal_learning","goal_contribution","goal_plan","research_suitability"),
     "TASK":("task_outcome","task_confirmation","task_agent_completion","task_research_completion"),
-    "PROCEDURE":("run_step_event","procedure_evaluation","procedure_proposal","agent_authorization","adaptation_decision"),
+    "PROCEDURE":("run_step_event","procedure_evaluation","procedure_proposal","agent_authorization","adaptation_decision",
+                 "procedure_contribution","runtime_branch","template_publication"),
 }
 LIMIT=256
 Disposition=Literal["PRESERVE_WITH_REVIEW","RECONCILE_SHARED_EVIDENCE","EXCLUDE_FROM_RECALL_REQUIRED",
@@ -99,7 +103,7 @@ class DependencyDecision(Contract):
         if self.identity.surface in ("emotion_state","relationship_state") and self.disposition not in (
                 "PRESERVE_WITH_REVIEW","REAPPRAISE_OR_REBUILD_REQUIRED"):
             raise ValueError("aggregate state requires preservation or reappraisal")
-        if self.identity.surface=="template_version" and self.disposition=="OWNER_REMOVE_OR_REDACT_REQUIRED":
+        if self.identity.surface in ("template_version","template_publication") and self.disposition=="OWNER_REMOVE_OR_REDACT_REQUIRED":
             raise ValueError("shared definition requires separate publisher/consumer reconciliation")
         return self
 

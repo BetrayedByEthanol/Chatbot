@@ -28,7 +28,7 @@ from .strategy_effectiveness import (
     _scope,_selection,_selection_current,_view,_window_within_selection,pending_strategy_feedback,
 )
 from .task_state import _graph_read_lock
-from .workflow_evidence import lock_scope,require_command_source,source_current
+from .workflow_evidence import lock_scope,require_command_source,source_current,retained_review_current
 
 MAX_REVIEWS=12
 MAX_OUTCOMES=12
@@ -427,6 +427,7 @@ def _event_payload(row):
 
 def _current_decision(cur,goal,snapshot,encoded,row):
     return bool(row and snapshot.reviewable
+        and retained_review_current(cur,goal["user_id"],goal["instance_id"],row["learning_id"],"goal_learning")
         and row["snapshot"]==encoded and row["snapshot_sha256"]==_digest(encoded)
         and row["event_type"]=="goal.learning.reviewed.v1"
         and row["trust_level"]=="AUTHENTICATED_USER"
