@@ -63,6 +63,11 @@ _FUNCTIONS=("require_unwithdrawn_owner_sources(uuid,uuid,uuid[])",
     "response_raw_lineage_current(uuid,uuid,uuid)",
     "response_lineage_derived_text(uuid,uuid,uuid,boolean,text)",
     "fence_conversation_retention_derivation()",
+    "conversation_exclusion_surface(text)",
+    "conversation_withdrawn_turns(uuid,uuid,uuid,uuid[])",
+    "conversation_response_withdrawn_dependency(uuid,uuid,uuid,uuid)",
+    "dialogue_tool_withdrawn_dependency(uuid,uuid,uuid,uuid,text)",
+    "fence_dialogue_tool_retention()",
     "bump_historical_recall_revision()")
 
 
@@ -74,7 +79,7 @@ def remediation_schema_evidence(cur):
     constraints=cur.fetchall()
     if (len(constraints)>64 or not any(c["definition"]=="PRIMARY KEY (user_id, instance_id, request_id)" for c in constraints)
             or not any(c["definition"]=="UNIQUE (user_id, instance_id, review_id)" for c in constraints)
-            or not {"remediation_owner_v3","remediation_outcome_v3","remediation_owner_shape_v3"}.issubset(
+            or not {"remediation_owner_v3","remediation_outcome_v4","remediation_owner_shape_v4"}.issubset(
                 {c["conname"] for c in constraints if c["kind"]=="c"})
             or sum(c["kind"]=="f" for c in constraints)!=3
             or any(c["convalidated"] is not True or c["definition"] is None for c in constraints)):
@@ -89,6 +94,13 @@ def remediation_schema_evidence(cur):
     expected["historical_recall_owner_exclusion"]=(TABLE,"bump_historical_recall_revision",True,None,"INSERT")
     expected["zz_retention_summary_derivation"]=("conversation_summaries","fence_conversation_retention_derivation",True,None,"INSERT")
     expected["zz_retention_episode_derivation"]=("memory_episodes","fence_conversation_retention_derivation",True,None,"INSERT")
+    expected["zz_dialogue_retention_dialogue_threads"]=("dialogue_threads","fence_dialogue_tool_retention",True,None,"INSERT OR UPDATE")
+    expected["zz_dialogue_retention_dialogue_turn_links"]=("dialogue_turn_links","fence_dialogue_tool_retention",True,None,"INSERT")
+    expected["zz_dialogue_retention_dialogue_referents"]=("dialogue_referents","fence_dialogue_tool_retention",True,None,"INSERT")
+    expected["zz_dialogue_retention_dialogue_pending_acts"]=("dialogue_pending_acts","fence_dialogue_tool_retention",True,None,"INSERT OR UPDATE")
+    expected["zz_dialogue_retention_conversation_tool_calls"]=("conversation_tool_calls","fence_dialogue_tool_retention",True,None,"INSERT OR UPDATE")
+    expected["zz_dialogue_retention_conversation_tool_results"]=("conversation_tool_results","fence_dialogue_tool_retention",True,None,"INSERT")
+    expected["zz_dialogue_retention_conversation_assistant_followups"]=("conversation_assistant_followups","fence_dialogue_tool_retention",True,None,"INSERT")
     cur.execute("""SELECT t.tgname,t.tgenabled::text AS enabled,t.tgdeferrable,t.tginitdeferred,
         p.proname,c.relname,pg_get_triggerdef(t.oid) AS definition,
         pg_get_functiondef(p.oid) AS function_definition
@@ -125,7 +137,15 @@ def remediation_schema_evidence(cur):
     functions=cur.fetchall()
     if len(functions)!=len(_FUNCTIONS) or any(r["definition"] is None for r in functions):
         raise VersionConflict("owner remediation fence functions unavailable")
+    view_names=("current_dialogue_threads","current_dialogue_referents","current_dialogue_acts","current_conversation_followups")
+    cur.execute("""SELECT name,pg_get_viewdef(to_regclass(name),true) AS definition
+        FROM unnest(%s::text[]) AS names(name) ORDER BY name""",(list(view_names),))
+    views=cur.fetchall()
+    if (len(views)!=len(view_names) or any(r["definition"] is None
+            or "conversation_retention_excluded" not in r["definition"] for r in views)):
+        raise VersionConflict("dialogue/tool exclusion views unavailable")
     return {"exclusion_index_sha256":metadata_digest(index["definition"]),
+        "dialogue_tool_views":[{"name":r["name"],"definition_sha256":metadata_digest(r["definition"])} for r in views],
         "constraints":[{"name":r["conname"],"kind":r["kind"],
         "definition_sha256":metadata_digest(r["definition"])} for r in constraints],
         "triggers":[{"name":r["tgname"],"enabled":r["enabled"],
