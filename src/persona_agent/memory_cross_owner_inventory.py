@@ -66,6 +66,14 @@ WITH RECURSIVE roots AS MATERIALIZED (
     UNION SELECT a.goal_id FROM task_outcome_reports a WHERE {_SCOPE} AND ({_APPROVAL})
     UNION SELECT a.goal_id FROM task_user_confirmations a WHERE {_SCOPE} AND ({_APPROVAL})
     UNION SELECT a.goal_id FROM task_priority_rules a WHERE {_SCOPE} AND ({_APPROVAL})
+    UNION SELECT a.goal_id FROM external_strategy_research a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.research_id,%(mid)s,'research_authorization')
+    UNION SELECT a.goal_id FROM research_synthesis_jobs a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.synthesis_id,%(mid)s,'synthesis_authorization')
+    UNION SELECT a.goal_id FROM task_agent_completions a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.completion_id,%(mid)s,'task_agent_completion')
+    UNION SELECT a.goal_id FROM task_research_completions a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.completion_id,%(mid)s,'task_research_completion')
 ), goals AS MATERIALIZED (
     SELECT id FROM goal_roots
     UNION
@@ -94,14 +102,25 @@ WITH RECURSIVE roots AS MATERIALIZED (
         OR EXISTS(SELECT 1 FROM procedure_run_evaluations e WHERE e.user_id=a.user_id AND e.instance_id=a.instance_id
             AND e.run_id=a.run_id AND workflow_retention_dependency(e.user_id,e.instance_id,e.evaluation_id,%(mid)s,'procedure_evaluation'))
         OR EXISTS(SELECT 1 FROM procedure_adaptation_proposals p WHERE p.user_id=a.user_id AND p.instance_id=a.instance_id
-            AND p.run_id=a.run_id AND workflow_retention_dependency(p.user_id,p.instance_id,p.proposal_id,%(mid)s,'procedure_proposal')))
+            AND p.run_id=a.run_id AND workflow_retention_dependency(p.user_id,p.instance_id,p.proposal_id,%(mid)s,'procedure_proposal'))
+        OR EXISTS(SELECT 1 FROM procedure_agent_operation_authorizations g WHERE g.user_id=a.user_id AND g.instance_id=a.instance_id
+            AND g.run_id=a.run_id AND workflow_retention_dependency(g.user_id,g.instance_id,g.operation_id,%(mid)s,'agent_authorization'))
+        OR EXISTS(SELECT 1 FROM procedure_adaptation_proposals p JOIN procedure_adaptation_decisions d
+              ON d.proposal_id=p.proposal_id AND d.user_id=p.user_id AND d.instance_id=p.instance_id
+            WHERE p.user_id=a.user_id AND p.instance_id=a.instance_id AND p.run_id=a.run_id
+              AND workflow_retention_dependency(d.user_id,d.instance_id,d.proposal_id,%(mid)s,'adaptation_decision')))
 ), operation_roots AS MATERIALIZED (
     SELECT id FROM jobs UNION
     SELECT a.operation_id FROM conversation_summary_jobs a WHERE {_SCOPE} AND {_RANGE}
     UNION SELECT a.operation_id FROM conversation_tool_calls a WHERE {_SCOPE}
         AND a.turn_id IN (SELECT id FROM roots) AND a.operation_id IS NOT NULL
     UNION SELECT a.operation_id FROM procedure_agent_operation_authorizations a WHERE {_SCOPE}
-        AND (({_APPROVAL}) OR a.run_id IN (SELECT id FROM runs) OR a.task_id IN (SELECT id FROM tasks))
+        AND (({_APPROVAL}) OR a.run_id IN (SELECT id FROM runs) OR a.task_id IN (SELECT id FROM tasks)
+          OR workflow_retention_dependency(a.user_id,a.instance_id,a.operation_id,%(mid)s,'agent_authorization'))
+    UNION SELECT a.research_id FROM external_strategy_research a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.research_id,%(mid)s,'research_authorization')
+    UNION SELECT a.synthesis_id FROM research_synthesis_jobs a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.synthesis_id,%(mid)s,'synthesis_authorization')
     UNION SELECT a.operation_id FROM operations a WHERE {_SCOPE} AND a.task_id IN (SELECT id FROM tasks)
 ), journal AS MATERIALIZED (
     SELECT a.event_id AS id FROM events a WHERE {_SCOPE} AND
@@ -227,6 +246,12 @@ _SURFACES=(
     _surface("goal_assessment","goal_outcome_assessments","assessment_id",
         _in("goal_id","goals")+" OR workflow_retention_dependency(a.user_id,a.instance_id,a.assessment_id,%(mid)s,'goal_assessment')",
         ("goal_id","goal_version","source_turn_id","approval_turn_id","disposition","basis","event_id")),
+    _surface("research_authorization","external_strategy_research","research_id",
+        _in("goal_id","goals")+" OR workflow_retention_dependency(a.user_id,a.instance_id,a.research_id,%(mid)s,'research_authorization')",
+        ("goal_id","goal_version","selection_generation","source_turn_id","approval_turn_id","event_id")),
+    _surface("synthesis_authorization","research_synthesis_jobs","synthesis_id",
+        _in("goal_id","goals")+" OR workflow_retention_dependency(a.user_id,a.instance_id,a.synthesis_id,%(mid)s,'synthesis_authorization')",
+        ("goal_id","goal_version","research_id","reference_generation","source_turn_id","approval_turn_id","event_id")),
     _surface("strategy","goal_strategies","strategy_id",_linked("goal_id","goals"),("goal_id","source_turn_id","status","created_event_id")),
     _surface("strategy_selection","goal_strategy_selections","selection_id",_linked("goal_id","goals"),
         ("goal_id","strategy_id","goal_version","source_turn_id","event_id")),
@@ -238,6 +263,12 @@ _SURFACES=(
         ("task_id","source_turn_id","approval_turn_id","classification_status","event_id")),
     _surface("task_confirmation","task_user_confirmations","confirmation_id",_linked("task_id","tasks",_APPROVAL),
         ("task_id","task_version","report_id","source_turn_id","approval_turn_id","event_id")),
+    _surface("task_agent_completion","task_agent_completions","completion_id",
+        _in("task_id","tasks")+" OR workflow_retention_dependency(a.user_id,a.instance_id,a.completion_id,%(mid)s,'task_agent_completion')",
+        ("task_id","task_version","operation_id","claim_generation","run_id","step_event_id","event_id")),
+    _surface("task_research_completion","task_research_completions","completion_id",
+        _in("task_id","tasks")+" OR workflow_retention_dependency(a.user_id,a.instance_id,a.completion_id,%(mid)s,'task_research_completion')",
+        ("task_id","task_version","operation_id","claim_generation","event_id")),
     _surface("task_priority","task_priority_rules","priority_id",_linked("task_id","tasks",_APPROVAL),
         ("task_id","other_task_id","task_version","source_turn_id","approval_turn_id","event_id")),
     _surface("variant","personalized_procedures","variant_id",_in("variant_id","variants"),
@@ -258,8 +289,12 @@ _SURFACES=(
     _surface("procedure_proposal","procedure_adaptation_proposals","proposal_id",
         _in("run_id","runs")+" OR workflow_retention_dependency(a.user_id,a.instance_id,a.proposal_id,%(mid)s,'procedure_proposal')",
         ("run_id","evaluation_id","variant_id","expected_revision","source_turn_id","event_id")),
+    _surface("adaptation_decision","procedure_adaptation_decisions","proposal_id",
+        _in("variant_id","variants")+" OR workflow_retention_dependency(a.user_id,a.instance_id,a.proposal_id,%(mid)s,'adaptation_decision')",
+        ("variant_id","applied_revision","decision","source_turn_id","approval_turn_id","event_id")),
     _surface("agent_authorization","procedure_agent_operation_authorizations","operation_id",
-        _linked("run_id","runs",_APPROVAL)+" OR "+_in("task_id","tasks"),
+        _linked("run_id","runs",_APPROVAL)+" OR "+_in("task_id","tasks")
+        +" OR workflow_retention_dependency(a.user_id,a.instance_id,a.operation_id,%(mid)s,'agent_authorization')",
         ("run_id","task_id","run_version","step_version","task_version","state","authorization_event_id","result_event_id")),
     _surface("journal_event","events","event_id",_in("event_id","journal"),
         ("stream_id","stream_sequence","schema_version","correlation_id","causation_id","recorded_at","memory_replay_state","memory_payload_state")),
