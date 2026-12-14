@@ -1,5 +1,6 @@
 """Integration suite applies ordered SQL migrations to a disposable test DB."""
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 
@@ -29,8 +30,8 @@ def dsn(_shared_dsn):
     return _shared_dsn
 
 
-@pytest.fixture
-def isolated_dsn(_shared_dsn):
+@contextmanager
+def _isolated_test_database(shared_dsn):
     """Opt-in CI isolation for the measured shared-outbox hotspots.
 
     The serial comparator and existing local tests keep the original fixture
@@ -38,16 +39,29 @@ def isolated_dsn(_shared_dsn):
     Never reset, truncate, or clone the caller's populated database.
     """
     if os.environ.get("CI_OPT_ISOLATE_DB") != "1":
-        yield _shared_dsn
+        yield shared_dsn
         return
 
     from psycopg.conninfo import make_conninfo
     from scripts.persona_e2e import create_isolated_database, drop_isolated_database
 
-    admin_dsn = make_conninfo(_shared_dsn, dbname="postgres")
+    admin_dsn = make_conninfo(shared_dsn, dbname="postgres")
     db_name, clean_dsn = create_isolated_database(admin_dsn)
     try:
         apply_test_migrations(clean_dsn)
         yield clean_dsn
     finally:
         drop_isolated_database(admin_dsn, db_name)
+
+
+@pytest.fixture
+def isolated_dsn(_shared_dsn):
+    with _isolated_test_database(_shared_dsn) as value:
+        yield value
+
+
+@pytest.fixture(scope="module")
+def isolated_module_dsn(_shared_dsn):
+    """Retain module-local history but exclude unrelated suite backlog."""
+    with _isolated_test_database(_shared_dsn) as value:
+        yield value
