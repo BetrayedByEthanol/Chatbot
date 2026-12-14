@@ -106,7 +106,13 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT CASE kind
     WHEN 'goal_evidence' THEN EXISTS(SELECT 1 FROM goal_evidence a
         WHERE a.user_id=uid AND a.instance_id=iid AND a.evidence_id=oid
-          AND (conversation_withdrawn_turns(uid,iid,mid,ARRAY[a.source_turn_id])))
+          AND (conversation_withdrawn_turns(uid,iid,mid,ARRAY[a.source_turn_id])
+            OR EXISTS(SELECT 1 FROM events ev JOIN memory_source_withdrawals w
+                ON w.user_id=ev.user_id AND w.instance_id=ev.instance_id
+                  AND w.source_turn_id::text=ev.payload->>'scope_approval_turn_id'
+                WHERE ev.user_id=uid AND ev.instance_id=iid AND ev.event_id=a.event_id
+                  AND w.conversation_id=a.source_conversation_id
+                  AND (mid IS NULL OR w.memory_id=mid))))
     WHEN 'goal_assessment' THEN EXISTS(SELECT 1 FROM goal_outcome_assessments a
         WHERE a.user_id=uid AND a.instance_id=iid AND a.assessment_id=oid
           AND (conversation_withdrawn_turns(uid,iid,mid,ARRAY[a.source_turn_id,a.approval_turn_id])))
@@ -138,6 +144,13 @@ $$;
 -- most 257 distinct identities; overflow blocks new evidence, not proof.
 CREATE FUNCTION workflow_retention_dependency(uid uuid,iid uuid,oid uuid,mid uuid,kind text)
 RETURNS boolean LANGUAGE sql STABLE AS $$
+    -- Common no-withdrawal path needs no graph traversal.
+    SELECT CASE WHEN mid IS NULL AND NOT EXISTS (
+        SELECT 1 FROM memory_source_withdrawals w WHERE w.user_id=uid AND w.instance_id=iid)
+      AND NOT EXISTS (
+        SELECT 1 FROM memory_owner_remediation_receipts r WHERE r.user_id=uid AND r.instance_id=iid
+          AND r.owner IN ('GOAL','TASK','PROCEDURE'))
+    THEN false ELSE (
     WITH RECURSIVE ancestry(surface,object_id) AS (
         SELECT kind,oid
         UNION
@@ -147,7 +160,8 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT CASE WHEN count(*)>256 THEN mid IS NULL ELSE coalesce(bool_or(
         workflow_retention_direct_withdrawn(uid,iid,a.object_id,mid,a.surface)
         OR (mid IS NULL AND workflow_retention_excluded(uid,iid,a.object_id,a.surface))),false)
-    END FROM bounded a
+    END FROM bounded a)
+    END
 $$;
 
 CREATE OR REPLACE FUNCTION fence_owner_remediation_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -298,12 +312,52 @@ BEGIN
     RETURN NEW;
 END $$;
 
+CREATE OR REPLACE FUNCTION goal_report_reference_current(uid uuid,iid uuid,gid uuid,eid uuid)
+RETURNS boolean LANGUAGE sql AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM goal_evidence e JOIN events ev
+          ON ev.event_id=e.event_id AND ev.user_id=e.user_id AND ev.instance_id=e.instance_id
+        WHERE e.user_id=uid AND e.instance_id=iid AND e.goal_id=gid AND e.evidence_id=eid
+          AND NOT workflow_retention_dependency(uid,iid,eid,NULL,'goal_evidence')
+          AND (NOT (ev.payload ? 'context_reference_evidence_id') OR EXISTS (
+              SELECT 1 FROM goal_evidence p JOIN events pe
+                ON pe.event_id=p.event_id AND pe.user_id=p.user_id AND pe.instance_id=p.instance_id
+              JOIN conversation_turns pt ON pt.turn_id=p.source_turn_id
+                AND pt.conversation_id=p.source_conversation_id AND pt.user_id=p.user_id AND pt.instance_id=p.instance_id
+              JOIN conversation_turns t ON t.turn_id=e.source_turn_id
+                AND t.conversation_id=e.source_conversation_id AND t.user_id=e.user_id AND t.instance_id=e.instance_id
+              JOIN conversation_responses r ON r.turn_id=pt.turn_id AND r.conversation_id=pt.conversation_id
+                AND r.user_id=pt.user_id AND r.instance_id=pt.instance_id
+              JOIN command_receipts c ON c.event_id=pe.event_id AND c.user_id=p.user_id
+                AND c.instance_id=p.instance_id AND c.command_type='goal.evidence.dialogue.v1'
+              WHERE p.goal_id=gid AND p.user_id=uid AND p.instance_id=iid
+                AND p.evidence_id::text=ev.payload->>'context_reference_evidence_id'
+                AND NOT (pe.payload ? 'context_reference_evidence_id')
+                AND pe.event_type='goal.evidence.recorded.v1' AND pe.trust_level='AUTHENTICATED_USER'
+                AND p.goal_version+1=e.goal_version AND pt.conversation_id=t.conversation_id
+                AND pt.sequence+1=t.sequence AND pt.selection_generation=t.selection_generation
+                AND r.selection_generation=t.selection_generation AND r.delivery_status='DELIVERED'
+                AND r.delivered_at<=t.created_at AND t.created_at<=r.delivered_at+interval '1 day'
+                AND workflow_source_current(uid,iid,p.source_conversation_id,p.source_turn_id,NULL)
+                AND workflow_source_current(uid,iid,e.source_conversation_id,e.source_turn_id,NULL)
+          ))
+    )
+$$;
+
 CREATE OR REPLACE FUNCTION goal_evidence_current(uid uuid,iid uuid,gid uuid,eids uuid[])
 RETURNS boolean LANGUAGE sql AS $$
     SELECT cardinality(eids)=(SELECT count(*) FROM goal_evidence e
       WHERE e.user_id=uid AND e.instance_id=iid AND e.goal_id=gid
         AND e.evidence_id=ANY(eids)
-        AND NOT workflow_retention_dependency(uid,iid,e.evidence_id,NULL,'goal_evidence')
+        AND dialogue_turn_current(e.user_id,e.instance_id,e.source_conversation_id,e.source_turn_id)
+        AND goal_report_reference_current(uid,iid,gid,e.evidence_id))
+$$;
+
+CREATE OR REPLACE FUNCTION goal_evidence_current(uid uuid,iid uuid,gid uuid,eids uuid[])
+RETURNS boolean LANGUAGE sql AS $$
+    SELECT cardinality(eids)=(SELECT count(*) FROM goal_evidence e
+      WHERE e.user_id=uid AND e.instance_id=iid AND e.goal_id=gid
+        AND e.evidence_id=ANY(eids)
         AND dialogue_turn_current(e.user_id,e.instance_id,e.source_conversation_id,e.source_turn_id)
         AND goal_report_reference_current(uid,iid,gid,e.evidence_id))
 $$;
