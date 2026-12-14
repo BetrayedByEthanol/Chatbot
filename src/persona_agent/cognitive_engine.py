@@ -492,7 +492,7 @@ def commit_cognition(
                     f"""SELECT prior.reflection_id FROM cognitive_reflections prior
                        WHERE prior.user_id=%s AND prior.instance_id=%s AND prior.kind=%s
                          AND prior.subject=%s AND prior.content_fingerprint=%s
-                         AND {reflection_lineage_current_sql("prior")}
+                         AND {reflection_lineage_current_sql("prior",reserve_child=True)}
                        ORDER BY prior.created_at DESC,prior.reflection_id LIMIT 1""",
                     (lease.user_id,lease.instance_id,item.kind,item.subject,
                      fingerprint),
