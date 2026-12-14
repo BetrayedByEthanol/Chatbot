@@ -1,4 +1,4 @@
-"""Conversation/Memory-owned monotonic evidence exclusion.
+"""Owner-scoped monotonic evidence exclusion.
 
 The existing immutable owner-remediation receipt is the authoritative
 exclusion marker. Its insertion (not a synthetic delivery/owner revision
@@ -6,6 +6,7 @@ or a deletion) commits the effect. All historical content is retained.
 """
 from .memory_read_policy import capture_historical_read_fence,require_historical_read_fence
 from .runtime import PermissionDenied,VersionConflict
+from .memory_cross_owner_contracts import WORKFLOW_EXCLUSION_SURFACES
 
 EXCLUSION_TARGETS={
     "response":("conversation_responses","response_id"),
@@ -16,16 +17,32 @@ EXCLUSION_TARGETS={
     "pending_act":("dialogue_pending_acts","act_id"),
     "tool_call":("conversation_tool_calls","tool_call_id"),
     "followup":("conversation_assistant_followups","tool_call_id"),
+    "goal_evidence":("goal_evidence","evidence_id"),
+    "goal_assessment":("goal_outcome_assessments","assessment_id"),
+    "task_outcome":("task_outcome_reports","report_id"),
+    "task_confirmation":("task_user_confirmations","confirmation_id"),
+    "run_step_event":("procedure_run_step_events","step_event_id"),
+    "procedure_evaluation":("procedure_run_evaluations","evaluation_id"),
+    "procedure_proposal":("procedure_adaptation_proposals","proposal_id"),
 }
 EXCLUSION_OUTCOMES={"response":"RESPONSE_EXCLUDED","summary":"SUMMARY_EXCLUDED","episode":"EPISODE_EXCLUDED",
     "thread":"THREAD_EXCLUDED","referent":"REFERENT_EXCLUDED","pending_act":"PENDING_ACT_EXCLUDED",
-    "tool_call":"TOOL_CALL_EXCLUDED","followup":"FOLLOWUP_EXCLUDED"}
+    "tool_call":"TOOL_CALL_EXCLUDED","followup":"FOLLOWUP_EXCLUDED",
+    "goal_evidence":"GOAL_EVIDENCE_EXCLUDED",
+    "goal_assessment":"GOAL_ASSESSMENT_EXCLUDED",
+    "task_outcome":"TASK_OUTCOME_EXCLUDED",
+    "task_confirmation":"TASK_CONFIRMATION_EXCLUDED",
+    "run_step_event":"STEP_EVENT_EXCLUDED",
+    "procedure_evaluation":"PROCEDURE_EVALUATION_EXCLUDED",
+    "procedure_proposal":"PROCEDURE_PROPOSAL_EXCLUDED",
+}
+EXCLUSION_OWNERS={"CONVERSATION":("response","summary","thread","referent","pending_act","tool_call","followup"),
+    "MEMORY":("episode",),**WORKFLOW_EXCLUSION_SURFACES}
 
 
 def exclusion_surface(change,review):
     """Choose one exact reviewed identity; reject cross-surface ambiguity."""
-    allowed={"CONVERSATION":("response","summary","thread","referent","pending_act","tool_call","followup"),
-             "MEMORY":("episode",)}.get(change.owner,())
+    allowed=EXCLUSION_OWNERS.get(change.owner,())
     if review.owner!=change.owner:
         raise PermissionDenied("exact evidence exclusion owner review required")
     surfaces=[d.identity.surface for d in review.decisions
@@ -41,8 +58,12 @@ def exclusion_plan(cur,auth,change,review,*,apply=False):
     surface=exclusion_surface(change,review)
     uid,iid=auth.user_id,auth.instance_id
     fence=capture_historical_read_fence(cur,uid,iid)
-    cur.execute("""SELECT conversation_evidence_withdrawn_dependency(%s,%s,%s,%s,%s) AS linked,
-                          conversation_retention_excluded(%s,%s,%s,%s) AS excluded""",
+    if change.owner in WORKFLOW_EXCLUSION_SURFACES:
+        dependency,marker="workflow_retention_dependency","workflow_retention_excluded"
+    else:
+        dependency,marker="conversation_evidence_withdrawn_dependency","conversation_retention_excluded"
+    cur.execute(f"""SELECT {dependency}(%s,%s,%s,%s,%s) AS linked,
+                          {marker}(%s,%s,%s,%s) AS excluded""",
         (uid,iid,change.object_id,review.target.memory_id,surface,
          uid,iid,change.object_id,surface))
     row=cur.fetchone()
