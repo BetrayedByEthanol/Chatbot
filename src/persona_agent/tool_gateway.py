@@ -235,6 +235,9 @@ def schedule_text_analysis(
                     existing["tool_config"]!={"max_words":command.max_words}
                 ):
                     raise IdempotencyConflict("turn already has a different tool call")
+                lock_scope(cur,existing["user_id"],existing["instance_id"])
+                if not _tool_source_current(cur,existing):
+                    raise ToolAuthorizationError("tool request evidence no longer eligible")
                 if existing["admission_state"]=="QUEUED":
                     return _typed(existing)
 
@@ -254,6 +257,9 @@ def schedule_text_analysis(
             if row["operation_id"] is not None and row["operation_id"]!=tool_id:
                 raise StaleConversation("tool admission correlation mismatch")
             if row["admission_state"]=="PREPARING":
+                lock_scope(cur,row["user_id"],row["instance_id"])
+                if not _tool_source_current(cur,row):
+                    raise ToolAuthorizationError("tool request evidence no longer eligible")
                 cur.execute(
                     """
                     UPDATE conversation_tool_calls SET
@@ -307,7 +313,8 @@ def run_one_text_tool(
             """
             SELECT t.input_text,c.tool_config,c.selection_generation,
                    c.conversation_id,c.turn_id,
-                   dialogue_turn_current(c.user_id,c.instance_id,c.conversation_id,c.turn_id) AS eligible
+                   (dialogue_turn_current(c.user_id,c.instance_id,c.conversation_id,c.turn_id)
+                    AND NOT conversation_retention_excluded(c.user_id,c.instance_id,c.tool_call_id,'tool_call')) AS eligible
             FROM conversation_tool_calls c
             JOIN conversation_turns t ON t.turn_id=c.turn_id
               AND t.user_id=c.user_id AND t.instance_id=c.instance_id
@@ -355,8 +362,9 @@ def run_one_text_tool(
                     (lease.operation_id,lease.claim_generation,text),
                 )
                 lock_scope(cur,lease.user_id,lease.instance_id)
-                if not source_current(cur,lease.user_id,lease.instance_id,
-                                      payload["conversation_id"],payload["turn_id"]):
+                if not _tool_source_current(cur,{"user_id":lease.user_id,"instance_id":lease.instance_id,
+                        "tool_call_id":lease.operation_id,"conversation_id":payload["conversation_id"],
+                        "turn_id":payload["turn_id"]}):
                     raise ToolResultNotReady("tool request invalidated during execution")
     except ToolResultNotReady:
         _settle_text_tool_failure(connection,lease,"tool request invalidated during execution")
@@ -378,6 +386,20 @@ class _ToolOutcome:
     """A deliverable outcome, not worker execution or permission."""
     kind: Literal["SUCCESS", "FAILED", "CANCELLED", "UNAVAILABLE"]
     text: str
+
+
+def _tool_excluded(cur,row,*,followup=False):
+    """Fixed typed receipt check; caller owns the historical read fence."""
+    cur.execute("""SELECT conversation_retention_excluded(%s,%s,%s,'tool_call')
+        OR (%s AND conversation_retention_excluded(%s,%s,%s,'followup')) AS excluded""",
+        (row["user_id"],row["instance_id"],row["tool_call_id"],followup,
+         row["user_id"],row["instance_id"],row["tool_call_id"]))
+    return bool(cur.fetchone()["excluded"])
+
+
+def _tool_source_current(cur,row,*,followup=False):
+    return not _tool_excluded(cur,row,followup=followup) and source_current(
+        cur,row["user_id"],row["instance_id"],row["conversation_id"],row["turn_id"])
 
 
 def _read_outcome(cur, row) -> _ToolOutcome | None:
@@ -420,8 +442,7 @@ def _read_outcome(cur, row) -> _ToolOutcome | None:
         return _ToolOutcome(
             "UNAVAILABLE","I don't have a verified result for the text analysis.",
         )
-    if not source_current(cur,row["user_id"],row["instance_id"],
-                          row["conversation_id"],row["turn_id"]):
+    if not _tool_source_current(cur,row):
         return _ToolOutcome("UNAVAILABLE","The source of the text analysis is no longer available.")
     return _ToolOutcome("SUCCESS",text)
 
@@ -429,11 +450,10 @@ def _read_outcome(cur, row) -> _ToolOutcome | None:
 def _replay_delivered_followup(cur, row) -> ToolFollowup:
     """Replay acknowledged output only while its exact request is eligible."""
     lock_scope(cur,row["user_id"],row["instance_id"])
-    if not source_current(cur,row["user_id"],row["instance_id"],
-                          row["conversation_id"],row["turn_id"]):
+    if not _tool_source_current(cur,row,followup=True):
         raise ToolResultNotReady("follow-up source no longer eligible")
     cur.execute(
-        """SELECT response_text FROM conversation_assistant_followups
+        """SELECT response_text FROM current_conversation_followups
            WHERE tool_call_id=%s AND conversation_id=%s AND turn_id=%s
              AND user_id=%s AND instance_id=%s""",
         (row["tool_call_id"],row["conversation_id"],row["turn_id"],
@@ -470,8 +490,10 @@ def _relevant_to_latest(cur, call, latest_turn_id: UUID) -> bool:
          AND c.user_id=source.user_id
          AND c.instance_id=source.instance_id
          AND c.focus_thread_id=source.thread_id
-        JOIN dialogue_threads thread
+        JOIN current_dialogue_threads thread
           ON thread.thread_id=source.thread_id
+         AND thread.user_id=source.user_id AND thread.instance_id=source.instance_id
+         AND thread.conversation_id=source.conversation_id
          AND thread.resolution_status='OPEN'
         JOIN conversation_responses last_reply
           ON last_reply.turn_id=resumed.turn_id
@@ -496,8 +518,9 @@ def _await_result(connection,actor,tool_id,seconds:float) -> _ToolOutcome | None
     _validate_wait_budget(seconds)
     end=time.monotonic()+seconds
     while True:
-        with connection.cursor(row_factory=dict_row) as cur:
+        with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
             row=_read_call(cur,actor.user_id,tool_id)
+            lock_scope(cur,row["user_id"],row["instance_id"])
             result=_read_outcome(cur,row)
         if result is not None:
             return result
@@ -587,8 +610,7 @@ def reconcile_tool_followup(
                 "DEFERRED" if response and response["model_id"]==_DEFERRED_MODEL else None
             )
             lock_scope(cur,row["user_id"],row["instance_id"])
-            eligible=source_current(cur,row["user_id"],row["instance_id"],
-                                    row["conversation_id"],row["turn_id"])
+            eligible=_tool_source_current(cur,row,followup=True)
             outcome=_read_outcome(cur,row) if eligible else None
             if (
                 not eligible or selection is None or selection["instance_id"]!=row["instance_id"]
@@ -662,9 +684,14 @@ def prepare_tool_followup(
             if row["followup_state"]!="READY":
                 raise ToolResultNotReady("tool follow-up not ready")
             lock_scope(cur,row["user_id"],row["instance_id"])
-            if not source_current(cur,row["user_id"],row["instance_id"],
-                                  row["conversation_id"],row["turn_id"]):
+            if not _tool_source_current(cur,row,followup=True):
                 raise ToolResultNotReady("follow-up source no longer eligible")
+            if not _relevant_to_latest(cur,row,current["last_input_turn_id"]):
+                raise StaleConversation("tool follow-up no longer relevant")
+            cur.execute("SELECT source_not_withdrawn(%s,%s,%s) AS eligible",
+                        (row["user_id"],row["instance_id"],current["last_input_turn_id"]))
+            if not cur.fetchone()["eligible"]:
+                raise ToolResultNotReady("follow-up delivery source no longer eligible")
             outcome=_read_outcome(cur,row)
             if outcome is None:
                 raise ToolResultNotReady("terminal outcome unavailable")
@@ -701,9 +728,14 @@ def acknowledge_tool_followup(
             if row["followup_state"]!="READY":
                 raise ToolResultNotReady("tool follow-up not ready")
             lock_scope(cur,row["user_id"],row["instance_id"])
-            if not source_current(cur,row["user_id"],row["instance_id"],
-                                  row["conversation_id"],row["turn_id"]):
+            if not _tool_source_current(cur,row,followup=True):
                 raise ToolResultNotReady("follow-up source no longer eligible")
+            if not _relevant_to_latest(cur,row,conv["last_input_turn_id"]):
+                raise StaleConversation("tool follow-up no longer relevant")
+            cur.execute("SELECT source_not_withdrawn(%s,%s,%s) AS eligible",
+                        (row["user_id"],row["instance_id"],conv["last_input_turn_id"]))
+            if not cur.fetchone()["eligible"]:
+                raise ToolResultNotReady("follow-up delivery source no longer eligible")
             outcome=_read_outcome(cur,row)
             if outcome is None:
                 raise ToolResultNotReady("terminal outcome unavailable")

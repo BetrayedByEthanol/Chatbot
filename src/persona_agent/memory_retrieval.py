@@ -147,7 +147,7 @@ def load_topic_attention(
             cur.execute(
                 """SELECT thread_id,title,attention_status,resolution_status,
                           last_turn_id,updated_at
-                   FROM dialogue_threads WHERE conversation_id=%s
+                   FROM current_dialogue_threads WHERE conversation_id=%s
                      AND user_id=%s AND instance_id=%s
                    ORDER BY CASE WHEN thread_id=%s THEN 0 ELSE 1 END,
                             updated_at DESC,thread_id LIMIT %s""",
@@ -155,6 +155,9 @@ def load_topic_attention(
                  conv["focus_thread_id"],limit),
             )
             rows=cur.fetchall()
+            if conv["focus_thread_id"] is not None and not any(
+                    r["thread_id"]==conv["focus_thread_id"] for r in rows):
+                conv["focus_thread_id"]=None
     now=datetime.now(timezone.utc)
     topics=tuple(TopicAttention(
         thread_id=row["thread_id"],title=row["title"],

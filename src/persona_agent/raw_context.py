@@ -83,7 +83,7 @@ def project_recent_context(cur,*,user_id,instance_id,conversation_id,turn_id,
     anchors={row["turn_id"] for row in recent}
     cur.execute(
         """SELECT delivery_turn_id,turn_id AS source_turn_id,response_text
-           FROM conversation_assistant_followups
+           FROM current_conversation_followups
            WHERE conversation_id=%s AND user_id=%s AND instance_id=%s
              AND delivery_turn_id=ANY(%s::uuid[])
            ORDER BY delivered_at,tool_call_id""",

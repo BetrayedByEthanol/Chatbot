@@ -166,7 +166,7 @@ def _read_range(cur, job: dict) -> tuple[dict, ...]:
     ids=[row["turn_id"] for row in rows]
     cur.execute(
         f"""SELECT f.delivery_turn_id,f.turn_id AS source_turn_id,f.response_text
-           FROM conversation_assistant_followups f
+           FROM current_conversation_followups f
            JOIN conversation_turns t ON t.turn_id=f.turn_id
              AND t.conversation_id=f.conversation_id
              AND t.user_id=f.user_id AND t.instance_id=f.instance_id
