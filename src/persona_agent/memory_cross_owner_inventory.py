@@ -64,7 +64,8 @@ WITH RECURSIVE roots AS MATERIALIZED (
     UNION SELECT a.goal_id FROM goal_status_revisions a WHERE {_SCOPE} AND {_TURN}
     UNION SELECT a.goal_id FROM goal_tasks a WHERE {_SCOPE} AND ({_APPROVAL})
     UNION SELECT a.goal_id FROM task_outcome_reports a WHERE {_SCOPE} AND ({_APPROVAL})
-    UNION SELECT a.goal_id FROM task_user_confirmations a WHERE {_SCOPE} AND ({_APPROVAL})
+    UNION SELECT a.goal_id FROM task_user_confirmations a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.confirmation_id,%(mid)s,'task_confirmation')
     UNION SELECT a.goal_id FROM task_priority_rules a WHERE {_SCOPE} AND ({_APPROVAL})
     UNION SELECT a.goal_id FROM external_strategy_research a WHERE {_SCOPE}
         AND workflow_retention_dependency(a.user_id,a.instance_id,a.research_id,%(mid)s,'research_authorization')
@@ -261,7 +262,8 @@ _SURFACES=(
         ("goal_id","event_id"),related="prerequisite_task_id",basis="RELATED_OWNER_STATE"),
     _surface("task_outcome","task_outcome_reports","report_id",_linked("task_id","tasks",_APPROVAL),
         ("task_id","source_turn_id","approval_turn_id","classification_status","event_id")),
-    _surface("task_confirmation","task_user_confirmations","confirmation_id",_linked("task_id","tasks",_APPROVAL),
+    _surface("task_confirmation","task_user_confirmations","confirmation_id",_linked("task_id","tasks",_APPROVAL)
+        +" OR workflow_retention_dependency(a.user_id,a.instance_id,a.confirmation_id,%(mid)s,'task_confirmation')",
         ("task_id","task_version","report_id","source_turn_id","approval_turn_id","event_id")),
     _surface("task_agent_completion","task_agent_completions","completion_id",
         _in("task_id","tasks")+" OR workflow_retention_dependency(a.user_id,a.instance_id,a.completion_id,%(mid)s,'task_agent_completion')",
