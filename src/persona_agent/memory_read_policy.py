@@ -238,7 +238,8 @@ def summary_range_current_sql(alias: Literal["conversation_summaries", "s"]) -> 
     scope=f"""t.user_id={a}.user_id AND t.instance_id={a}.instance_id
               AND t.conversation_id={a}.conversation_id"""
     return f"""(
-        CASE WHEN {a}.source_turn_ids IS NOT NULL THEN
+        NOT conversation_retention_excluded({a}.user_id,{a}.instance_id,{a}.summary_id,'summary')
+        AND CASE WHEN {a}.source_turn_ids IS NOT NULL THEN
             (SELECT count(*) FROM conversation_turns t
              WHERE {scope} AND t.turn_id=ANY({a}.source_turn_ids)
                AND {eligible_summary_turn_sql()})=cardinality({a}.source_turn_ids)
@@ -273,7 +274,9 @@ def eligible_episode_source_sql() -> str:
     linked record is superseded or ineligible. The original remains stored.
     """
     return f"""(
-        {eligible_report_source_sql("memory_episodes")}
+        NOT conversation_retention_excluded(memory_episodes.user_id,memory_episodes.instance_id,
+            memory_episodes.episode_id,'episode')
+        AND {eligible_report_source_sql("memory_episodes")}
         AND {unmanaged_entity_source_sql("memory_episodes")}
         AND EXISTS (
             SELECT 1 FROM conversation_summaries s
