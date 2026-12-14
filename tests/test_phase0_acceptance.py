@@ -32,6 +32,13 @@ from persona_agent.runtime import (
 )
 
 
+@pytest.fixture
+def dsn(isolated_dsn):
+    # All fixtures and tests in this module must use the same test-local DB.
+    # Retain the deliberately seeded earlier event and real outbox drain.
+    return isolated_dsn
+
+
 @pytest.fixture(autouse=True)
 def clean_shared_queue(dsn):
     # This is a disposable integration database. Other Phase 0 tests also
