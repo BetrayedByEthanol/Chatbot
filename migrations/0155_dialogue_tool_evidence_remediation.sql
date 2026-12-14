@@ -48,7 +48,7 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT EXISTS(SELECT 1 FROM conversation_responses r
         WHERE r.user_id=uid AND r.instance_id=iid AND r.response_id=oid
           AND EXISTS(SELECT 1 FROM memory_source_withdrawals w
-            WHERE w.user_id=uid AND w.instance_id=iid AND w.memory_id=mid
+            WHERE w.user_id=uid AND w.instance_id=iid AND (mid IS NULL OR w.memory_id=mid)
               AND (w.source_turn_id=r.turn_id
                 OR EXISTS(SELECT 1 FROM conversation_response_raw_lineage raw
                     WHERE raw.user_id=uid AND raw.instance_id=iid AND raw.response_id=oid
@@ -59,7 +59,7 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
                         OR w.source_turn_id=l.subjective_outcome_turn_id OR w.source_turn_id=l.approach_turn_id))
                 OR EXISTS(SELECT 1 FROM memory_recall_observations o
                     WHERE o.user_id=uid AND o.instance_id=iid AND o.response_id=oid
-                      AND o.evidence_refs @> jsonb_build_array(jsonb_build_object('kind','MEMORY','id',mid::text))))))
+                      AND o.evidence_refs @> jsonb_build_array(jsonb_build_object('kind','MEMORY','id',w.memory_id::text))))))
 $$;
 
 CREATE FUNCTION dialogue_tool_withdrawn_dependency(uid uuid,iid uuid,oid uuid,mid uuid,surface text)
@@ -361,14 +361,13 @@ BEGIN
         OR conversation_retention_excluded(uid,iid,target,surface)
         OR conversation_retention_excluded(uid,iid,parent,'thread')
         OR (surface='followup' AND conversation_retention_excluded(uid,iid,target,'tool_call'))
+        OR (surface='pending_act' AND EXISTS(
+            SELECT 1 FROM dialogue_pending_acts a
+            WHERE a.user_id=uid AND a.instance_id=iid AND a.source_response_id=rid
+              AND conversation_retention_excluded(uid,iid,a.act_id,'pending_act')))
         OR (rid IS NOT NULL AND (
             conversation_retention_excluded(uid,iid,rid,'response')
-            OR EXISTS(SELECT 1 FROM conversation_responses r
-                 LEFT JOIN conversation_response_raw_lineage raw ON raw.response_id=r.response_id
-                   AND raw.user_id=r.user_id AND raw.instance_id=r.instance_id
-                 WHERE r.user_id=uid AND r.instance_id=iid AND r.response_id=rid
-                   AND conversation_withdrawn_turns(uid,iid,NULL,
-                       ARRAY[r.turn_id]||coalesce(raw.source_turn_ids,'{}'::uuid[])))))
+            OR conversation_response_withdrawn_dependency(uid,iid,rid,NULL)))
     THEN
         RAISE EXCEPTION 'withdrawn owner source or excluded dialogue evidence cannot create new evidence'
             USING ERRCODE='P7501';
