@@ -13,6 +13,8 @@ import sys
 import time
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
+from psycopg.rows import dict_row
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = "tests/test_p2f25_reversible_adaptation.py"
@@ -55,7 +57,7 @@ def write(name, data):
 
 
 def rows(conn, sql, args=None):
-    with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
+    with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(sql, args, prepare=False)
         return cur.fetchall()
 
@@ -85,7 +87,7 @@ def run_tests(dsn, report):
         "-c auto_explain.log_timing=off -c auto_explain.log_format=json "
         "-c auto_explain.log_nested_statements=off -c log_lock_waits=on"
     )
-    command = [sys.executable, "-m", "pytest", "-v", "-rs", "--durations=30",
+    command = [sys.executable, "-m", "pytest", "-x", "-v", "-rs", "--durations=30",
                "-o", "faulthandler_timeout=120",
                "--junitxml=" + str(OUT / "focused-junit.xml"), MODULE]
     report["focused_tests"] = {"status": "running", "budget_seconds": PROFILE_SECONDS}
@@ -210,7 +212,7 @@ def main():
     if os.environ.get("CI_SUITABILITY_PROFILE") != "1" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("only run on the dedicated synthetic CI service")
     dsn = os.environ["TEST_DATABASE_URL"]
-    info = psycopg.conninfo.conninfo_to_dict(dsn)
+    info = conninfo_to_dict(dsn)
     if info.get("host") != "localhost" or info.get("dbname") != "suitability_profile":
         raise SystemExit("refusing non-diagnostic database")
     OUT.mkdir(parents=True, exist_ok=True)
