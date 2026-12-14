@@ -55,7 +55,8 @@ WITH RECURSIVE roots AS MATERIALIZED (
         ON a.related_reflection_id=p.id WHERE {_SCOPE}
 ), goal_roots AS MATERIALIZED (
     SELECT a.goal_id AS id FROM goal_records a WHERE {_SCOPE} AND {_TURN}
-    UNION SELECT a.goal_id FROM goal_evidence a WHERE {_SCOPE} AND {_TURN}
+    UNION SELECT a.goal_id FROM goal_evidence a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.evidence_id,%(mid)s,'goal_evidence')
     UNION SELECT a.goal_id FROM goal_outcome_assessments a WHERE {_SCOPE}
         AND workflow_retention_dependency(a.user_id,a.instance_id,a.assessment_id,%(mid)s,'goal_assessment')
     UNION SELECT a.goal_id FROM goal_strategies a WHERE {_SCOPE} AND {_TURN}
@@ -89,7 +90,11 @@ WITH RECURSIVE roots AS MATERIALIZED (
         OR EXISTS(SELECT 1 FROM procedure_run_step_events s WHERE s.user_id=a.user_id
             AND s.instance_id=a.instance_id AND s.run_id=a.run_id AND
             (s.source_turn_id IN (SELECT id FROM roots) OR s.approval_turn_id IN (SELECT id FROM roots)
-             OR s.response_id IN (SELECT id FROM responses))))
+             OR s.response_id IN (SELECT id FROM responses)))
+        OR EXISTS(SELECT 1 FROM procedure_run_evaluations e WHERE e.user_id=a.user_id AND e.instance_id=a.instance_id
+            AND e.run_id=a.run_id AND workflow_retention_dependency(e.user_id,e.instance_id,e.evaluation_id,%(mid)s,'procedure_evaluation'))
+        OR EXISTS(SELECT 1 FROM procedure_adaptation_proposals p WHERE p.user_id=a.user_id AND p.instance_id=a.instance_id
+            AND p.run_id=a.run_id AND workflow_retention_dependency(p.user_id,p.instance_id,p.proposal_id,%(mid)s,'procedure_proposal')))
 ), operation_roots AS MATERIALIZED (
     SELECT id FROM jobs UNION
     SELECT a.operation_id FROM conversation_summary_jobs a WHERE {_SCOPE} AND {_RANGE}
