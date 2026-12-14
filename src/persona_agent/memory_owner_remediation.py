@@ -13,6 +13,7 @@ from .memory_owner_remediation_contracts import OwnerRemediationRequest
 from .retention_governance import _begin,_scope_args,_policy_assessment,_confirm,_event,_now
 from .runtime import PermissionDenied,VersionConflict,IdempotencyConflict
 from .conversation_contracts import StaleHistoricalContext
+from .conversation_retention import exclusion_surface,exclusion_plan,EXCLUSION_TARGETS,EXCLUSION_OUTCOMES
 
 EVENT="memory.owner.remediation.recorded.v1"
 # Only these owner-specific actions are admitted. No caller-supplied SQL.
@@ -22,7 +23,6 @@ _SURFACES={"EMOTION":("emotion_state","REAPPRAISE_OR_REBUILD_REQUIRED"),
     "COGNITION":("reflection","REAPPRAISE_OR_REBUILD_REQUIRED")}
 _TABLES={"EMOTION":"persona_emotion_state","RELATIONSHIP":"relationship_state","RUNTIME":"operations",
     "COGNITION":"cognitive_reflections"}
-from .conversation_retention import exclusion_surface,exclusion_plan,EXCLUSION_TARGETS,EXCLUSION_OUTCOMES
 
 
 def _validate(auth,change):
