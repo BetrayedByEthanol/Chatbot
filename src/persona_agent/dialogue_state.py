@@ -31,7 +31,8 @@ from .runtime import (
 def _scoped_thread(cur, conversation_id: UUID, user_id: UUID, thread_id: UUID):
     cur.execute(
         """SELECT * FROM dialogue_threads
-           WHERE conversation_id=%s AND user_id=%s AND thread_id=%s""",
+           WHERE conversation_id=%s AND user_id=%s AND thread_id=%s
+             AND NOT conversation_retention_excluded(user_id,instance_id,thread_id,'thread')""",
         (conversation_id,user_id,thread_id),
     )
     row=cur.fetchone()
@@ -236,7 +237,7 @@ def set_thread_progress(connection: Connection, actor: TrustedActor,
             raise VersionConflict("focused thread must have FOCUSED attention")
         if command.resolution!=Resolution.OPEN:
             cur.execute(
-                """SELECT 1 FROM dialogue_pending_acts
+                """SELECT 1 FROM current_dialogue_acts
                    WHERE thread_id=%s AND status='PENDING' LIMIT 1""",
                 (command.thread_id,),
             )
@@ -470,11 +471,17 @@ def load_active_dialogue(
                OFFSET 0
            ) v ON true
                    WHERE d.conversation_id=%s AND d.user_id=%s AND d.instance_id=%s
+                     AND NOT conversation_retention_excluded(d.user_id,d.instance_id,d.thread_id,'thread')
                    ORDER BY CASE WHEN d.thread_id=%s THEN 0 ELSE 1 END,
                             d.updated_at DESC,d.thread_id LIMIT 32""",
                 (conversation_id,actor.user_id,conv["instance_id"],conv["focus_thread_id"]),
             )
             threads=tuple(DialogueThread(**t) for t in cur.fetchall())
+            # Retain the stored focus for audit; never expose an excluded
+            # identity as an active focus or surface its dependent labels.
+            if conv["focus_thread_id"] is not None and not any(
+                    t.thread_id==conv["focus_thread_id"] for t in threads):
+                conv["focus_thread_id"]=None
             acts=()
             refs=()
             if conv["focus_thread_id"] is not None:
