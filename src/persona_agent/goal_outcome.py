@@ -249,6 +249,10 @@ def _assessment_current_for_scope(cur,user_id,lineage,row):
     """Shared exact-assessment predicate; caller owns Goal/graph/Memory fences."""
     from .goal_contracts import GoalOutcomeWindow
     goal=lineage[0]
+    cur.execute("SELECT workflow_retention_dependency(%s,%s,%s,NULL,'goal_assessment') AS blocked",
+                (user_id,goal["instance_id"],row["assessment_id"]))
+    if cur.fetchone()["blocked"]:
+        return False
     window=GoalOutcomeWindow(start_at=row["window_start_at"],end_at=row["window_end_at"])
     reports=_pinned_reports(cur,row)
     pin=_pin(row)
