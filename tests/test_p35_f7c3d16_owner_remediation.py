@@ -63,8 +63,11 @@ def test_late_summary_and_goal_commit_rejects_withdrawn_evidence(dsn):
                 assert commit(dsn,auth,cmd)["source_withdrawn"]
         assert revision(dsn,uid,iid)==cmd.expected_historical_revision+1
         assert conn.execute("SELECT count(*) FROM conversation_summaries WHERE summary_id=%s",(summary,)).fetchone()==(0,)
-        with pytest.raises(psycopg.Error,match="withdrawn owner source"):
+        # Migration 0154 checks inherited legacy summary dependencies first.
+        with pytest.raises(psycopg.Error,match="withdrawn or excluded summary cannot create new derived evidence") as error:
             insert_summary(None)
+        assert error.value.sqlstate=="P7501"
+        assert conn.execute("SELECT count(*) FROM conversation_summaries WHERE summary_id=%s",(summary,)).fetchone()==(0,)
         # Exact new model-visible array excludes the withdrawn root, even
         # though the original range still spans it.
         insert_summary([live.turn_id])
