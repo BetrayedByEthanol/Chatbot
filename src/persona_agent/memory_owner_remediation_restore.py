@@ -143,6 +143,9 @@ def remediation_schema_evidence(cur):
                 or (shape is not None and f"fence_withdrawn_owner_evidence('{shape}')" not in row["definition"])
                 or (shape is None and f"{fn}()" not in row["definition"])):
             raise VersionConflict("owner remediation trigger shape inconsistent")
+        if row["tgname"]=="historical_recall_owner_exclusion" and any(
+                owner not in row["definition"] for owner in ("CONVERSATION","MEMORY","GOAL","TASK","PROCEDURE")):
+            raise VersionConflict("owner exclusion historical revision fence inconsistent")
         if row["tgname"]=="protect_cognitive_reflection_parent" and "BEFORE UPDATE ON " not in row["definition"]:
             raise VersionConflict("reflection ancestry protection inconsistent")
     cur.execute("""SELECT i.indisunique,i.indisvalid,i.indisready,
