@@ -43,6 +43,9 @@ def require_response_source_not_withdrawn(cur,uid,iid,rid):
     if row is None:
         raise StaleHistoricalContext("response source unavailable")
     require_turn_not_withdrawn(cur,uid,iid,row["turn_id"],lock=True)
+    cur.execute("SELECT conversation_retention_excluded(%s,%s,%s,\x27response\x27) AS excluded",(uid,iid,rid))
+    if cur.fetchone()["excluded"]:
+        raise StaleHistoricalContext("response explicitly excluded from reuse")
 
 def _validate(auth,change):
     _authority(auth)
