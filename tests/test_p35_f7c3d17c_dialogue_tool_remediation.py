@@ -160,13 +160,13 @@ def test_dialogue_exclusion_keeps_original_state_and_independent_evidence(dsn,mo
     clean=call(dsn,load_active_dialogue,actor(uid),independent.conversation_id)
     assert clean.focus_thread_id==clean_thread and [r.referent_id for r in clean.referents]==[clean_ref]
     with psycopg.connect(dsn,autocommit=True) as conn:
-        assert before==(
+        assert before[:3]==(
             conn.execute("SELECT * FROM dialogue_threads WHERE thread_id=%s",(thread,)).fetchone(),
             conn.execute("SELECT * FROM dialogue_referents WHERE referent_id=%s",(bad_ref,)).fetchone(),
             conn.execute("SELECT * FROM dialogue_pending_acts WHERE act_id=%s",(act,)).fetchone(),
-            (lambda row:(row[0],row[1]-3))(conn.execute(
-                "SELECT focus_thread_id,revision FROM conversations WHERE conversation_id=%s",(conv,)).fetchone()),
         )
+        assert conn.execute("SELECT focus_thread_id,revision FROM conversations WHERE conversation_id=%s",
+            (conv,)).fetchone()==(before[3][0],before[3][1]+3)
         assert not marker(conn,uid,iid,good_ref,"referent")
     from persona_agent.conversation import commit_text_response
     from persona_agent.conversation_contracts import ModelReply,StaleConversation
@@ -197,6 +197,9 @@ def test_dialogue_exclusion_keeps_original_state_and_independent_evidence(dsn,mo
                 remediation_schema_evidence(cur)
     now=call(dsn,capture_remediation_checkpoint,auth)
     assert now["owner_remediation_count"]==3 and now["checkpoint_sha256"]!=checkpoint["checkpoint_sha256"]
+    target=target.model_copy(update={"expected_historical_revision":revision(dsn,uid,iid)})
+    duplicate=review_exclusion(dsn,auth,target,"CONVERSATION","thread",thread)
+    assert "OWNER_REMEDIATION_NOT_ELIGIBLE" in call(dsn,preview_owner_remediation,auth,duplicate)["blockers"]
 
 
 @pytest.mark.parametrize("already_delivered",[False,True])
@@ -260,3 +263,32 @@ def test_tool_call_and_delivered_followup_exclusion_are_distinct(dsn,isolate_ope
     fresh=turn(dsn,uid,iid,conv,"Explain plant care.")
     context=call(dsn,prepare_text_context,actor(uid),fresh.turn_id)
     assert prepared.text not in [m.content for m in context.messages]
+
+
+def test_tool_surface_mapping_requires_one_exact_review_decision():
+    from types import SimpleNamespace
+    from persona_agent.conversation_retention import exclusion_surface,EXCLUSION_OUTCOMES
+    oid=uuid4()
+    change=SimpleNamespace(owner="CONVERSATION",object_id=oid)
+    def decision(surface,disposition="EXCLUDE_FROM_RECALL_REQUIRED",object_id=oid):
+        return SimpleNamespace(identity=SimpleNamespace(surface=surface,object_id=object_id),
+            disposition=disposition)
+    for surface,outcome in (
+        ("thread","THREAD_EXCLUDED"),("referent","REFERENT_EXCLUDED"),
+        ("pending_act","PENDING_ACT_EXCLUDED"),("tool_call","TOOL_CALL_EXCLUDED"),
+        ("followup","FOLLOWUP_EXCLUDED"),
+    ):
+        review=SimpleNamespace(owner="CONVERSATION",decisions=[decision(surface)])
+        assert exclusion_surface(change,review)==surface
+        assert EXCLUSION_OUTCOMES[surface]==outcome
+    # Tool call and delivered follow-up deliberately share an ID but have
+    # separate outcomes; the review must select just one.
+    with pytest.raises(PermissionDenied):
+        exclusion_surface(change,SimpleNamespace(owner="CONVERSATION",decisions=[
+            decision("tool_call"),decision("followup")]))
+    assert exclusion_surface(change,SimpleNamespace(owner="CONVERSATION",decisions=[
+        decision("tool_call"),decision("followup","PRESERVE_WITH_REVIEW")]))=="tool_call"
+    for review in (SimpleNamespace(owner="MEMORY",decisions=[decision("tool_call")]),
+                   SimpleNamespace(owner="CONVERSATION",decisions=[decision("followup",object_id=uuid4())])):
+        with pytest.raises(PermissionDenied):
+            exclusion_surface(change,review)
