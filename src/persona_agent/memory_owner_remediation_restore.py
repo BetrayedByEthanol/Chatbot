@@ -67,6 +67,7 @@ _FUNCTIONS=("require_unwithdrawn_owner_sources(uuid,uuid,uuid[])",
     "conversation_withdrawn_turns(uuid,uuid,uuid,uuid[])",
     "conversation_response_withdrawn_dependency(uuid,uuid,uuid,uuid)",
     "dialogue_tool_withdrawn_dependency(uuid,uuid,uuid,uuid,text)",
+    "dialogue_tool_exclusion_conversation(uuid,uuid,uuid,text)",
     "fence_dialogue_tool_retention()",
     "bump_historical_recall_revision()")
 
