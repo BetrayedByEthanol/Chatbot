@@ -14,7 +14,7 @@ from .goal_outcome import _locked_lineage,_goal_source_current
 from .goal_state import _command,_publish,_version
 from .runtime import PermissionDenied,VersionConflict
 from .task_state import _graph_read_lock
-from .workflow_evidence import lock_scope,require_command_source,source_current
+from .workflow_evidence import lock_scope,require_command_source,source_current,retained_review_current
 
 
 def _scope(goal):
@@ -185,6 +185,8 @@ def contribution_review_state(cur,child,parent):
     if row is None:
         return "UNREVIEWED",None
     rid=row["review_id"]
+    if not retained_review_current(cur,child["user_id"],child["instance_id"],rid,"goal_contribution"):
+        return "REASSESSMENT_REQUIRED",rid
     if (child["version"]<=row["reviewed_child_version"]
         or parent["version"]<row["reviewed_parent_version"]):
         return "REASSESSMENT_REQUIRED",rid
