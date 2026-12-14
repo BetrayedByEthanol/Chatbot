@@ -58,19 +58,19 @@ $$;
 
 -- Only fixed, represented evidence edges. Association with a goal, task,
 -- or run is not proof of attribution to an individual evidence record.
-CREATE FUNCTION workflow_retention_parents(uid uuid,iid uuid,oid uuid,kind text)
+CREATE FUNCTION workflow_retention_parents(uid uuid,iid uuid,oid uuid,surface_key text)
 RETURNS TABLE(surface text,object_id uuid) LANGUAGE sql STABLE AS $$
     SELECT 'goal_evidence'::text,p.evidence_id FROM goal_evidence e
       JOIN events ev ON ev.event_id=e.event_id AND ev.user_id=e.user_id AND ev.instance_id=e.instance_id
       JOIN goal_evidence p ON p.evidence_id::text=ev.payload->>'context_reference_evidence_id'
         AND p.user_id=e.user_id AND p.instance_id=e.instance_id AND p.goal_id=e.goal_id
-      WHERE kind='goal_evidence' AND e.user_id=uid AND e.instance_id=iid AND e.evidence_id=oid
+      WHERE surface_key='goal_evidence' AND e.user_id=uid AND e.instance_id=iid AND e.evidence_id=oid
     UNION ALL
     SELECT 'goal_evidence',p.evidence_id FROM goal_outcome_report_pins p
-      WHERE kind='goal_assessment' AND p.user_id=uid AND p.instance_id=iid AND p.assessment_id=oid
+      WHERE surface_key='goal_assessment' AND p.user_id=uid AND p.instance_id=iid AND p.assessment_id=oid
     UNION ALL
     SELECT 'task_outcome',c.report_id FROM task_user_confirmations c
-      WHERE kind='task_confirmation' AND c.user_id=uid AND c.instance_id=iid AND c.confirmation_id=oid
+      WHERE surface_key='task_confirmation' AND c.user_id=uid AND c.instance_id=iid AND c.confirmation_id=oid
     UNION ALL
     SELECT 'run_step_event',p.step_event_id FROM procedure_run_step_events e
       CROSS JOIN LATERAL (
@@ -80,11 +80,11 @@ RETURNS TABLE(surface text,object_id uuid) LANGUAGE sql STABLE AS $$
             AND prior.step_version<e.step_version AND prior.kind<>'INSTRUCTION_DELIVERED'
           ORDER BY prior.step_version DESC LIMIT 1
       ) p
-      WHERE kind='run_step_event' AND e.user_id=uid AND e.instance_id=iid AND e.step_event_id=oid
+      WHERE surface_key='run_step_event' AND e.user_id=uid AND e.instance_id=iid AND e.step_event_id=oid
         AND (e.kind='USER_CONFIRMED' OR (e.kind='INSTRUCTION_DELIVERED' AND e.new_status<>'INSTRUCTED'))
     UNION ALL
     SELECT 'run_step_event',p.step_event_id FROM procedure_evaluation_step_evidence p
-      WHERE kind='procedure_evaluation' AND p.user_id=uid AND p.instance_id=iid AND p.evaluation_id=oid
+      WHERE surface_key='procedure_evaluation' AND p.user_id=uid AND p.instance_id=iid AND p.evaluation_id=oid
     UNION ALL
     SELECT 'run_step_event',h.step_event_id FROM procedure_run_evaluations e
       CROSS JOIN LATERAL (
@@ -94,11 +94,11 @@ RETURNS TABLE(surface text,object_id uuid) LANGUAGE sql STABLE AS $$
             AND s.run_version<=e.run_version
           ORDER BY s.step_id,s.step_version DESC
       ) h
-      WHERE kind='procedure_evaluation' AND e.user_id=uid AND e.instance_id=iid AND e.evaluation_id=oid
+      WHERE surface_key='procedure_evaluation' AND e.user_id=uid AND e.instance_id=iid AND e.evaluation_id=oid
         AND h.new_status NOT IN ('NOT_STARTED','NEEDS_REVIEW')
     UNION ALL
     SELECT 'procedure_evaluation',p.evaluation_id FROM procedure_adaptation_proposals p
-      WHERE kind='procedure_proposal' AND p.user_id=uid AND p.instance_id=iid AND p.proposal_id=oid
+      WHERE surface_key='procedure_proposal' AND p.user_id=uid AND p.instance_id=iid AND p.proposal_id=oid
 $$;
 
 CREATE FUNCTION workflow_retention_direct_withdrawn(uid uuid,iid uuid,oid uuid,mid uuid,kind text)
