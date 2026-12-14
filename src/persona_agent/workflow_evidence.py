@@ -68,3 +68,18 @@ def require_source_current(cur,user_id,instance_id,conversation_id,turn_id,
                            approval_turn_id=None):
     if not source_current(cur,user_id,instance_id,conversation_id,turn_id,approval_turn_id):
         raise VersionConflict("source evidence requires reassessment")
+
+
+def retained_review_current(cur,user_id,instance_id,review_id,surface):
+    """Additional monotonic withdrawal/marker gate; not proof of approval."""
+    cur.execute("SELECT NOT workflow_retention_dependency(%s,%s,%s,NULL,%s) AS eligible",
+                (user_id,instance_id,review_id,surface))
+    return bool(cur.fetchone()["eligible"])
+
+
+def require_shared_run_evidence(cur,user_id,instance_id,run_id):
+    """Late cross-scope publisher fence. Never wait on another scope."""
+    cur.execute("SELECT lock_shared_run_evidence(%s,%s,%s) AS eligible",
+                (user_id,instance_id,run_id))
+    if not cur.fetchone()["eligible"]:
+        raise VersionConflict("shared procedure publication evidence requires reassessment")
