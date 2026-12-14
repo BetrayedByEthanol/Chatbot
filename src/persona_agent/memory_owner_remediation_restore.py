@@ -69,6 +69,18 @@ _FUNCTIONS=("require_unwithdrawn_owner_sources(uuid,uuid,uuid[])",
     "dialogue_tool_withdrawn_dependency(uuid,uuid,uuid,uuid,text)",
     "dialogue_tool_exclusion_conversation(uuid,uuid,uuid,text)",
     "fence_dialogue_tool_retention()",
+    "workflow_exclusion_surface(text)",
+    "workflow_retention_excluded(uuid,uuid,uuid,text)",
+    "workflow_retention_parents(uuid,uuid,uuid,text)",
+    "workflow_retention_direct_withdrawn(uuid,uuid,uuid,uuid,text)",
+    "workflow_retention_dependency(uuid,uuid,uuid,uuid,text)",
+    "fence_workflow_retention()",
+    "goal_evidence_current(uuid,uuid,uuid,uuid[])",
+    "workflow_task_report_current(uuid,uuid,uuid)",
+    "workflow_task_confirmation_current(uuid,uuid,uuid)",
+    "workflow_step_event_current(uuid,uuid,uuid)",
+    "workflow_evaluation_current(uuid,uuid,uuid)",
+    "workflow_proposal_current(uuid,uuid,uuid)",
     "bump_historical_recall_revision()")
 
 
@@ -80,7 +92,7 @@ def remediation_schema_evidence(cur):
     constraints=cur.fetchall()
     if (len(constraints)>64 or not any(c["definition"]=="PRIMARY KEY (user_id, instance_id, request_id)" for c in constraints)
             or not any(c["definition"]=="UNIQUE (user_id, instance_id, review_id)" for c in constraints)
-            or not {"remediation_owner_v3","remediation_outcome_v4","remediation_owner_shape_v4"}.issubset(
+            or not {"remediation_owner_v5","remediation_outcome_v5","remediation_owner_shape_v5"}.issubset(
                 {c["conname"] for c in constraints if c["kind"]=="c"})
             or sum(c["kind"]=="f" for c in constraints)!=3
             or any(c["convalidated"] is not True or c["definition"] is None for c in constraints)):
@@ -102,6 +114,15 @@ def remediation_schema_evidence(cur):
     expected["zz_dialogue_retention_conversation_tool_calls"]=("conversation_tool_calls","fence_dialogue_tool_retention",True,None,"INSERT OR UPDATE")
     expected["zz_dialogue_retention_conversation_tool_results"]=("conversation_tool_results","fence_dialogue_tool_retention",True,None,"INSERT")
     expected["zz_dialogue_retention_conversation_assistant_followups"]=("conversation_assistant_followups","fence_dialogue_tool_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_goal_evidence"]=("goal_evidence","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_goal_assessment"]=("goal_outcome_assessments","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_task_outcome"]=("task_outcome_reports","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_task_confirmation"]=("task_user_confirmations","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_run_step_event"]=("procedure_run_step_events","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_procedure_evaluation"]=("procedure_run_evaluations","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_procedure_proposal"]=("procedure_adaptation_proposals","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_goal_assessment_pin"]=("goal_outcome_report_pins","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_evaluation_pin"]=("procedure_evaluation_step_evidence","fence_workflow_retention",True,None,"INSERT")
     cur.execute("""SELECT t.tgname,t.tgenabled::text AS enabled,t.tgdeferrable,t.tginitdeferred,
         p.proname,c.relname,pg_get_triggerdef(t.oid) AS definition,
         pg_get_functiondef(p.oid) AS function_definition
@@ -131,7 +152,7 @@ def remediation_schema_evidence(cur):
     if (index is None or not all(index[k] is True for k in ("indisunique","indisvalid","indisready"))
             or "(user_id, instance_id, object_id, outcome)" not in index["definition"]
             or index["predicate"] is None or "CONVERSATION" not in index["predicate"]
-            or "MEMORY" not in index["predicate"]):
+            or any(owner not in index["predicate"] for owner in ("MEMORY","GOAL","TASK","PROCEDURE"))):
         raise VersionConflict("owner exclusion identity index inconsistent")
     cur.execute("""SELECT name,pg_get_functiondef(to_regprocedure(name)) AS definition
         FROM unnest(%s::text[]) AS names(name) ORDER BY name""",(list(_FUNCTIONS),))
