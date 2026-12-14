@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -35,9 +36,10 @@ def test_partition_is_deterministic_complete_and_keeps_whole_files():
         partition(nodes[:2])
 
 
-@pytest.fixture
-def reports(tmp_path):
+@pytest.fixture(scope="module")
+def reports(tmp_path_factory):
     """Real pytest invocation, including a collection skip and test-level skip."""
+    tmp_path = tmp_path_factory.mktemp("ci-shard-reports")
     tests = tmp_path / "tests"
     tests.mkdir()
     (tests / "test_first.py").write_text(
@@ -91,8 +93,11 @@ def test_real_shards_and_serial_have_identical_case_identities(reports):
 
 @pytest.mark.parametrize("kind", ["missing", "duplicate", "inventory", "exitstatus",
                                   "wrong-sha", "xml-case", "xml-count"])
-def test_gate_rejects_incomplete_or_corrupt_evidence(reports, kind):
-    folder = reports / "postgres-shard-0"
+def test_gate_rejects_incomplete_or_corrupt_evidence(reports, tmp_path, kind):
+    for key in ("0", "1"):
+        name = f"postgres-shard-{key}"
+        shutil.copytree(reports / name, tmp_path / name)
+    folder = tmp_path / "postgres-shard-0"
     manifest = folder / "manifest.json"
     data = json.loads(manifest.read_text())
     if kind == "missing":
@@ -115,7 +120,7 @@ def test_gate_rejects_incomplete_or_corrupt_evidence(reports, kind):
             xml.find("testsuite").remove(case)
         xml.write(path, encoding="utf-8")
     manifest.write_text(json.dumps(data))
-    output = reports / "should-not-exist.xml"
+    output = tmp_path / "should-not-exist.xml"
     with pytest.raises(ValueError):
-        merge_reports(reports, output, "parallel")
+        merge_reports(tmp_path, output, "parallel")
     assert not output.exists()
