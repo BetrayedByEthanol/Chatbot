@@ -272,3 +272,30 @@ def test_adaptation_decision_exclusion_does_not_rewrite_approved_revision(dsn):
             conn.execute("ALTER TABLE task_research_completions DISABLE TRIGGER zz_workflow_retention_task_research_completion")
             with conn.cursor() as cur,pytest.raises(VersionConflict,match="trigger"):
                 remediation_schema_evidence(cur)
+
+
+def test_excluded_queued_agent_grant_never_dispatches(dsn,monkeypatch):
+    from test_phase3_agent_operations import staged
+    from persona_agent.operation_control import CancelOperationCommand,cancel_operation
+    uid,iid,conv,goal,task,run=staged(dsn)
+    _,_,auth,_,saved,change=fixture(dsn,uid,iid)
+    cmd=authorization(dsn,uid,iid,conv,run)
+    call(dsn,schedule_agent_step,actor(uid),cmd)
+    target=prepare_target(dsn,uid,iid,auth,saved,change,source(conv,cmd.evidence_turn_id))
+    target=exclude(dsn,auth,target,"PROCEDURE","agent_authorization",cmd.operation_id,
+        "AGENT_AUTHORIZATION_EXCLUDED")
+    invoked=[]
+    with monkeypatch.context() as patch:
+        _isolate(patch,cmd.operation_id)
+        assert call(dsn,run_one_agent_step,worker_id="retention-blocked-agent",
+            executor=lambda *args:invoked.append(args)) is None
+    assert invoked==[]
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        status,version,claims=conn.execute("""SELECT status,version,claim_generation
+            FROM operations WHERE operation_id=%s""",(cmd.operation_id,)).fetchone()
+        assert status=="QUEUED" and claims==0
+        assert rows(conn,"procedure_agent_operation_results","operation_id",cmd.operation_id)==[]
+    # Explicit cleanup is a separate Runtime owner action, not an
+    # implicit side effect of the evidence exclusion.
+    call(dsn,cancel_operation,actor(uid),CancelOperationCommand(operation_id=cmd.operation_id,
+        expected_version=version,idempotency_key=uuid4().hex))
