@@ -128,6 +128,8 @@ def test_dialogue_exclusion_keeps_original_state_and_independent_evidence(dsn,mo
     # This thread has an independent origin: the linked later withdrawal
     # does not by itself mark the entire thread as excluded.
     assert call(dsn,load_active_dialogue,actor(uid),conv).focus_thread_id==thread
+    pending=turn(dsn,uid,iid,conv,"Explain plant care.")
+    stale_context=call(dsn,prepare_text_context,actor(uid),pending.turn_id,max_turns=1)
     checkpoint=call(dsn,capture_remediation_checkpoint,auth)
     with psycopg.connect(dsn,autocommit=True) as conn:
         before=(
@@ -162,10 +164,16 @@ def test_dialogue_exclusion_keeps_original_state_and_independent_evidence(dsn,mo
             conn.execute("SELECT * FROM dialogue_threads WHERE thread_id=%s",(thread,)).fetchone(),
             conn.execute("SELECT * FROM dialogue_referents WHERE referent_id=%s",(bad_ref,)).fetchone(),
             conn.execute("SELECT * FROM dialogue_pending_acts WHERE act_id=%s",(act,)).fetchone(),
-            conn.execute("SELECT focus_thread_id,revision FROM conversations WHERE conversation_id=%s",(conv,)).fetchone(),
+            (lambda row:(row[0],row[1]-3))(conn.execute(
+                "SELECT focus_thread_id,revision FROM conversations WHERE conversation_id=%s",(conv,)).fetchone()),
         )
         assert not marker(conn,uid,iid,good_ref,"referent")
-    fresh=turn(dsn,uid,iid,conv,"Explain plant care.")
+    from persona_agent.conversation import commit_text_response
+    from persona_agent.conversation_contracts import ModelReply,StaleConversation
+    with pytest.raises(StaleConversation):
+        call(dsn,commit_text_response,actor(uid),stale_context,
+            ModelReply(model_id="stale-fixture",text="Old dialogue."),model_generated=True)
+    fresh=pending
     with pytest.raises(PermissionDenied):
         call(dsn,focus_thread,actor(uid),FocusThreadCommand(
             **base(uid,iid,conv,fresh,dialogue_revision(dsn,uid,conv)),thread_id=thread))
