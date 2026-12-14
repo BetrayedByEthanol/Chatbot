@@ -23,6 +23,14 @@ WORKFLOW_CASES=[
     ("TASK","task_research_completion","RESEARCH_COMPLETION_EXCLUDED"),
     ("PROCEDURE","agent_authorization","AGENT_AUTHORIZATION_EXCLUDED"),
     ("PROCEDURE","adaptation_decision","ADAPTATION_DECISION_EXCLUDED"),
+    ("GOAL","strategy_effectiveness","STRATEGY_EFFECTIVENESS_EXCLUDED"),
+    ("GOAL","goal_learning","GOAL_LEARNING_EXCLUDED"),
+    ("GOAL","goal_contribution","GOAL_CONTRIBUTION_EXCLUDED"),
+    ("GOAL","goal_plan","GOAL_PLAN_EXCLUDED"),
+    ("GOAL","research_suitability","RESEARCH_SUITABILITY_EXCLUDED"),
+    ("PROCEDURE","procedure_contribution","PROCEDURE_CONTRIBUTION_EXCLUDED"),
+    ("PROCEDURE","runtime_branch","RUNTIME_BRANCH_EXCLUDED"),
+    ("PROCEDURE","template_publication","TEMPLATE_PUBLICATION_EXCLUDED"),
 ]
 
 
