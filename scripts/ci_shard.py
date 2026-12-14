@@ -139,6 +139,15 @@ class ShardReporter:
         }, indent=2) + "\n", encoding="utf-8")
 
 
+def junit_identity(nodeid):
+    """Match pytest's xunit1 classname/name convention, including parameters."""
+    address, bracket, params = nodeid.partition("[")
+    names = address.split("::")
+    names[0] = names[0].removesuffix(".py").replace("/", ".")
+    names[-1] += bracket + params
+    return ".".join(names[:-1]), names[-1]
+
+
 def merge_reports(root, output, mode):
     """Verify coverage and combine successful xunit1 reports without silent skips."""
     require(mode in ("parallel", "serial"), "unknown partition mode")
@@ -186,6 +195,9 @@ def merge_reports(root, output, mode):
         require(int(suite.get("failures", "-1")) == 0
                 and int(suite.get("errors", "-1")) == 0, f"JUnit failure in {key}")
         local_skips = set()
+        local_cases = set()
+        expected_cases = {junit_identity(n) for n in assigned}
+        require(len(expected_cases) == len(assigned), f"ambiguous JUnit identities in {key}")
         for case in cases:
             require(case.find("failure") is None and case.find("error") is None,
                     f"JUnit failure in {key}")
@@ -195,15 +207,23 @@ def merge_reports(root, output, mode):
                 require(path in skips and path not in local_skips,
                         f"unexpected collection skip in {key}")
                 local_skips.add(path)
+                require((case.get("classname"), case.get("name")) == junit_identity(path),
+                        f"wrong collection skip identity in {key}")
                 if path in seen_collection_skips:
                     continue
                 seen_collection_skips.add(path)
+            else:
+                local_identity = (case.get("classname"), case.get("name"))
+                require(local_identity in expected_cases and local_identity not in local_cases,
+                        f"wrong or duplicate JUnit execution in {key}")
+                local_cases.add(local_identity)
             identity = (case.get("classname"), case.get("name"))
             require(all(v is not None for v in identity) and identity not in seen_cases,
                     f"duplicate or invalid JUnit case in {key}")
             seen_cases.add(identity)
             combined.append(case)
         require(local_skips == skips, f"JUnit collection skip mismatch in {key}")
+        require(local_cases == expected_cases, f"JUnit execution identity mismatch in {key}")
 
     require(union == all_ids, "incomplete full-suite coverage")
     combined.set("tests", str(len(combined)))
