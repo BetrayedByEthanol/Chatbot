@@ -335,7 +335,7 @@ RETURNS TABLE(surface text,object_id uuid) LANGUAGE sql STABLE AS $$
       JOIN goal_plan_reviews g ON g.review_id::text=item->>'subplan_review_id'
         AND g.user_id=a.user_id AND g.instance_id=a.instance_id AND g.goal_id::text=item->>'goal_id'
       WHERE surface_key='goal_plan' AND a.user_id=uid AND a.instance_id=iid AND a.review_id=oid
-        AND item->>'subplan_review_state' IN ('CURRENT_SUFFICIENT','CURRENT_ADDITIONAL_BRANCH_NEEDED')
+        AND item->>'subplan_review_state' IN ('CURRENT_SUFFICIENT','CURRENT_GAP')
     UNION ALL
     SELECT 'goal_evidence',g.evidence_id FROM goal_contribution_reviews a
       JOIN goal_evidence g ON g.evidence_id=ANY(a.parent_evidence_ids)
