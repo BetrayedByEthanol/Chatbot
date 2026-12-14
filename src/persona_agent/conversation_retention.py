@@ -11,13 +11,21 @@ EXCLUSION_TARGETS={
     "response":("conversation_responses","response_id"),
     "summary":("conversation_summaries","summary_id"),
     "episode":("memory_episodes","episode_id"),
+    "thread":("dialogue_threads","thread_id"),
+    "referent":("dialogue_referents","referent_id"),
+    "pending_act":("dialogue_pending_acts","act_id"),
+    "tool_call":("conversation_tool_calls","tool_call_id"),
+    "followup":("conversation_assistant_followups","tool_call_id"),
 }
-EXCLUSION_OUTCOMES={"response":"RESPONSE_EXCLUDED","summary":"SUMMARY_EXCLUDED","episode":"EPISODE_EXCLUDED"}
+EXCLUSION_OUTCOMES={"response":"RESPONSE_EXCLUDED","summary":"SUMMARY_EXCLUDED","episode":"EPISODE_EXCLUDED",
+    "thread":"THREAD_EXCLUDED","referent":"REFERENT_EXCLUDED","pending_act":"PENDING_ACT_EXCLUDED",
+    "tool_call":"TOOL_CALL_EXCLUDED","followup":"FOLLOWUP_EXCLUDED"}
 
 
 def exclusion_surface(change,review):
     """Choose one exact reviewed identity; reject cross-surface ambiguity."""
-    allowed={"CONVERSATION":("response","summary"),"MEMORY":("episode",)}.get(change.owner,())
+    allowed={"CONVERSATION":("response","summary","thread","referent","pending_act","tool_call","followup"),
+             "MEMORY":("episode",)}.get(change.owner,())
     if review.owner!=change.owner:
         raise PermissionDenied("exact evidence exclusion owner review required")
     surfaces=[d.identity.surface for d in review.decisions
