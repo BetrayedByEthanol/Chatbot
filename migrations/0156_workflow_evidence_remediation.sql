@@ -133,7 +133,12 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
                   AND conversation_response_withdrawn_dependency(uid,iid,r.response_id,mid))))
     WHEN 'procedure_evaluation' THEN EXISTS(SELECT 1 FROM procedure_run_evaluations a
         WHERE a.user_id=uid AND a.instance_id=iid AND a.evaluation_id=oid
-          AND (conversation_withdrawn_turns(uid,iid,mid,ARRAY[a.source_turn_id])))
+          AND (conversation_withdrawn_turns(uid,iid,mid,ARRAY[a.source_turn_id])
+            OR EXISTS(SELECT 1 FROM events ev JOIN conversation_responses r
+                  ON r.response_id::text=ev.payload->>'context_reference_response_id'
+                 AND r.user_id=ev.user_id AND r.instance_id=ev.instance_id
+                WHERE ev.user_id=uid AND ev.instance_id=iid AND ev.event_id=a.event_id
+                  AND conversation_response_withdrawn_dependency(uid,iid,r.response_id,mid))))
     WHEN 'procedure_proposal' THEN EXISTS(SELECT 1 FROM procedure_adaptation_proposals a
         WHERE a.user_id=uid AND a.instance_id=iid AND a.proposal_id=oid
           AND (conversation_withdrawn_turns(uid,iid,mid,ARRAY[a.source_turn_id])))
