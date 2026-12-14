@@ -189,3 +189,58 @@ def test_runtime_branch_inherits_prefix_but_does_not_rewrite_skipped_step(dsn):
         assert conn.execute("SELECT workflow_runtime_branch_state(%s,%s,%s)",(uid,iid,run)).fetchone()==("REASSESSMENT_REQUIRED",)
         assert before==(rows(conn,"procedure_runtime_branch_decisions","decision_id",oid),
             rows(conn,"procedure_runs","run_id",run),rows(conn,"procedure_run_steps","run_id",run))
+
+
+
+def test_research_suitability_exclusion_preserves_selection(dsn,monkeypatch):
+    from test_p3_f75c_goal_research_suitability import _candidate_fixture,approve_suitability,_suitability
+    from test_mvp06d_strategy_research import select_command
+    from test_phase3_procedures import actor,call
+    from persona_agent.goal_state import select_goal_strategy
+    with monkeypatch.context() as patch:
+        uid,iid,conv,goal,plan,cmd,strategy=_candidate_fixture(dsn,patch)
+    _,_,auth,_,saved,change=fixture(dsn,uid,iid)
+    approval,review=approve_suitability(dsn,uid,iid,conv,goal,strategy)
+    selected=call(dsn,select_goal_strategy,actor(uid),select_command(dsn,uid,iid,conv,goal,strategy,2))
+    assert _suitability(dsn,uid,iid,goal,strategy).selected_review_current
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        before=(rows(conn,"goal_records","goal_id",goal),
+            rows(conn,"goal_strategy_selections","goal_id",goal),
+            rows(conn,"goal_research_suitability_reviews","review_id",review.entity_id))
+    target=prepare_target(dsn,uid,iid,auth,saved,change,source(conv,approval.evidence_turn_id))
+    target=exclude(dsn,auth,target,"GOAL","research_suitability",review.entity_id,"RESEARCH_SUITABILITY_EXCLUDED")
+    assert not _suitability(dsn,uid,iid,goal,strategy).selected_review_current
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert before==(rows(conn,"goal_records","goal_id",goal),
+            rows(conn,"goal_strategy_selections","goal_id",goal),
+            rows(conn,"goal_research_suitability_reviews","review_id",review.entity_id))
+
+
+def test_method_contribution_inherits_exact_report(dsn):
+    from test_p3_f87_procedure_semantic_advice import linked,revise,report,begin,approve_contribution,issue
+    from test_phase3_procedures import actor,call
+    from persona_agent.procedure_contribution import review_procedure_contribution,read_procedure_contribution
+    uid,iid,conv,goal,template,variant,strategy=linked(dsn)
+    _,_,auth,_,saved,change=fixture(dsn,uid,iid)
+    revise(dsn,uid,iid,conv,variant)
+    observed=report(dsn,uid,iid,conv,goal,"I have vegetables and rice.","PROGRESS")
+    run=begin(dsn,uid,iid,conv,template,variant,revision=2)
+    approved=approve_contribution(dsn,uid,iid,conv,variant)
+    review=call(dsn,review_procedure_contribution,actor(uid),approved)
+    assert issue(dsn,uid,iid,goal,run.run_id) is None
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        before=(rows(conn,"goal_records","goal_id",goal),
+            rows(conn,"personalized_procedure_revisions","variant_id",variant),
+            rows(conn,"procedure_runs","run_id",run.run_id),
+            rows(conn,"procedure_contribution_reviews","review_id",review.entity_id))
+    target=prepare_target(dsn,uid,iid,auth,saved,change,source(conv,observed.evidence_turn_id))
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert dependency(conn,uid,iid,review.entity_id,saved.memory_id,"procedure_contribution")
+    target=exclude(dsn,auth,target,"PROCEDURE","procedure_contribution",review.entity_id,
+        "PROCEDURE_CONTRIBUTION_EXCLUDED")
+    assert issue(dsn,uid,iid,goal,run.run_id)=="PROCEDURE_CONTRIBUTION_REVIEW"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert before==(rows(conn,"goal_records","goal_id",goal),
+            rows(conn,"personalized_procedure_revisions","variant_id",variant),
+            rows(conn,"procedure_runs","run_id",run.run_id),
+            rows(conn,"procedure_contribution_reviews","review_id",review.entity_id))
