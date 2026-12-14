@@ -29,20 +29,28 @@ def _direct_reflection_lineage_sql(alias: str) -> str:
     )"""
 
 
-def reflection_lineage_current_sql(alias: str="r") -> str:
+def reflection_lineage_current_sql(alias: str="r", *, reserve_child: bool=False) -> str:
     """Current direct evidence plus every known related-reflection ancestor.
 
     Missing, cyclic, cross-scope or overlong ancestry fails closed. A
     superseded ancestor can remain historical evidence, but an explicitly
     rejected reflection (including the selected row itself) is not eligible.
+    For repeat-parent selection, reserve one node for the prospective child;
+    a complete 256-node chain is still valid for ordinary historical reads.
     """
     if alias not in ("r","prior"):
         raise ValueError("invalid reflection alias")
+    # Migration 0153 bounds cognitive_reflection_ancestry to 256 nodes.
+    # Require a reachable root in both modes; a parent must additionally
+    # leave room for the new child. Keep this bound aligned with the SQL
+    # function's traversal cap.
+    root_check=("HAVING bool_or(ca.related_reflection_id IS NULL) AND count(*)<256"
+                if reserve_child else "WHERE ca.related_reflection_id IS NULL")
     return f"""({alias}.review_status<>'REJECTED' AND {_direct_reflection_lineage_sql(alias)} AND (
         {alias}.related_reflection_id IS NULL OR (
             EXISTS(SELECT 1 FROM cognitive_reflection_ancestry(
                 {alias}.user_id,{alias}.instance_id,{alias}.reflection_id) ca
-                WHERE ca.related_reflection_id IS NULL)
+                {root_check})
             AND NOT EXISTS(
                 SELECT 1 FROM cognitive_reflection_ancestry(
                     {alias}.user_id,{alias}.instance_id,{alias}.reflection_id) ca
