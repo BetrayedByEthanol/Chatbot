@@ -110,7 +110,28 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
     ELSE dialogue_tool_withdrawn_dependency(uid,iid,oid,mid,surface) END
 $$;
 
-CREATE OR REPLACE FUNCTION fence_owner_remediation_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+-- The conversation revision is the existing CAS fence for a prepared
+-- dialogue context, including a thread title whose independent origin is
+-- still eligible. Advance it only for these newly excluded owner surfaces.
+CREATE FUNCTION dialogue_tool_exclusion_conversation(uid uuid,iid uuid,oid uuid,surface text)
+RETURNS uuid LANGUAGE sql STABLE AS $
+    SELECT CASE surface
+    WHEN 'thread' THEN (SELECT d.conversation_id FROM dialogue_threads d
+        WHERE d.user_id=uid AND d.instance_id=iid AND d.thread_id=oid)
+    WHEN 'referent' THEN (SELECT d.conversation_id FROM dialogue_referents d
+        WHERE d.user_id=uid AND d.instance_id=iid AND d.referent_id=oid)
+    WHEN 'pending_act' THEN (SELECT d.conversation_id FROM dialogue_pending_acts d
+        WHERE d.user_id=uid AND d.instance_id=iid AND d.act_id=oid)
+    WHEN 'tool_call' THEN (SELECT d.conversation_id FROM conversation_tool_calls d
+        WHERE d.user_id=uid AND d.instance_id=iid AND d.tool_call_id=oid)
+    WHEN 'followup' THEN (SELECT d.conversation_id FROM conversation_assistant_followups d
+        WHERE d.user_id=uid AND d.instance_id=iid AND d.tool_call_id=oid)
+    END
+$;
+
+CREATE OR REPLACE FUNCTION fence_owner_remediation_receipt() RETURNS trigger LANGUAGE plpgsql AS $
+DECLARE
+    affected_conversation uuid;
 BEGIN
     IF current_setting('transaction_isolation')<>'read committed' THEN
         RAISE EXCEPTION 'owner remediation requires read committed';
@@ -127,6 +148,19 @@ BEGIN
             WHERE user_id=NEW.user_id AND instance_id=NEW.instance_id FOR UPDATE;
         IF NOT FOUND THEN
             RAISE EXCEPTION 'exclusion historical scope unavailable';
+        END IF;
+    END IF;
+    IF NEW.owner='CONVERSATION' AND conversation_exclusion_surface(NEW.outcome)
+        IN ('thread','referent','pending_act','tool_call','followup') THEN
+        affected_conversation:=dialogue_tool_exclusion_conversation(
+            NEW.user_id,NEW.instance_id,NEW.object_id,conversation_exclusion_surface(NEW.outcome));
+        -- No wait while holding historical/governance locks. An ordinary
+        -- conversation commit takes its conversation lock first; fail
+        -- and retry the exact review if that writer is still in flight.
+        PERFORM 1 FROM conversations WHERE user_id=NEW.user_id AND instance_id=NEW.instance_id
+            AND conversation_id=affected_conversation FOR UPDATE NOWAIT;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'dialogue exclusion conversation unavailable';
         END IF;
     END IF;
     NEW.recorded_at=clock_timestamp();
@@ -207,6 +241,11 @@ BEGIN
             ELSE false END)
     THEN
         RAISE EXCEPTION 'owner remediation receipt boundary or effect changed';
+    END IF;
+    IF affected_conversation IS NOT NULL THEN
+        UPDATE conversations SET revision=revision+1,updated_at=clock_timestamp()
+        WHERE user_id=NEW.user_id AND instance_id=NEW.instance_id
+          AND conversation_id=affected_conversation;
     END IF;
     RETURN NEW;
 END $$;
@@ -361,9 +400,10 @@ BEGIN
         OR conversation_retention_excluded(uid,iid,target,surface)
         OR conversation_retention_excluded(uid,iid,parent,'thread')
         OR (surface='followup' AND conversation_retention_excluded(uid,iid,target,'tool_call'))
-        OR (surface='pending_act' AND EXISTS(
+        OR (surface IN ('pending_act','thread') AND rid IS NOT NULL AND EXISTS(
             SELECT 1 FROM dialogue_pending_acts a
             WHERE a.user_id=uid AND a.instance_id=iid AND a.source_response_id=rid
+              AND (surface='pending_act' OR a.thread_id=target)
               AND conversation_retention_excluded(uid,iid,a.act_id,'pending_act')))
         OR (rid IS NOT NULL AND (
             conversation_retention_excluded(uid,iid,rid,'response')
