@@ -13,7 +13,7 @@ from .memory_owner_remediation_contracts import OwnerRemediationRequest
 from .retention_governance import _begin,_scope_args,_policy_assessment,_confirm,_event,_now
 from .runtime import PermissionDenied,VersionConflict,IdempotencyConflict
 from .conversation_contracts import StaleHistoricalContext
-from .conversation_retention import exclusion_surface,exclusion_plan,EXCLUSION_TARGETS,EXCLUSION_OUTCOMES
+from .conversation_retention import exclusion_surface,exclusion_plan,EXCLUSION_TARGETS,EXCLUSION_OUTCOMES,EXCLUSION_OWNERS
 
 EVENT="memory.owner.remediation.recorded.v1"
 # Only these owner-specific actions are admitted. No caller-supplied SQL.
@@ -33,7 +33,7 @@ def _validate(auth,change):
 
 
 def _decision(auth,change,review):
-    if change.owner in ("CONVERSATION","MEMORY"):
+    if change.owner in EXCLUSION_OWNERS:
         return exclusion_surface(change,review)
     surface,disposition=_SURFACES[change.owner]
     if review.owner!=change.owner or (change.owner in ("EMOTION","RELATIONSHIP") and change.object_id!=auth.instance_id):
@@ -54,7 +54,7 @@ def _digest(auth,change,review_digest,plan):
 
 
 def _owner_plan(cur,auth,change,review,*,apply=False):
-    if change.owner in ("CONVERSATION","MEMORY"):
+    if change.owner in EXCLUSION_OWNERS:
         return exclusion_plan(cur,auth,change,review,apply=apply)
     if change.owner=="COGNITION":
         from .cognitive_lineage import _reject_withdrawn_reflection
@@ -82,7 +82,7 @@ def _assess(cur,auth,change,*,write=False):
     # Owner row before historical lock, as in ordinary owner commit. No
     # waiting on a conflicting worker while holding governance scope.
     if write:
-        if change.owner in ("CONVERSATION","MEMORY"):
+        if change.owner in EXCLUSION_OWNERS:
             table,key=EXCLUSION_TARGETS[surface]
             version="0"
         else:
@@ -104,7 +104,7 @@ def _assess(cur,auth,change,*,write=False):
     if cur.fetchone()["n"]>=256:
         raise VersionConflict("owner remediation receipt bound reached")
     prep,assessment,epoch,grouped,uncertainties,sha,blockers=_snapshot(cur,auth,review,write=write,
-        exclusive_history=change.owner in ("COGNITION","CONVERSATION","MEMORY"))
+        exclusive_history=change.owner=="COGNITION" or change.owner in EXCLUSION_OWNERS)
     _,policy_revision,policy_blockers=_policy_assessment(cur,auth,review.target.memory_id,
         policy_ref=prep["policy_ref"],request_recorded_at=prep["request_recorded_at"],expires_at=review.expires_at)
     blockers.extend(policy_blockers)
@@ -167,7 +167,7 @@ def _parts(cur,row):
             raise ValueError("missing review")
         review=_review_parts(review_row)
         surface=_decision(auth,change,review)
-        if change.owner in ("CONVERSATION","MEMORY") and row["outcome"]!=EXCLUSION_OUTCOMES[surface]:
+        if change.owner in EXCLUSION_OWNERS and row["outcome"]!=EXCLUSION_OUTCOMES[surface]:
             raise ValueError("invalid exclusion surface outcome")
         plan={k:row[k] for k in ("previous_version","final_version","historical_revision","next_expiry","outcome","owner_event_id")}
         if (row["request_id"]!=change.request_id or row["review_id"]!=change.review_id
