@@ -21,6 +21,13 @@ from test_p2f24_feedback_attribution import read as read_feedback
 from workflow_evidence_helpers import link_memory,invalidate
 
 
+# Keep the real owner/observer and rollback tests, without unrelated
+# suite history inflating suitability queries and outbox processing.
+@pytest.fixture(scope="module")
+def dsn(isolated_module_dsn):
+    return isolated_module_dsn
+
+
 REQUEST="Explain rain."
 HOWTO="How do I plant basil?"
 HINT="Optional tentative presentation guidance for this exact request"
