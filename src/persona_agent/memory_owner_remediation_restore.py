@@ -89,6 +89,16 @@ _FUNCTIONS=("require_unwithdrawn_owner_sources(uuid,uuid,uuid[])",
     "external_research_result_current(uuid,uuid,uuid,bigint)",
     "research_synthesis_input_current(uuid,uuid,uuid)",
     "workflow_variant_current(uuid,uuid,uuid,integer)",
+    "workflow_template_publications(uuid,integer)",
+    "workflow_template_version_current(uuid,integer)",
+    "workflow_shared_template_current(uuid,integer)",
+    "lock_shared_template_evidence(uuid,integer)",
+    "lock_shared_run_evidence(uuid,uuid,uuid)",
+    "workflow_run_base_current(uuid,uuid,uuid)",
+    "workflow_runtime_branch_state(uuid,uuid,uuid)",
+    "goal_proposal_evidence_current(uuid,uuid,uuid)",
+    "research_selection_review_current(uuid,uuid,uuid)",
+    "fence_shared_template_use()",
     "bump_historical_recall_revision()")
 
 
@@ -100,7 +110,7 @@ def remediation_schema_evidence(cur):
     constraints=cur.fetchall()
     if (len(constraints)>64 or not any(c["definition"]=="PRIMARY KEY (user_id, instance_id, request_id)" for c in constraints)
             or not any(c["definition"]=="UNIQUE (user_id, instance_id, review_id)" for c in constraints)
-            or not {"remediation_owner_v5","remediation_outcome_v6","remediation_owner_shape_v6"}.issubset(
+            or not {"remediation_owner_v5","remediation_outcome_v7","remediation_owner_shape_v7"}.issubset(
                 {c["conname"] for c in constraints if c["kind"]=="c"})
             or sum(c["kind"]=="f" for c in constraints)!=3
             or any(c["convalidated"] is not True or c["definition"] is None for c in constraints)):
@@ -145,6 +155,22 @@ def remediation_schema_evidence(cur):
     expected["zz_workflow_retention_synthesis_result"]=("research_synthesis_results","fence_workflow_retention",True,None,"INSERT")
     expected["zz_workflow_retention_research_strategy_pin"]=("goal_strategy_external_sources","fence_workflow_retention",True,None,"INSERT")
     expected["zz_workflow_retention_synthesis_strategy_pin"]=("goal_strategy_synthesis_links","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_strategy_effectiveness"]=("goal_strategy_effectiveness_reviews","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_goal_learning"]=("goal_learning_reviews","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_goal_contribution"]=("goal_contribution_reviews","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_goal_plan"]=("goal_plan_reviews","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_research_suitability"]=("goal_research_suitability_reviews","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_procedure_contribution"]=("procedure_contribution_reviews","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_runtime_branch"]=("procedure_runtime_branch_decisions","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_template_publication"]=("procedure_template_versions","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_shared_template_use_publication"]=("procedure_template_versions","fence_shared_template_use",True,None,"INSERT")
+    expected["zz_shared_template_use_variant_revision"]=("personalized_procedure_revisions","fence_shared_template_use",True,None,"INSERT")
+    expected["zz_shared_template_use_run"]=("procedure_runs","fence_shared_template_use",True,None,"INSERT")
+    expected["zz_shared_template_use_agent_authorization"]=("procedure_agent_operation_authorizations","fence_shared_template_use",True,None,"INSERT")
+    expected["zz_shared_template_use_agent_result"]=("procedure_agent_operation_results","fence_shared_template_use",True,None,"INSERT")
+    expected["zz_shared_template_use_step_event"]=("procedure_run_step_events","fence_shared_template_use",True,None,"INSERT")
+    expected["zz_shared_template_use_evaluation"]=("procedure_run_evaluations","fence_shared_template_use",True,None,"INSERT")
+    expected["zz_shared_template_use_branch"]=("procedure_runtime_branch_decisions","fence_shared_template_use",True,None,"INSERT")
     cur.execute("""SELECT t.tgname,t.tgenabled::text AS enabled,t.tgdeferrable,t.tginitdeferred,
         p.proname,c.relname,pg_get_triggerdef(t.oid) AS definition,
         pg_get_functiondef(p.oid) AS function_definition
