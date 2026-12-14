@@ -114,7 +114,7 @@ $$;
 -- dialogue context, including a thread title whose independent origin is
 -- still eligible. Advance it only for these newly excluded owner surfaces.
 CREATE FUNCTION dialogue_tool_exclusion_conversation(uid uuid,iid uuid,oid uuid,surface text)
-RETURNS uuid LANGUAGE sql STABLE AS $
+RETURNS uuid LANGUAGE sql STABLE AS $$
     SELECT CASE surface
     WHEN 'thread' THEN (SELECT d.conversation_id FROM dialogue_threads d
         WHERE d.user_id=uid AND d.instance_id=iid AND d.thread_id=oid)
@@ -127,9 +127,9 @@ RETURNS uuid LANGUAGE sql STABLE AS $
     WHEN 'followup' THEN (SELECT d.conversation_id FROM conversation_assistant_followups d
         WHERE d.user_id=uid AND d.instance_id=iid AND d.tool_call_id=oid)
     END
-$;
+$$;
 
-CREATE OR REPLACE FUNCTION fence_owner_remediation_receipt() RETURNS trigger LANGUAGE plpgsql AS $
+CREATE OR REPLACE FUNCTION fence_owner_remediation_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     affected_conversation uuid;
 BEGIN
