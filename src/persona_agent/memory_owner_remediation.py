@@ -22,6 +22,7 @@ _SURFACES={"EMOTION":("emotion_state","REAPPRAISE_OR_REBUILD_REQUIRED"),
     "COGNITION":("reflection","REAPPRAISE_OR_REBUILD_REQUIRED")}
 _TABLES={"EMOTION":"persona_emotion_state","RELATIONSHIP":"relationship_state","RUNTIME":"operations",
     "COGNITION":"cognitive_reflections"}
+from .conversation_retention import exclusion_surface,exclusion_plan,EXCLUSION_TARGETS,EXCLUSION_OUTCOMES
 
 
 def _validate(auth,change):
@@ -32,6 +33,8 @@ def _validate(auth,change):
 
 
 def _decision(auth,change,review):
+    if change.owner in ("CONVERSATION","MEMORY"):
+        return exclusion_surface(change,review)
     surface,disposition=_SURFACES[change.owner]
     if review.owner!=change.owner or (change.owner in ("EMOTION","RELATIONSHIP") and change.object_id!=auth.instance_id):
         raise PermissionDenied("exact owner remediation target required")
@@ -51,6 +54,8 @@ def _digest(auth,change,review_digest,plan):
 
 
 def _owner_plan(cur,auth,change,review,*,apply=False):
+    if change.owner in ("CONVERSATION","MEMORY"):
+        return exclusion_plan(cur,auth,change,review,apply=apply)
     if change.owner=="COGNITION":
         from .cognitive_lineage import _reject_withdrawn_reflection
         return _reject_withdrawn_reflection(cur,*_scope_args(auth),change.object_id,
@@ -73,14 +78,17 @@ def _assess(cur,auth,change,*,write=False):
     if row is None:
         raise PermissionDenied("exact cross-owner review unavailable")
     review=_review_parts(row)
-    _decision(auth,change,review)
+    surface=_decision(auth,change,review)
     # Owner row before historical lock, as in ordinary owner commit. No
     # waiting on a conflicting worker while holding governance scope.
     if write:
-        table=_TABLES[change.owner]
-
-        version="review_version" if change.owner=="COGNITION" else "version"
-        key={"RUNTIME":"operation_id","COGNITION":"reflection_id"}.get(change.owner)
+        if change.owner in ("CONVERSATION","MEMORY"):
+            table,key=EXCLUSION_TARGETS[surface]
+            version="0"
+        else:
+            table=_TABLES[change.owner]
+            version="review_version" if change.owner=="COGNITION" else "version"
+            key={"RUNTIME":"operation_id","COGNITION":"reflection_id"}.get(change.owner)
         cur.execute(f"""SELECT {version} AS version FROM {table} WHERE user_id=%s AND instance_id=%s"""
             +(f" AND {key}=%s" if key else "")+" FOR UPDATE NOWAIT",
             (*_scope_args(auth),change.object_id) if key else _scope_args(auth))
@@ -96,7 +104,7 @@ def _assess(cur,auth,change,*,write=False):
     if cur.fetchone()["n"]>=256:
         raise VersionConflict("owner remediation receipt bound reached")
     prep,assessment,epoch,grouped,uncertainties,sha,blockers=_snapshot(cur,auth,review,write=write,
-        exclusive_history=change.owner=="COGNITION")
+        exclusive_history=change.owner in ("COGNITION","CONVERSATION","MEMORY"))
     _,policy_revision,policy_blockers=_policy_assessment(cur,auth,review.target.memory_id,
         policy_ref=prep["policy_ref"],request_recorded_at=prep["request_recorded_at"],expires_at=review.expires_at)
     blockers.extend(policy_blockers)
@@ -158,7 +166,9 @@ def _parts(cur,row):
         if review_row is None:
             raise ValueError("missing review")
         review=_review_parts(review_row)
-        _decision(auth,change,review)
+        surface=_decision(auth,change,review)
+        if change.owner in ("CONVERSATION","MEMORY") and row["outcome"]!=EXCLUSION_OUTCOMES[surface]:
+            raise ValueError("invalid exclusion surface outcome")
         plan={k:row[k] for k in ("previous_version","final_version","historical_revision","next_expiry","outcome","owner_event_id")}
         if (row["request_id"]!=change.request_id or row["review_id"]!=change.review_id
                 or row["owner"]!=change.owner or row["object_id"]!=change.object_id
