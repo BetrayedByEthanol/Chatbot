@@ -13,7 +13,7 @@ from .memory_owner_remediation_contracts import OwnerRemediationRequest
 from .retention_governance import _begin,_scope_args,_policy_assessment,_confirm,_event,_now
 from .runtime import PermissionDenied,VersionConflict,IdempotencyConflict
 from .conversation_contracts import StaleHistoricalContext
-from .conversation_retention import exclusion_surface,exclusion_plan,EXCLUSION_TARGETS,EXCLUSION_OUTCOMES,EXCLUSION_OWNERS
+from .conversation_retention import exclusion_surface,exclusion_plan,EXCLUSION_TARGETS,EXCLUSION_OUTCOMES,EXCLUSION_OWNERS,EXCLUSION_SCOPE_COLUMNS
 
 EVENT="memory.owner.remediation.recorded.v1"
 # Only these owner-specific actions are admitted. No caller-supplied SQL.
@@ -82,14 +82,16 @@ def _assess(cur,auth,change,*,write=False):
     # Owner row before historical lock, as in ordinary owner commit. No
     # waiting on a conflicting worker while holding governance scope.
     if write:
+        user_col,instance_col="user_id","instance_id"
         if change.owner in EXCLUSION_OWNERS:
             table,key=EXCLUSION_TARGETS[surface]
+            user_col,instance_col=EXCLUSION_SCOPE_COLUMNS.get(surface,(user_col,instance_col))
             version="0"
         else:
             table=_TABLES[change.owner]
             version="review_version" if change.owner=="COGNITION" else "version"
             key={"RUNTIME":"operation_id","COGNITION":"reflection_id"}.get(change.owner)
-        cur.execute(f"""SELECT {version} AS version FROM {table} WHERE user_id=%s AND instance_id=%s"""
+        cur.execute(f"""SELECT {version} AS version FROM {table} WHERE {user_col}=%s AND {instance_col}=%s"""
             +(f" AND {key}=%s" if key else "")+" FOR UPDATE NOWAIT",
             (*_scope_args(auth),change.object_id) if key else _scope_args(auth))
         locked=cur.fetchone()
