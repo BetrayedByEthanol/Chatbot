@@ -355,8 +355,21 @@ BEGIN
             END IF;
             surface:='thread';
             target:=NEW.thread_id;
-            ids:=ARRAY[NEW.origin_turn_id,NEW.last_turn_id,NEW.next_action_turn_id];
-            rid:=NEW.next_action_response_id;
+            -- Progress is not renewed admission of an unchanged hint.
+            -- Keep validating the thread and progress source; validate the
+            -- hint separately only when inserted or its text/pins change.
+            ids:=ARRAY[NEW.origin_turn_id,NEW.last_turn_id];
+            IF TG_OP='INSERT' THEN
+                ids:=array_append(ids,NEW.next_action_turn_id);
+                rid:=NEW.next_action_response_id;
+            ELSIF NEW.next_action_turn_id IS DISTINCT FROM OLD.next_action_turn_id
+                OR NEW.next_action_response_id IS DISTINCT FROM OLD.next_action_response_id
+                OR (NEW.next_conversational_action IS NOT NULL
+                    AND NEW.next_conversational_action IS DISTINCT FROM OLD.next_conversational_action)
+            THEN
+                ids:=array_append(ids,NEW.next_action_turn_id);
+                rid:=NEW.next_action_response_id;
+            END IF;
         WHEN 'dialogue_turn_links' THEN
             parent:=NEW.thread_id;
             ids:=ARRAY[NEW.turn_id];
