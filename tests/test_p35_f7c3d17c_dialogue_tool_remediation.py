@@ -292,3 +292,103 @@ def test_tool_surface_mapping_requires_one_exact_review_decision():
                    SimpleNamespace(owner="CONVERSATION",decisions=[decision("followup",object_id=uuid4())])):
         with pytest.raises(PermissionDenied):
             exclusion_surface(change,review)
+
+
+@pytest.mark.parametrize("resume_mode",["explicit","automatic"])
+@pytest.mark.parametrize("hint_kind",["withdrawn_turn","excluded_act"])
+def test_clean_thread_progress_preserves_but_does_not_read_ineligible_hint(dsn,resume_mode,hint_kind):
+    """An old hint is not renewed evidence when only thread progress changes."""
+    from persona_agent.dialogue_contracts import ResolveDialogueActCommand
+    from persona_agent.dialogue_state import resolve_dialogue_act
+    from test_mvp07b2_dialogue_entity_lineage import set_hint
+
+    uid,iid=seed(dsn)
+    _,_,auth,_,saved,change=fixture(dsn,uid,iid)
+    conv=uuid4()
+    origin=turn(dsn,uid,iid,conv,"Switch the topic to walking.")
+    reply=delivered(dsn,uid,origin,
+        "Which day would work for you?" if hint_kind=="excluded_act"
+        else "We can discuss walking.",max_turns=1)
+    active=call(dsn,load_active_dialogue,actor(uid),conv)
+    thread=active.focus_thread_id
+    assert thread is not None
+    assert active.threads[0].title=="walking"
+    if hint_kind=="withdrawn_turn":
+        source=turn(dsn,uid,iid,conv,"The walking path is paved.")
+        set_hint(dsn,uid,iid,conv,source,thread,"Discuss the walking path")
+    else:
+        # Keep the question's response independent of the withdrawal.
+        # Its explicitly cancelled act acquires a later resolution source;
+        # cancellation preserves the stored next-action hint.
+        act=active.pending_acts[0].act_id
+        source=turn(dsn,uid,iid,conv,"Switch the topic to cooking.")
+        call(dsn,resolve_dialogue_act,actor(uid),ResolveDialogueActCommand(
+            **base(uid,iid,conv,source,dialogue_revision(dsn,uid,conv)),
+            act_id=act,outcome=None,cancel=True))
+    delivered(dsn,uid,source,"Understood.",max_turns=1)
+    switch=turn(dsn,uid,iid,conv,"Switch the topic to gardening.")
+    delivered(dsn,uid,switch,"We can discuss gardening.",max_turns=1)
+    state=call(dsn,load_active_dialogue,actor(uid),conv)
+    assert state.focus_thread_id!=thread
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        old_hint=conn.execute("""SELECT next_conversational_action,next_action_turn_id,
+            next_action_response_id FROM dialogue_threads WHERE thread_id=%s""",
+            (thread,)).fetchone()
+        assert old_hint[0] is not None
+        if hint_kind=="withdrawn_turn":
+            assert old_hint[1:]==(source.turn_id,None)
+        else:
+            assert old_hint[1:]==(None,reply.response_id)
+
+    target=prepare_target(dsn,uid,iid,auth,saved,change,source)
+    if hint_kind=="excluded_act":
+        # The response itself is still eligible. Only the exact act
+        # exclusion is responsible for hiding this hint.
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            assert conn.execute("""SELECT dialogue_response_sources(%s,%s,%s,%s)
+                IS NOT NULL""",(uid,iid,conv,reply.response_id)).fetchone()==(True,)
+        target=exclude(dsn,auth,target,"pending_act",act,"PENDING_ACT_EXCLUDED")
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("""SELECT title,next_conversational_action FROM current_dialogue_threads
+            WHERE thread_id=%s""",(thread,)).fetchone()==("walking",None)
+        assert not marker(conn,uid,iid,thread,"thread")
+
+    resumed=turn(dsn,uid,iid,conv,"Switch the topic to walking.")
+    if resume_mode=="explicit":
+        call(dsn,focus_thread,actor(uid),FocusThreadCommand(
+            **base(uid,iid,conv,resumed,dialogue_revision(dsn,uid,conv)),thread_id=thread))
+    else:
+        # Real acknowledgement invokes dialogue_integration._focus in its
+        # transaction. A rejected deferred trigger would roll back delivery.
+        resumed_reply=delivered(dsn,uid,resumed,"We can resume walking.",max_turns=1)
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            assert conn.execute("""SELECT delivery_status FROM conversation_responses
+                WHERE response_id=%s""",(resumed_reply.response_id,)).fetchone()==("DELIVERED",)
+    state=call(dsn,load_active_dialogue,actor(uid),conv)
+    assert state.focus_thread_id==thread
+    assert state.threads[0].next_conversational_action is None
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("""SELECT last_turn_id,next_conversational_action,
+            next_action_turn_id,next_action_response_id FROM dialogue_threads WHERE thread_id=%s""",
+            (thread,)).fetchone()==(resumed.turn_id,*old_hint)
+        assert conn.execute("SELECT thread_id FROM dialogue_turn_links WHERE turn_id=%s",
+            (resumed.turn_id,)).fetchone()==(thread,)
+        # Changing only the text must not re-admit the old, ineligible pins.
+        with pytest.raises(psycopg.Error) as error:
+            conn.execute("""UPDATE dialogue_threads SET next_conversational_action='Reintroduced hint'
+                WHERE thread_id=%s""",(thread,))
+        assert error.value.sqlstate=="P7501"
+        assert conn.execute("SELECT next_conversational_action FROM dialogue_threads WHERE thread_id=%s",
+            (thread,)).fetchone()==(old_hint[0],)
+
+    # A new hint with current evidence is accepted. Changing just its
+    # provenance back to the stale source is independently rejected.
+    set_hint(dsn,uid,iid,conv,resumed,thread,"Discuss a fresh walking plan")
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with pytest.raises(psycopg.Error) as error:
+            conn.execute("""UPDATE dialogue_threads SET next_action_turn_id=%s,
+                next_action_response_id=%s WHERE thread_id=%s""",
+                (*old_hint[1:],thread))
+        assert error.value.sqlstate=="P7501"
+        assert conn.execute("""SELECT next_conversational_action FROM current_dialogue_threads
+            WHERE thread_id=%s""",(thread,)).fetchone()==("Discuss a fresh walking plan",)
