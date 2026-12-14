@@ -299,3 +299,37 @@ def test_excluded_queued_agent_grant_never_dispatches(dsn,monkeypatch):
     # implicit side effect of the evidence exclusion.
     call(dsn,cancel_operation,actor(uid),CancelOperationCommand(operation_id=cmd.operation_id,
         expected_version=version,idempotency_key=uuid4().hex))
+
+
+def test_recurring_assessment_reconciliation_allows_fresh_unknown_without_old_credit(dsn,monkeypatch):
+    from test_p3_f103_recurring_metric_assessment import past_cycle,candidate,review_command,accept,read
+    uid,iid,conv,goal,request,slots=past_cycle(dsn,monkeypatch,"UTC")
+    _,_,auth,_,saved,change=fixture(dsn,uid,iid)
+    cand=candidate(dsn,uid,request)
+    assert cand.snapshot.disposition=="MET"
+    assessment=accept(dsn,uid,authorize(dsn,uid,iid,review_command(dsn,uid,iid,conv,cand)))
+    _,report,confirmation=slots[0]
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        approval=conn.execute("SELECT approval_turn_id FROM task_user_confirmations WHERE confirmation_id=%s",
+            (confirmation.confirmation_id,)).fetchone()[0]
+        before=rows(conn,"goal_outcome_assessments","assessment_id",assessment.entity_id)
+    target=prepare_target(dsn,uid,iid,auth,saved,change,source(conv,approval))
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert dependency(conn,uid,iid,assessment.entity_id,saved.memory_id,"goal_assessment")
+        assert not dependency(conn,uid,iid,report.report_id,saved.memory_id,"task_outcome")
+    target=exclude(dsn,auth,target,"TASK","task_confirmation",confirmation.confirmation_id,
+        "TASK_CONFIRMATION_EXCLUDED")
+    target=exclude(dsn,auth,target,"GOAL","goal_assessment",assessment.entity_id,
+        "GOAL_ASSESSMENT_EXCLUDED")
+    stale=read(dsn,uid,request)
+    assert stale.state=="REQUIRES_REASSESSMENT" and stale.recorded_disposition=="MET"
+    refreshed=candidate(dsn,uid,request)
+    assert refreshed.snapshot.disposition=="UNKNOWN" and refreshed.snapshot.confirmed_count==0
+    replacement=accept(dsn,uid,authorize(dsn,uid,iid,review_command(dsn,uid,iid,conv,refreshed)))
+    current=read(dsn,uid,request)
+    assert current.state=="CURRENT" and current.disposition=="UNKNOWN"
+    assert current.assessment_id==replacement.entity_id and current.goal_status=="ACTIVE"
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert rows(conn,"goal_outcome_assessments","assessment_id",assessment.entity_id)==before
+        assert conn.execute("SELECT previous_assessment_id FROM goal_outcome_assessments WHERE assessment_id=%s",
+            (replacement.entity_id,)).fetchone()==(assessment.entity_id,)
