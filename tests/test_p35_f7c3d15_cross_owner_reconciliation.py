@@ -17,7 +17,8 @@ from persona_agent.retention_governance_contracts import SetRetentionPolicy,Plac
 from persona_agent.restore_startup import startup_blockers
 from persona_agent.runtime import PermissionDenied,VersionConflict,IdempotencyConflict
 from test_p35_f7c3d4_memory_erasure_preparation import fixture,withdraw_all,preview,apply
-from test_p35_f7c3d3_source_withdrawal import revision
+from test_p35_f7c3d3_source_withdrawal import revision,command,commit
+from test_phase2_memory import turn
 from test_p35_f7c3d12_governance import record
 from test_p35_f7c3d12_governance_contracts import policy_fields
 from test_p35_f7c3d7_memory_audit_restore import cli
@@ -27,6 +28,11 @@ from test_phase1_conversation import seed,call
 def linked_fixture(dsn,uid,iid):
     _,_,auth,source,saved,change=fixture(dsn,uid,iid)
     conv,sid,eid=source.conversation_id,source.turn_id,source.event_id
+    # The pending-erasure memory origin is already ineligible for new
+    # shared publication. Materialize the synthetic shared pin from a clean
+    # turn first, then attach and explicitly withdraw that support.
+    publication_source=turn(dsn,uid,iid,conv,"Reviewed synthetic procedure provenance.")
+    psid,peid=publication_source.turn_id,publication_source.event_id
     summary,episode,job,reflection,intention=tuple(uuid4() for _ in range(5))
     appraisal,observation,goal,task,template,run=tuple(uuid4() for _ in range(6))
     with psycopg.connect(dsn,autocommit=True) as conn:
@@ -74,15 +80,22 @@ def linked_fixture(dsn,uid,iid):
                 'synthetic action','synthetic completion','synthetic evidence','USER','USER_CONFIRMATION',%s,%s,%s,%s)""",
                 (task,goal,uid,iid,conv,sid,sid,eid))
             conn.execute("""INSERT INTO procedure_templates(template_id,persona_id,current_version,publisher_user_id,created_event_id)
-                VALUES(%s,%s,1,%s,%s)""",(template,pid,uid,eid))
+                VALUES(%s,%s,1,%s,%s)""",(template,pid,uid,peid))
             conn.execute("""INSERT INTO procedure_template_versions(template_id,persona_id,version,definition,definition_sha256,
                 review_note,source_user_id,source_instance_id,source_conversation_id,source_turn_id,approval_turn_id,published_event_id)
                 VALUES(%s,%s,1,'{}',%s,'synthetic private fixture',%s,%s,%s,%s,%s,%s)""",
-                (template,pid,"2"*64,uid,iid,conv,sid,sid,eid))
+                (template,pid,"2"*64,uid,iid,conv,psid,psid,peid))
             conn.execute("""INSERT INTO procedure_runs(run_id,user_id,instance_id,persona_id,template_id,template_version,
                 task_id,steps_sha256,source_conversation_id,source_turn_id,approval_turn_id,created_event_id)
-                VALUES(%s,%s,%s,%s,%s,1,%s,%s,%s,%s,%s,%s)""",(run,uid,iid,pid,template,task,"3"*64,conv,sid,sid,eid))
+                VALUES(%s,%s,%s,%s,%s,1,%s,%s,%s,%s,%s,%s)""",(run,uid,iid,pid,template,task,"3"*64,conv,psid,psid,peid))
+        conn.execute("""INSERT INTO memory_claim_support(memory_id,version,conversation_id,source_turn_id,
+            user_id,instance_id,source_quote)
+            SELECT %s,1,conversation_id,turn_id,user_id,instance_id,input_text
+            FROM conversation_turns WHERE user_id=%s AND instance_id=%s AND turn_id=%s""",
+            (saved.memory_id,uid,iid,psid))
     change=withdraw_all(dsn,auth,saved,change)
+    assert commit(dsn,auth,command(dsn,uid,iid,saved,change.erasure_request_id,publication_source))["source_withdrawn"]
+    change=change.model_copy(update={"expected_historical_revision":revision(dsn,uid,iid)})
     assert apply(dsn,auth,change,preview(dsn,auth,change))["identity_reserved"]
     target=MemoryRemovalPlanRequest(memory_id=saved.memory_id,erasure_request_id=change.erasure_request_id,
         requested_version=change.requested_version,preparation_request_id=change.request_id,
