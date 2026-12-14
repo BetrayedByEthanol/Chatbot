@@ -411,8 +411,6 @@ def _read_outcome(cur, row) -> _ToolOutcome | None:
     """
     if row["operation_id"] is None:
         return None
-    if not _tool_source_current(cur,row):
-        return _ToolOutcome("UNAVAILABLE","The source of the text analysis is no longer available.")
     cur.execute(
         """
         SELECT o.status,o.result_ref,o.claim_generation,r.result_text
@@ -444,6 +442,8 @@ def _read_outcome(cur, row) -> _ToolOutcome | None:
         return _ToolOutcome(
             "UNAVAILABLE","I don't have a verified result for the text analysis.",
         )
+    if not _tool_source_current(cur,row):
+        return _ToolOutcome("UNAVAILABLE","The source of the text analysis is no longer available.")
     return _ToolOutcome("SUCCESS",text)
 
 
@@ -518,8 +518,9 @@ def _await_result(connection,actor,tool_id,seconds:float) -> _ToolOutcome | None
     _validate_wait_budget(seconds)
     end=time.monotonic()+seconds
     while True:
-        with connection.cursor(row_factory=dict_row) as cur:
+        with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
             row=_read_call(cur,actor.user_id,tool_id)
+            lock_scope(cur,row["user_id"],row["instance_id"])
             result=_read_outcome(cur,row)
         if result is not None:
             return result
