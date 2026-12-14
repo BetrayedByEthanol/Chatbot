@@ -19,6 +19,13 @@ from test_phase5_speech_output import clip_command,ack
 from workflow_evidence_helpers import link_memory,invalidate
 
 
+# Avoid unrelated shared-outbox history in the feedback observer/reset
+# tests; preserve the real owner commands, event delivery and assertions.
+@pytest.fixture(scope="module")
+def dsn(isolated_module_dsn):
+    return isolated_module_dsn
+
+
 def pair(dsn,*,text="1. Sow the seeds.\n2. Water gently.",delivered=True,model_generated=True):
     consumers=register(dsn)
     user,instance,other=seed(dsn,second=True)
