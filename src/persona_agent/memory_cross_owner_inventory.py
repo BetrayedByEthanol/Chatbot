@@ -40,9 +40,7 @@ WITH RECURSIVE roots AS MATERIALIZED (
     WHERE {_SCOPE} AND a.episode_id IN (SELECT id FROM episodes)
 ), threads AS MATERIALIZED (
     SELECT a.thread_id AS id FROM dialogue_threads a WHERE {_SCOPE} AND
-       (a.origin_turn_id IN (SELECT id FROM roots) OR a.last_turn_id IN (SELECT id FROM roots)
-        OR EXISTS(SELECT 1 FROM dialogue_turn_links l WHERE l.user_id=a.user_id
-            AND l.instance_id=a.instance_id AND l.thread_id=a.thread_id AND l.turn_id IN (SELECT id FROM roots)))
+       dialogue_tool_withdrawn_dependency(a.user_id,a.instance_id,a.thread_id,%(mid)s,'thread')
 ), jobs AS MATERIALIZED (
     SELECT a.operation_id AS id FROM cognitive_jobs a WHERE {_SCOPE} AND
        (a.source_turn_ids && {_TURNS} OR a.source_episode_ids && ARRAY(SELECT id FROM episodes)
@@ -114,7 +112,7 @@ WITH RECURSIVE roots AS MATERIALIZED (
 # linkage means a review obligation, not proof the row contains the claim.
 def _surface(name,table,key,where,fields=(),*,scope=_SCOPE,revision=None,related=None,basis="KNOWN_LINK_REVIEW"):
     meta="jsonb_build_object("+",".join(f"'{c}',a.{c}" for c in fields)+")" if fields else "'{}'::jsonb"
-    if name in ("response","summary","episode"):
+    if name in ("response","summary","episode","thread","referent","pending_act","tool_call","followup"):
         meta+=f"||jsonb_build_object('retention_excluded',conversation_retention_excluded(a.user_id,a.instance_id,a.{key},'{name}'))"
     rev=f"a.{revision}::bigint" if revision else "NULL::bigint"
     rel=f"a.{related}" if related else "NULL::uuid"
@@ -146,7 +144,7 @@ _SURFACES=(
     _surface("tool_call","conversation_tool_calls","tool_call_id",_in("turn_id","roots"),
         ("turn_id","operation_id","admission_state","followup_state","updated_at")),
     _surface("thread","dialogue_threads","thread_id",_in("thread_id","threads"),
-        ("revision","origin_turn_id","last_turn_id","attention_status","resolution_status","updated_at")),
+        ("revision","origin_turn_id","last_turn_id","next_action_turn_id","next_action_response_id","attention_status","resolution_status","updated_at")),
     _surface("referent","dialogue_referents","referent_id",_linked("thread_id","threads"),("thread_id","source_turn_id","created_at")),
     _surface("pending_act","dialogue_pending_acts","act_id",_in("thread_id","threads")+" OR "+
         _in("source_response_id","responses")+" OR "+_in("resolution_turn_id","roots"),
