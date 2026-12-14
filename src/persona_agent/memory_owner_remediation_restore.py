@@ -112,7 +112,7 @@ def remediation_schema_evidence(cur):
             raise VersionConflict("reflection ancestry protection inconsistent")
     cur.execute("""SELECT i.indisunique,i.indisvalid,i.indisready,
         pg_get_indexdef(i.indexrelid) AS definition,pg_get_expr(i.indpred,i.indrelid) AS predicate
-        FROM pg_index i WHERE i.indexrelid=to_regclass(\x27remediation_exclusion_once_idx\x27)
+        FROM pg_index i WHERE i.indexrelid=to_regclass('remediation_exclusion_once_idx')
         AND i.indrelid=to_regclass(%s)""",(TABLE,))
     index=cur.fetchone()
     if (index is None or not all(index[k] is True for k in ("indisunique","indisvalid","indisready"))
