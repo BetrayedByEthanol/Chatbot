@@ -496,13 +496,14 @@ def test_goal_status_requires_actual_owner_command_and_source_turn(dsn):
                  (goal_id,))==[("PAUSED",)]
 
 
-def test_memory_conflict_cannot_be_promoted_without_memory_owner(dsn):
+def test_memory_conflict_cannot_be_promoted_without_memory_owner(isolated_dsn):
+    dsn=isolated_dsn
     user,instance,_=seed(dsn)
     conversation=uuid4()
-    # The session-wide database retains earlier tests' global delivery
-    # backlog. Reuse P2 extraction's real outbox drain and fresh subscription
-    # before creating our inputs; no global queue size assumption, direct
-    # candidate insertion, or change to production consumer behavior.
+    # Parallel CI gives this test a fresh DB; the serial comparator keeps
+    # the shared DB. Retain the real outbox drain and fresh subscription
+    # before creating our inputs, not direct candidate insertion or changes
+    # to production consumer behavior.
     from test_phase2_extraction import bootstrap,tick as extraction_tick
     consumer=bootstrap(dsn)
     first=add_closed_turn(dsn,user,instance,conversation,

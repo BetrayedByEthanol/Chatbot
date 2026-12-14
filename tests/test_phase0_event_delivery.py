@@ -16,6 +16,13 @@ from persona_agent.event_delivery import (
 )
 from persona_agent.runtime import PermissionDenied, rename_instance
 
+# Keep real fanout, bounded drain, ordering and concurrency checks. The
+# changed shard composition must not feed this module unrelated backlog.
+@pytest.fixture(scope="module")
+def dsn(isolated_module_dsn):
+    return isolated_module_dsn
+
+
 RENAMED = "persona.instance.renamed.v1"
 
 
