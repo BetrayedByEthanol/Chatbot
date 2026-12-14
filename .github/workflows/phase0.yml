@@ -15,6 +15,8 @@ on:
 
 jobs:
   postgres-shard:
+    # Preserve the longer serial comparison while bounding a stalled shard.
+    timeout-minutes: ${{ matrix.shard == 'serial' && 90 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -48,7 +50,7 @@ jobs:
         run: python -m compileall -q src/persona_agent
       - name: Run full-collection PostgreSQL shard
         run: >-
-          python -m pytest -q -rs --durations=30
+          python -m pytest -v -rs --durations=30 -o faulthandler_timeout=120
           -p scripts.ci_shard --ci-shard ${{ matrix.shard }}
           --ci-manifest artifacts/manifest.json
           --junitxml=artifacts/postgres-contracts.xml -o junit_family=xunit1
