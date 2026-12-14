@@ -39,7 +39,7 @@ CREATE FUNCTION conversation_summary_withdrawn_dependency(uid uuid,iid uuid,sid 
 RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT EXISTS(SELECT 1 FROM conversation_summaries s
         JOIN memory_source_withdrawals w ON w.user_id=s.user_id AND w.instance_id=s.instance_id
-          AND w.memory_id=mid AND w.conversation_id=s.conversation_id
+          AND (mid IS NULL OR w.memory_id=mid) AND w.conversation_id=s.conversation_id
         WHERE s.user_id=uid AND s.instance_id=iid AND s.summary_id=sid
           AND CASE WHEN s.source_turn_ids IS NOT NULL THEN w.source_turn_id=ANY(s.source_turn_ids)
             ELSE EXISTS(SELECT 1 FROM conversation_turns t
@@ -218,3 +218,29 @@ CREATE CONSTRAINT TRIGGER historical_recall_owner_exclusion
     AFTER INSERT ON memory_owner_remediation_receipts DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW WHEN (NEW.owner IN ('CONVERSATION','MEMORY'))
     EXECUTE FUNCTION bump_historical_recall_revision();
+
+-- A new episode must not resurrect a withdrawn or explicitly excluded
+-- summary, even when its own citation names a still-live turn. Legacy
+-- summary input sets also include prior delivered followup origins.
+CREATE FUNCTION fence_conversation_retention_derivation() RETURNS trigger LANGUAGE plpgsql VOLATILE AS $$
+BEGIN
+    IF TG_TABLE_NAME='conversation_summaries' THEN
+        IF NEW.source_turn_ids IS NOT NULL THEN
+            RETURN NULL;
+        END IF;
+    END IF;
+    PERFORM 1 FROM historical_recall_revisions
+        WHERE user_id=NEW.user_id AND instance_id=NEW.instance_id FOR SHARE;
+    IF NOT FOUND OR conversation_summary_withdrawn_dependency(
+            NEW.user_id,NEW.instance_id,NEW.summary_id,NULL)
+        OR conversation_retention_excluded(NEW.user_id,NEW.instance_id,NEW.summary_id,'summary') THEN
+        RAISE EXCEPTION 'withdrawn or excluded summary cannot create new derived evidence' USING ERRCODE='P7501';
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER zz_retention_summary_derivation
+    AFTER INSERT ON conversation_summaries DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION fence_conversation_retention_derivation();
+CREATE CONSTRAINT TRIGGER zz_retention_episode_derivation
+    AFTER INSERT ON memory_episodes DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION fence_conversation_retention_derivation();
