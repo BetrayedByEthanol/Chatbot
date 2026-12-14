@@ -9,7 +9,7 @@ class OwnerRemediationRequest(Contract):
     contract_version:Literal[1]=1
     request_id:UUID
     review_id:UUID
-    owner:Literal["EMOTION","RELATIONSHIP","RUNTIME","COGNITION"]
+    owner:Literal["EMOTION","RELATIONSHIP","RUNTIME","COGNITION","CONVERSATION","MEMORY"]
     object_id:UUID
     expected_version:int=Field(strict=True,ge=0,le=2**63-2)
 
@@ -26,4 +26,6 @@ class OwnerRemediationRequest(Contract):
             raise ValueError("remediation request must differ from its review")
         if self.owner=="COGNITION" and self.expected_version<1:
             raise ValueError("exact positive reflection review version required")
+        if self.owner in ("CONVERSATION","MEMORY") and self.expected_version!=0:
+            raise ValueError("unexcluded evidence requires exclusion version zero")
         return self

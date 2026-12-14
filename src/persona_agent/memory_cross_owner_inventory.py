@@ -27,17 +27,11 @@ WITH RECURSIVE roots AS MATERIALIZED (
     SELECT memory_kind,subject_key,predicate_key FROM memory_records
     WHERE user_id=%(uid)s AND instance_id=%(iid)s AND memory_id=%(mid)s
 ), responses AS MATERIALIZED (
-    SELECT a.response_id AS id FROM conversation_responses a WHERE {_SCOPE} AND (
-        a.turn_id IN (SELECT id FROM roots)
-        OR EXISTS(SELECT 1 FROM conversation_response_raw_lineage l WHERE
-            l.user_id=a.user_id AND l.instance_id=a.instance_id AND l.response_id=a.response_id
-            AND l.source_turn_ids && {_TURNS})
-        OR EXISTS(SELECT 1 FROM memory_recall_observations o WHERE
-            o.user_id=a.user_id AND o.instance_id=a.instance_id AND o.response_id=a.response_id
-            AND o.evidence_refs @> jsonb_build_array(jsonb_build_object('kind','MEMORY','id',%(mid)s::text))))
+    SELECT a.response_id AS id FROM conversation_responses a WHERE {_SCOPE} AND
+       conversation_evidence_withdrawn_dependency(a.user_id,a.instance_id,a.response_id,%(mid)s,'response')
 ), summaries AS MATERIALIZED (
     SELECT a.summary_id AS id FROM conversation_summaries a WHERE {_SCOPE} AND
-       (a.source_turn_ids && {_TURNS} OR (a.source_turn_ids IS NULL AND {_RANGE}))
+       conversation_summary_withdrawn_dependency(a.user_id,a.instance_id,a.summary_id,%(mid)s)
 ), episodes AS MATERIALIZED (
     SELECT a.episode_id AS id FROM memory_episodes a WHERE {_SCOPE} AND
        ({_TURN} OR a.summary_id IN (SELECT id FROM summaries))
@@ -120,6 +114,8 @@ WITH RECURSIVE roots AS MATERIALIZED (
 # linkage means a review obligation, not proof the row contains the claim.
 def _surface(name,table,key,where,fields=(),*,scope=_SCOPE,revision=None,related=None,basis="KNOWN_LINK_REVIEW"):
     meta="jsonb_build_object("+",".join(f"'{c}',a.{c}" for c in fields)+")" if fields else "'{}'::jsonb"
+    if name in ("response","summary","episode"):
+        meta+=f"||jsonb_build_object('retention_excluded',conversation_retention_excluded(a.user_id,a.instance_id,a.{key},'{name}'))"
     rev=f"a.{revision}::bigint" if revision else "NULL::bigint"
     rel=f"a.{related}" if related else "NULL::uuid"
     return f"""SELECT '{name}' AS surface,a.{key} AS object_id,{rev} AS revision,{rel} AS related_id,

@@ -44,9 +44,12 @@ def project_recent_context(cur,*,user_id,instance_id,conversation_id,turn_id,
                   h.revision AS current_historical_revision,
                   (r.knowledge_excerpt OR entity_response_has_evidence(
                       r.response_id,r.user_id,r.instance_id)) AS content_guarded,
+                  conversation_retention_excluded(r.user_id,r.instance_id,r.response_id,'response')
+                      AS retention_excluded,
                   (r.knowledge_excerpt OR entity_response_has_evidence(
                       r.response_id,r.user_id,r.instance_id)
-                   OR l.response_id IS NOT NULL) AS broad_omitted
+                   OR l.response_id IS NOT NULL
+                   OR conversation_retention_excluded(r.user_id,r.instance_id,r.response_id,'response')) AS broad_omitted
            FROM conversation_turns t
            LEFT JOIN conversation_responses r ON r.turn_id=t.turn_id
              AND r.user_id=t.user_id AND r.instance_id=t.instance_id
@@ -68,6 +71,7 @@ def project_recent_context(cur,*,user_id,instance_id,conversation_id,turn_id,
     for row in recent:
         row["presentation_fence"]=None
         if (row["presentation_only"] and not row["content_guarded"]
+                and not row["retention_excluded"]
                 and row["reusable"] is True and not row["raw_unbound"]
                 and row["source_turn_ids"] is not None
                 and row["historical_revision"]==row["current_historical_revision"]
