@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - "src/persona_agent/**"
+      - "tests/conftest.py"
+      - ".github/workflows/phase0.yml"
       - "tests/test_phase1_integrated_acceptance.py"
       - "tests/test_phase2_acceptance.py"
       - "tests/test_p2f26_integrated_affect_learning.py"
