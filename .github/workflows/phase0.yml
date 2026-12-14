@@ -4,8 +4,66 @@ on:
   push:
     branches: [migration/phase0-01-command-events]
 
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Parallel candidate or equivalent serial baseline"
+        type: choice
+        options: [parallel, serial]
+        default: parallel
+        required: true
+
 jobs:
-  postgres-contracts:
+  postgres-shard:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.mode == 'serial' && '["serial"]' || '["0","1"]') }}
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: phase0
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d phase0"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/phase0
+      CI_OPT_ISOLATE_DB: ${{ matrix.shard != 'serial' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install minimal runtime and tests
+        run: python -m pip install -e ".[test]"
+      - name: Compile Python
+        run: python -m compileall -q src/persona_agent
+      - name: Run full-collection PostgreSQL shard
+        run: >-
+          python -m pytest -q -rs --durations=30
+          -p scripts.ci_shard --ci-shard ${{ matrix.shard }}
+          --ci-manifest artifacts/manifest.json
+          --junitxml=artifacts/postgres-contracts.xml -o junit_family=xunit1
+      - name: Upload shard evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-shard-${{ matrix.shard }}
+          path: |
+            artifacts/manifest.json
+            artifacts/postgres-contracts.xml
+          if-no-files-found: error
+          overwrite: true
+
+  acceptance-evidence:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -32,8 +90,6 @@ jobs:
         run: python -m pip install -e ".[test]"
       - name: Compile Python
         run: python -m compileall -q src/persona_agent
-      - name: Run real PostgreSQL tests
-        run: python -m pytest -q -rs --durations=30 --junitxml=artifacts/postgres-contracts.xml -o junit_family=xunit1
       - name: Native local administration GUI smoke gate
         env:
           PERSONA_REQUIRE_GUI_TEST: '1'
@@ -43,15 +99,14 @@ jobs:
             sudo apt-get install -y xvfb xauth
           fi
           xvfb-run -a python -m pytest -q tests/test_p35_f6b_local_admin_core.py::test_native_window_does_not_disclose_late_private_read_or_stop_runtime --junitxml=artifacts/local-admin-gui-smoke.xml -o junit_family=xunit1
-      - name: Upload PostgreSQL acceptance and performance report
+      - name: Upload native GUI smoke report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: postgres-contracts-report
-          path: |
-            artifacts/postgres-contracts.xml
-            artifacts/local-admin-gui-smoke.xml
+          name: local-admin-gui-smoke-report
+          path: artifacts/local-admin-gui-smoke.xml
           if-no-files-found: warn
+          overwrite: true
       - name: P2-F3.1 isolated foreground processing calibration
         run: |
           python - <<'PY'
@@ -159,3 +214,49 @@ jobs:
           python -m pip uninstall -y psycopg psycopg-binary
           python -m pytest -q tests/test_contracts.py
           python -m pytest -q
+
+  # Keep the original required job name as the aggregate success gate.
+  postgres-contracts:
+    if: always()
+    needs: [postgres-shard, acceptance-evidence]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every regression and acceptance job to succeed
+        env:
+          SHARD_RESULT: ${{ needs.postgres-shard.result }}
+          EVIDENCE_RESULT: ${{ needs.acceptance-evidence.result }}
+        run: |
+          test "$SHARD_RESULT" = success
+          test "$EVIDENCE_RESULT" = success
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install "pytest>=8,<10"
+      - name: Download exact shard reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: postgres-shard-*
+          path: shard-reports
+      - name: Download native GUI smoke report
+        uses: actions/download-artifact@v4
+        with:
+          name: local-admin-gui-smoke-report
+          path: artifacts
+      - name: Reconcile collection, execution and combined report
+        env:
+          PARTITION_MODE: ${{ inputs.mode == 'serial' && 'serial' || 'parallel' }}
+        run: >-
+          python -m scripts.ci_shard --mode "$PARTITION_MODE"
+          --reports shard-reports --output artifacts/postgres-contracts.xml
+          --summary artifacts/ci-coverage.json
+      - name: Upload PostgreSQL acceptance and performance report
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-contracts-report
+          path: |
+            artifacts/postgres-contracts.xml
+            artifacts/local-admin-gui-smoke.xml
+            artifacts/ci-coverage.json
+          if-no-files-found: error
+          overwrite: true
