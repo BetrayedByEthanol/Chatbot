@@ -82,6 +82,13 @@ _FUNCTIONS=("require_unwithdrawn_owner_sources(uuid,uuid,uuid[])",
     "workflow_step_event_current(uuid,uuid,uuid)",
     "workflow_evaluation_current(uuid,uuid,uuid)",
     "workflow_proposal_current(uuid,uuid,uuid)",
+    "workflow_completion_surface(uuid,uuid,uuid)",
+    "workflow_agent_grant_current(uuid,uuid,uuid)",
+    "workflow_agent_task_completion_current(uuid,uuid,uuid)",
+    "research_task_completion_binding_current(uuid,uuid,uuid)",
+    "external_research_result_current(uuid,uuid,uuid,bigint)",
+    "research_synthesis_input_current(uuid,uuid,uuid)",
+    "workflow_variant_current(uuid,uuid,uuid,integer)",
     "bump_historical_recall_revision()")
 
 
@@ -93,7 +100,7 @@ def remediation_schema_evidence(cur):
     constraints=cur.fetchall()
     if (len(constraints)>64 or not any(c["definition"]=="PRIMARY KEY (user_id, instance_id, request_id)" for c in constraints)
             or not any(c["definition"]=="UNIQUE (user_id, instance_id, review_id)" for c in constraints)
-            or not {"remediation_owner_v5","remediation_outcome_v5","remediation_owner_shape_v5"}.issubset(
+            or not {"remediation_owner_v5","remediation_outcome_v6","remediation_owner_shape_v6"}.issubset(
                 {c["conname"] for c in constraints if c["kind"]=="c"})
             or sum(c["kind"]=="f" for c in constraints)!=3
             or any(c["convalidated"] is not True or c["definition"] is None for c in constraints)):
@@ -124,6 +131,20 @@ def remediation_schema_evidence(cur):
     expected["zz_workflow_retention_procedure_proposal"]=("procedure_adaptation_proposals","fence_workflow_retention",True,None,"INSERT")
     expected["zz_workflow_retention_goal_assessment_pin"]=("goal_outcome_report_pins","fence_workflow_retention",True,None,"INSERT")
     expected["zz_workflow_retention_evaluation_pin"]=("procedure_evaluation_step_evidence","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_research_authorization"]=("external_strategy_research","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_synthesis_authorization"]=("research_synthesis_jobs","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_task_agent_completion"]=("task_agent_completions","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_task_research_completion"]=("task_research_completions","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_agent_authorization"]=("procedure_agent_operation_authorizations","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_adaptation_decision"]=("procedure_adaptation_decisions","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_completion_pin"]=("task_confirmation_prerequisites","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_resume_link"]=("procedure_agent_resume_links","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_agent_result"]=("procedure_agent_operation_results","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_research_task_grant"]=("goal_research_task_grants","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_research_result"]=("external_strategy_research_results","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_synthesis_result"]=("research_synthesis_results","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_research_strategy_pin"]=("goal_strategy_external_sources","fence_workflow_retention",True,None,"INSERT")
+    expected["zz_workflow_retention_synthesis_strategy_pin"]=("goal_strategy_synthesis_links","fence_workflow_retention",True,None,"INSERT")
     cur.execute("""SELECT t.tgname,t.tgenabled::text AS enabled,t.tgdeferrable,t.tginitdeferred,
         p.proname,c.relname,pg_get_triggerdef(t.oid) AS definition,
         pg_get_functiondef(p.oid) AS function_definition
