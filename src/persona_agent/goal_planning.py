@@ -17,7 +17,7 @@ from .goal_state import _MAX_CHILDREN,_MAX_SUBGOAL_DEPTH,_command,_publish,_read
 from .operation_contracts import require_idle
 from .runtime import PermissionDenied,VersionConflict
 from .task_state import _graph_read_lock,_project_task_views
-from .workflow_evidence import lock_scope,require_command_source,source_current
+from .workflow_evidence import lock_scope,require_command_source,source_current,retained_review_current
 
 
 # Explicit plan review is bounded independently of lifetime tree size.
@@ -488,6 +488,7 @@ def _payload(row):
 
 def _current(cur,goal,row,snapshot,encoded):
     return bool(row and snapshot.reviewable and row["snapshot"]==encoded
+        and retained_review_current(cur,goal["user_id"],goal["instance_id"],row["review_id"],"goal_plan")
         and row["snapshot_sha256"]==_digest(encoded)
         and row["event_type"]=="goal.plan.reviewed.v1" and row["trust_level"]=="AUTHENTICATED_USER"
         and row["payload"]==_payload(row)
