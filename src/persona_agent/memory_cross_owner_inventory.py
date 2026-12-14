@@ -108,6 +108,9 @@ WITH RECURSIVE roots AS MATERIALIZED (
 ), runs AS MATERIALIZED (
     SELECT a.run_id AS id FROM procedure_runs a WHERE {_SCOPE} AND
        (({_APPROVAL}) OR a.task_id IN (SELECT id FROM tasks) OR a.variant_id IN (SELECT id FROM variants)
+        OR workflow_retention_dependency(a.user_id,a.instance_id,a.run_id,%(mid)s,'run_source')
+        OR EXISTS(SELECT 1 FROM procedure_runtime_branch_decisions d WHERE d.user_id=a.user_id AND d.instance_id=a.instance_id
+            AND d.run_id=a.run_id AND workflow_retention_dependency(d.user_id,d.instance_id,d.decision_id,%(mid)s,'runtime_branch'))
         OR EXISTS(SELECT 1 FROM procedure_run_step_events s WHERE s.user_id=a.user_id
             AND s.instance_id=a.instance_id AND s.run_id=a.run_id AND
             (s.source_turn_id IN (SELECT id FROM roots) OR s.approval_turn_id IN (SELECT id FROM roots)
