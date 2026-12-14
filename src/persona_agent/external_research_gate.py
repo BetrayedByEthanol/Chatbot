@@ -76,6 +76,10 @@ def require_external_evidence(cur,stage):
     from .goal_outcome import _goal_source_current
     job,lineage=stage
     lock_scope(cur,job["user_id"],job["instance_id"])
+    cur.execute("""SELECT workflow_retention_dependency(%s,%s,%s,NULL,'research_authorization') AS blocked""",
+                (job["user_id"],job["instance_id"],job["research_id"]))
+    if cur.fetchone()["blocked"]:
+        raise VersionConflict("research authorization evidence requires reassessment")
     if any(not _goal_source_current(cur,g) for g in lineage):
         raise VersionConflict("external research goal evidence requires reassessment")
     require_source_current(cur,job["user_id"],job["instance_id"],job["source_conversation_id"],

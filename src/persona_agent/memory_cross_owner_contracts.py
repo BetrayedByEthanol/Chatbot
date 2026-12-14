@@ -21,19 +21,21 @@ OWNER_SURFACES={
     "COGNITION":("cognitive_job","reflection","intention","prediction","prediction_resolution","expectation_comparison"),
     "EMOTION":("appraisal","emotion_state"),
     "RELATIONSHIP":("relationship_observation","relationship_preference_revision","relationship_state"),
-    "GOAL":("goal","goal_evidence","goal_assessment","strategy","strategy_selection","goal_status_revision"),
-    "TASK":("task","task_dependency","task_outcome","task_confirmation","task_priority"),
+    "GOAL":("goal","goal_evidence","goal_assessment","strategy","strategy_selection","goal_status_revision",
+            "research_authorization","synthesis_authorization"),
+    "TASK":("task","task_dependency","task_outcome","task_confirmation","task_priority",
+            "task_agent_completion","task_research_completion"),
     "PROCEDURE":("variant","variant_revision","template_version","run","run_step_event","agent_authorization",
-                 "procedure_evaluation","procedure_proposal"),
+                 "procedure_evaluation","procedure_proposal","adaptation_decision"),
     "RUNTIME":("journal_event","delivery","outbox","receipt","operation","diagnostic","model_dispatch"),
     "EXTERNAL":("provider_store","external_index_cache","export_copy","backup_replica_wal",
         "process_buffer","restore_replay"),
 }
 SURFACE_OWNER={surface:owner for owner,surfaces in OWNER_SURFACES.items() for surface in surfaces}
 WORKFLOW_EXCLUSION_SURFACES={
-    "GOAL":("goal_evidence","goal_assessment"),
-    "TASK":("task_outcome","task_confirmation"),
-    "PROCEDURE":("run_step_event","procedure_evaluation","procedure_proposal"),
+    "GOAL":("goal_evidence","goal_assessment","research_authorization","synthesis_authorization"),
+    "TASK":("task_outcome","task_confirmation","task_agent_completion","task_research_completion"),
+    "PROCEDURE":("run_step_event","procedure_evaluation","procedure_proposal","agent_authorization","adaptation_decision"),
 }
 LIMIT=256
 Disposition=Literal["PRESERVE_WITH_REVIEW","RECONCILE_SHARED_EVIDENCE","EXCLUDE_FROM_RECALL_REQUIRED",

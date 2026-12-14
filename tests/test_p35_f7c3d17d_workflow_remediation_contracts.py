@@ -17,6 +17,12 @@ WORKFLOW_CASES=[
     ("PROCEDURE","run_step_event","STEP_EVENT_EXCLUDED"),
     ("PROCEDURE","procedure_evaluation","PROCEDURE_EVALUATION_EXCLUDED"),
     ("PROCEDURE","procedure_proposal","PROCEDURE_PROPOSAL_EXCLUDED"),
+    ("GOAL","research_authorization","RESEARCH_AUTHORIZATION_EXCLUDED"),
+    ("GOAL","synthesis_authorization","SYNTHESIS_AUTHORIZATION_EXCLUDED"),
+    ("TASK","task_agent_completion","AGENT_COMPLETION_EXCLUDED"),
+    ("TASK","task_research_completion","RESEARCH_COMPLETION_EXCLUDED"),
+    ("PROCEDURE","agent_authorization","AGENT_AUTHORIZATION_EXCLUDED"),
+    ("PROCEDURE","adaptation_decision","ADAPTATION_DECISION_EXCLUDED"),
 ]
 
 
@@ -67,7 +73,7 @@ def test_workflow_exclusion_runtime_mapping_and_review_selection(owner,surface,o
     ("goal",{}),("strategy",{}),("strategy_selection",{}),("goal_status_revision",{}),
     ("task",{}),("task_priority",{}),("task_dependency",{"related_id":uuid4()}),
     ("variant",{}),("variant_revision",{"revision":1}),("template_version",{"revision":1}),
-    ("run",{}),("agent_authorization",{}),
+    ("run",{}),
 ])
 def test_whole_workflow_objects_are_not_exclusion_targets(surface,extra):
     with pytest.raises(ValidationError,match="only exact workflow evidence"):
