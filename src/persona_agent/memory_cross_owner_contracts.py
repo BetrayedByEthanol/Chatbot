@@ -21,14 +21,20 @@ OWNER_SURFACES={
     "COGNITION":("cognitive_job","reflection","intention","prediction","prediction_resolution","expectation_comparison"),
     "EMOTION":("appraisal","emotion_state"),
     "RELATIONSHIP":("relationship_observation","relationship_preference_revision","relationship_state"),
-    "GOAL":("goal","goal_evidence","strategy","strategy_selection","goal_status_revision"),
+    "GOAL":("goal","goal_evidence","goal_assessment","strategy","strategy_selection","goal_status_revision"),
     "TASK":("task","task_dependency","task_outcome","task_confirmation","task_priority"),
-    "PROCEDURE":("variant","variant_revision","template_version","run","run_step_event","agent_authorization"),
+    "PROCEDURE":("variant","variant_revision","template_version","run","run_step_event","agent_authorization",
+                 "procedure_evaluation","procedure_proposal"),
     "RUNTIME":("journal_event","delivery","outbox","receipt","operation","diagnostic","model_dispatch"),
     "EXTERNAL":("provider_store","external_index_cache","export_copy","backup_replica_wal",
         "process_buffer","restore_replay"),
 }
 SURFACE_OWNER={surface:owner for owner,surfaces in OWNER_SURFACES.items() for surface in surfaces}
+WORKFLOW_EXCLUSION_SURFACES={
+    "GOAL":("goal_evidence","goal_assessment"),
+    "TASK":("task_outcome","task_confirmation"),
+    "PROCEDURE":("run_step_event","procedure_evaluation","procedure_proposal"),
+}
 LIMIT=256
 Disposition=Literal["PRESERVE_WITH_REVIEW","RECONCILE_SHARED_EVIDENCE","EXCLUDE_FROM_RECALL_REQUIRED",
     "REAPPRAISE_OR_REBUILD_REQUIRED","OWNER_REMOVE_OR_REDACT_REQUIRED",
@@ -43,10 +49,10 @@ _ALLOWED={
     "EMOTION":("PRESERVE_WITH_REVIEW","REAPPRAISE_OR_REBUILD_REQUIRED","OWNER_REMOVE_OR_REDACT_REQUIRED"),
     "RELATIONSHIP":("PRESERVE_WITH_REVIEW","REAPPRAISE_OR_REBUILD_REQUIRED","RECONCILE_SHARED_EVIDENCE",
                     "OWNER_REMOVE_OR_REDACT_REQUIRED"),
-    "GOAL":("PRESERVE_WITH_REVIEW","RECONCILE_SHARED_EVIDENCE","REAPPRAISE_OR_REBUILD_REQUIRED",
+    "GOAL":("PRESERVE_WITH_REVIEW","RECONCILE_SHARED_EVIDENCE","EXCLUDE_FROM_RECALL_REQUIRED","REAPPRAISE_OR_REBUILD_REQUIRED",
             "CANCEL_OR_REVALIDATE_REQUIRED"),
-    "TASK":("PRESERVE_WITH_REVIEW","RECONCILE_SHARED_EVIDENCE","CANCEL_OR_REVALIDATE_REQUIRED"),
-    "PROCEDURE":("PRESERVE_WITH_REVIEW","RECONCILE_SHARED_EVIDENCE","CANCEL_OR_REVALIDATE_REQUIRED",
+    "TASK":("PRESERVE_WITH_REVIEW","RECONCILE_SHARED_EVIDENCE","EXCLUDE_FROM_RECALL_REQUIRED","CANCEL_OR_REVALIDATE_REQUIRED"),
+    "PROCEDURE":("PRESERVE_WITH_REVIEW","RECONCILE_SHARED_EVIDENCE","EXCLUDE_FROM_RECALL_REQUIRED","CANCEL_OR_REVALIDATE_REQUIRED",
                  "OWNER_REMOVE_OR_REDACT_REQUIRED"),
     "RUNTIME":("PRESERVE_WITH_REVIEW","OWNER_REMOVE_OR_REDACT_REQUIRED","CANCEL_OR_REVALIDATE_REQUIRED"),
     "EXTERNAL":("EXTERNAL_COPY_RECONCILIATION_REQUIRED","EXTERNAL_NO_COPY_ATTESTED"),
@@ -82,6 +88,10 @@ class DependencyDecision(Contract):
     def owner_disposition(self):
         if self.disposition not in _ALLOWED[SURFACE_OWNER[self.identity.surface]]:
             raise ValueError("disposition not supported by this owner review contract")
+        owner=SURFACE_OWNER[self.identity.surface]
+        if (owner in WORKFLOW_EXCLUSION_SURFACES and self.disposition=="EXCLUDE_FROM_RECALL_REQUIRED"
+                and self.identity.surface not in WORKFLOW_EXCLUSION_SURFACES[owner]):
+            raise ValueError("only exact workflow evidence supports recall exclusion")
         # Never offer destructive whole-object disposition for aggregate
         # projections or shared approved template versions.
         if self.identity.surface in ("emotion_state","relationship_state") and self.disposition not in (

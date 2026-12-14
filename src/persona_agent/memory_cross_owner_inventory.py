@@ -4,7 +4,7 @@ One SQL statement provides a consistent snapshot of fixed known links.
 Only UUIDs, versions, timestamps, enumerated states and explicit metadata
 are projected; no content, semantic keys, raw payloads or content hashes.
 """
-from .memory_cross_owner_contracts import DependencyIdentity,OWNERS,OWNER_SURFACES,SURFACE_OWNER,LIMIT
+from .memory_cross_owner_contracts import DependencyIdentity,OWNERS,OWNER_SURFACES,SURFACE_OWNER,LIMIT,WORKFLOW_EXCLUSION_SURFACES
 from .memory_restore_contracts import metadata_digest
 from .runtime import VersionConflict
 
@@ -55,7 +55,10 @@ WITH RECURSIVE roots AS MATERIALIZED (
         ON a.related_reflection_id=p.id WHERE {_SCOPE}
 ), goal_roots AS MATERIALIZED (
     SELECT a.goal_id AS id FROM goal_records a WHERE {_SCOPE} AND {_TURN}
-    UNION SELECT a.goal_id FROM goal_evidence a WHERE {_SCOPE} AND {_TURN}
+    UNION SELECT a.goal_id FROM goal_evidence a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.evidence_id,%(mid)s,'goal_evidence')
+    UNION SELECT a.goal_id FROM goal_outcome_assessments a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.assessment_id,%(mid)s,'goal_assessment')
     UNION SELECT a.goal_id FROM goal_strategies a WHERE {_SCOPE} AND {_TURN}
     UNION SELECT a.goal_id FROM goal_strategy_selections a WHERE {_SCOPE} AND {_TURN}
     UNION SELECT a.goal_id FROM goal_status_revisions a WHERE {_SCOPE} AND {_TURN}
@@ -87,7 +90,11 @@ WITH RECURSIVE roots AS MATERIALIZED (
         OR EXISTS(SELECT 1 FROM procedure_run_step_events s WHERE s.user_id=a.user_id
             AND s.instance_id=a.instance_id AND s.run_id=a.run_id AND
             (s.source_turn_id IN (SELECT id FROM roots) OR s.approval_turn_id IN (SELECT id FROM roots)
-             OR s.response_id IN (SELECT id FROM responses))))
+             OR s.response_id IN (SELECT id FROM responses)))
+        OR EXISTS(SELECT 1 FROM procedure_run_evaluations e WHERE e.user_id=a.user_id AND e.instance_id=a.instance_id
+            AND e.run_id=a.run_id AND workflow_retention_dependency(e.user_id,e.instance_id,e.evaluation_id,%(mid)s,'procedure_evaluation'))
+        OR EXISTS(SELECT 1 FROM procedure_adaptation_proposals p WHERE p.user_id=a.user_id AND p.instance_id=a.instance_id
+            AND p.run_id=a.run_id AND workflow_retention_dependency(p.user_id,p.instance_id,p.proposal_id,%(mid)s,'procedure_proposal')))
 ), operation_roots AS MATERIALIZED (
     SELECT id FROM jobs UNION
     SELECT a.operation_id FROM conversation_summary_jobs a WHERE {_SCOPE} AND {_RANGE}
@@ -114,6 +121,8 @@ def _surface(name,table,key,where,fields=(),*,scope=_SCOPE,revision=None,related
     meta="jsonb_build_object("+",".join(f"'{c}',a.{c}" for c in fields)+")" if fields else "'{}'::jsonb"
     if name in ("response","summary","episode","thread","referent","pending_act","tool_call","followup"):
         meta+=f"||jsonb_build_object('retention_excluded',conversation_retention_excluded(a.user_id,a.instance_id,a.{key},'{name}'))"
+    if name in WORKFLOW_EXCLUSION_SURFACES.get(SURFACE_OWNER[name],()):
+        meta+=f"||jsonb_build_object('retention_excluded',workflow_retention_excluded(a.user_id,a.instance_id,a.{key},'{name}'))"
     rev=f"a.{revision}::bigint" if revision else "NULL::bigint"
     rel=f"a.{related}" if related else "NULL::uuid"
     return f"""SELECT '{name}' AS surface,a.{key} AS object_id,{rev} AS revision,{rel} AS related_id,
@@ -215,6 +224,9 @@ _SURFACES=(
         basis="SCOPE_AGGREGATE_NOT_ATTRIBUTED_COPY"),
     _surface("goal","goal_records","goal_id",_in("goal_id","goals"),("parent_goal_id","version","status","source_turn_id","updated_at")),
     _surface("goal_evidence","goal_evidence","evidence_id",_linked("goal_id","goals"),("goal_id","goal_version","source_turn_id","classification_status","event_id")),
+    _surface("goal_assessment","goal_outcome_assessments","assessment_id",
+        _in("goal_id","goals")+" OR workflow_retention_dependency(a.user_id,a.instance_id,a.assessment_id,%(mid)s,'goal_assessment')",
+        ("goal_id","goal_version","source_turn_id","approval_turn_id","disposition","basis","event_id")),
     _surface("strategy","goal_strategies","strategy_id",_linked("goal_id","goals"),("goal_id","source_turn_id","status","created_event_id")),
     _surface("strategy_selection","goal_strategy_selections","selection_id",_linked("goal_id","goals"),
         ("goal_id","strategy_id","goal_version","source_turn_id","event_id")),
@@ -237,8 +249,15 @@ _SURFACES=(
         scope="a.source_user_id=%(uid)s AND a.source_instance_id=%(iid)s",basis="PUBLISHER_SOURCE_REVIEW"),
     _surface("run","procedure_runs","run_id",_in("run_id","runs"),
         ("template_id","template_version","variant_id","variant_revision","task_id","version","status","source_turn_id","approval_turn_id")),
-    _surface("run_step_event","procedure_run_step_events","step_event_id",_linked("run_id","runs",_APPROVAL)+" OR "+_in("response_id","responses"),
+    _surface("run_step_event","procedure_run_step_events","step_event_id",_linked("run_id","runs",_APPROVAL)+" OR "+_in("response_id","responses")
+        +" OR workflow_retention_dependency(a.user_id,a.instance_id,a.step_event_id,%(mid)s,'run_step_event')",
         ("run_id","run_version","step_version","source_turn_id","approval_turn_id","response_id","event_id","new_status")),
+    _surface("procedure_evaluation","procedure_run_evaluations","evaluation_id",
+        _in("run_id","runs")+" OR workflow_retention_dependency(a.user_id,a.instance_id,a.evaluation_id,%(mid)s,'procedure_evaluation')",
+        ("run_id","run_version","evaluation_revision","source_turn_id","event_id","outcome")),
+    _surface("procedure_proposal","procedure_adaptation_proposals","proposal_id",
+        _in("run_id","runs")+" OR workflow_retention_dependency(a.user_id,a.instance_id,a.proposal_id,%(mid)s,'procedure_proposal')",
+        ("run_id","evaluation_id","variant_id","expected_revision","source_turn_id","event_id")),
     _surface("agent_authorization","procedure_agent_operation_authorizations","operation_id",
         _linked("run_id","runs",_APPROVAL)+" OR "+_in("task_id","tasks"),
         ("run_id","task_id","run_version","step_version","task_version","state","authorization_event_id","result_event_id")),

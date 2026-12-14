@@ -79,6 +79,7 @@ def _adjacent_report(cur,actor,context):
              AND t.created_at<=r.delivered_at+interval '1 day'
              AND response_lineage_current(r.response_id,r.user_id,r.instance_id)
              AND workflow_source_current(e.user_id,e.instance_id,e.source_conversation_id,e.source_turn_id,NULL)
+             AND goal_evidence_current(e.user_id,e.instance_id,e.goal_id,ARRAY[e.evidence_id])
              AND NOT EXISTS(SELECT 1 FROM conversation_assistant_followups f
                 WHERE f.user_id=t.user_id AND f.instance_id=t.instance_id AND f.conversation_id=t.conversation_id
                   AND f.delivered_at>r.delivered_at AND f.delivered_at<=t.created_at)
