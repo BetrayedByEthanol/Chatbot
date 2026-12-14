@@ -19,6 +19,7 @@ from test_phase3_goals import outcome_review,outcome_window,authorize
 from test_phase3_agent_operations import qualified_staged,authorization,platform,accept_task,accept_command
 from test_p3_f75a_goal_research_task import _fixture,_isolate
 from test_p3_f75b_research_task_completion import _lookup,_command,_accept,_dependent,_views
+from test_research_synthesis import model_pool,postgres
 from test_p35_f7c3d4_memory_erasure_preparation import fixture
 from test_p35_f7c3d17b_conversation_remediation import review_exclusion
 from test_p35_f7c3d17c_dialogue_tool_remediation import prepare_target
@@ -36,7 +37,7 @@ def dependency(conn,uid,iid,oid,mid,surface):
 
 def rows(conn,table,key,oid):
     # Fixed test-owned identifiers; used for exact historical preservation.
-    return conn.execute(f"SELECT * FROM {table} WHERE {key}=%s",(oid,)).fetchall()
+    return sorted(conn.execute(f"SELECT * FROM {table} WHERE {key}=%s",(oid,)).fetchall(),key=repr)
 
 
 def test_agent_completion_and_goal_assessment_inherit_exact_approval_evidence(dsn,monkeypatch):
@@ -171,7 +172,7 @@ def test_research_completion_and_downstream_confirmation_preserve_history(dsn,mo
         assert rows(conn,"external_strategy_research_results","research_id",cmd.research_id)==before[1]
 
 
-def test_synthesis_authority_inherits_exact_reference_but_independent_stage_survives(dsn,monkeypatch):
+def test_synthesis_authority_inherits_exact_reference_but_independent_stage_survives(dsn,monkeypatch,model_pool):
     from test_external_strategy_research import setup,request,read,REFERENCE
     from test_research_synthesis import request as synthesis_request
     from persona_agent.external_research import (
@@ -204,10 +205,12 @@ def test_synthesis_authority_inherits_exact_reference_but_independent_stage_surv
     target=exclude(dsn,auth,target,"GOAL","synthesis_authorization",synthesis.synthesis_id,
         "SYNTHESIS_AUTHORIZATION_EXCLUDED")
     # Staged consent cannot be replayed as current execution authority.
-    with pytest.raises((VersionConflict,PermissionDenied)):
+    with pytest.raises(VersionConflict,match="synthesis source or approval"):
         call(dsn,request_research_synthesis,actor(uid),synthesis)
-    with pytest.raises((VersionConflict,PermissionDenied)):
-        call(dsn,request_external_research,actor(uid),parent)
+    # The previously committed enqueue receipt is historical and can
+    # replay. It cannot authorize another dispatch or reuse of its result.
+    assert call(dsn,request_external_research,actor(uid),parent).replayed
+    assert read(dsn,uid,iid,parent.research_id).status=="SOURCE_UNAVAILABLE"
     with psycopg.connect(dsn,autocommit=True) as conn:
         assert rows(conn,"research_synthesis_jobs","synthesis_id",synthesis.synthesis_id)==before
         assert rows(conn,"operations","operation_id",synthesis.synthesis_id)==[]
