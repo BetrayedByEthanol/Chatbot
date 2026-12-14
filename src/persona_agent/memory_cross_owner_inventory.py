@@ -75,6 +75,18 @@ WITH RECURSIVE roots AS MATERIALIZED (
         AND workflow_retention_dependency(a.user_id,a.instance_id,a.completion_id,%(mid)s,'task_agent_completion')
     UNION SELECT a.goal_id FROM task_research_completions a WHERE {_SCOPE}
         AND workflow_retention_dependency(a.user_id,a.instance_id,a.completion_id,%(mid)s,'task_research_completion')
+    UNION SELECT a.goal_id FROM goal_strategy_effectiveness_reviews a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.review_id,%(mid)s,'strategy_effectiveness')
+    UNION SELECT a.goal_id FROM goal_learning_reviews a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.learning_id,%(mid)s,'goal_learning')
+    UNION SELECT a.parent_goal_id FROM goal_contribution_reviews a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.review_id,%(mid)s,'goal_contribution')
+    UNION SELECT a.goal_id FROM goal_plan_reviews a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.review_id,%(mid)s,'goal_plan')
+    UNION SELECT a.goal_id FROM goal_research_suitability_reviews a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.review_id,%(mid)s,'research_suitability')
+    UNION SELECT a.goal_id FROM procedure_contribution_reviews a WHERE {_SCOPE}
+        AND workflow_retention_dependency(a.user_id,a.instance_id,a.review_id,%(mid)s,'procedure_contribution')
 ), goals AS MATERIALIZED (
     SELECT id FROM goal_roots
     UNION
@@ -142,7 +154,8 @@ def _surface(name,table,key,where,fields=(),*,scope=_SCOPE,revision=None,related
     if name in ("response","summary","episode","thread","referent","pending_act","tool_call","followup"):
         meta+=f"||jsonb_build_object('retention_excluded',conversation_retention_excluded(a.user_id,a.instance_id,a.{key},'{name}'))"
     if name in WORKFLOW_EXCLUSION_SURFACES.get(SURFACE_OWNER[name],()):
-        meta+=f"||jsonb_build_object('retention_excluded',workflow_retention_excluded(a.user_id,a.instance_id,a.{key},'{name}'))"
+        uid,iid=("source_user_id","source_instance_id") if name=="template_publication" else ("user_id","instance_id")
+        meta+=f"||jsonb_build_object('retention_excluded',workflow_retention_excluded(a.{uid},a.{iid},a.{key},'{name}'))"
     rev=f"a.{revision}::bigint" if revision else "NULL::bigint"
     rel=f"a.{related}" if related else "NULL::uuid"
     return f"""SELECT '{name}' AS surface,a.{key} AS object_id,{rev} AS revision,{rel} AS related_id,
@@ -294,6 +307,38 @@ _SURFACES=(
     _surface("adaptation_decision","procedure_adaptation_decisions","proposal_id",
         _in("variant_id","variants")+" OR workflow_retention_dependency(a.user_id,a.instance_id,a.proposal_id,%(mid)s,'adaptation_decision')",
         ("variant_id","applied_revision","decision","source_turn_id","approval_turn_id","event_id")),
+    _surface("strategy_effectiveness","goal_strategy_effectiveness_reviews","review_id",
+        _in("goal_id","goals")
+        +" OR workflow_retention_dependency(a.user_id,a.instance_id,a.review_id,%(mid)s,'strategy_effectiveness')",
+        ("goal_id","selection_id","outcome_assessment_id","source_turn_id","approval_turn_id","event_id")),
+    _surface("goal_learning","goal_learning_reviews","learning_id",
+        _in("goal_id","goals")
+        +" OR workflow_retention_dependency(a.user_id,a.instance_id,a.learning_id,%(mid)s,'goal_learning')",
+        ("goal_id","selection_id","review_revision","decision","source_turn_id","approval_turn_id","event_id")),
+    _surface("goal_contribution","goal_contribution_reviews","review_id",
+        _in("parent_goal_id","goals")
+        +" OR workflow_retention_dependency(a.user_id,a.instance_id,a.review_id,%(mid)s,'goal_contribution')",
+        ("parent_goal_id","child_goal_id","review_revision","decision","source_turn_id","approval_turn_id","event_id")),
+    _surface("goal_plan","goal_plan_reviews","review_id",
+        _in("goal_id","goals")
+        +" OR workflow_retention_dependency(a.user_id,a.instance_id,a.review_id,%(mid)s,'goal_plan')",
+        ("goal_id","goal_version","review_revision","decision","source_turn_id","approval_turn_id","event_id")),
+    _surface("research_suitability","goal_research_suitability_reviews","review_id",
+        _in("goal_id","goals")
+        +" OR workflow_retention_dependency(a.user_id,a.instance_id,a.review_id,%(mid)s,'research_suitability')",
+        ("goal_id","strategy_id","review_revision","decision","source_turn_id","approval_turn_id","event_id")),
+    _surface("procedure_contribution","procedure_contribution_reviews","review_id",
+        _in("goal_id","goals")
+        +" OR workflow_retention_dependency(a.user_id,a.instance_id,a.review_id,%(mid)s,'procedure_contribution')",
+        ("goal_id","variant_id","variant_revision","review_revision","decision","source_turn_id","approval_turn_id","event_id")),
+    _surface("runtime_branch","procedure_runtime_branch_decisions","decision_id",
+        _in("run_id","runs")
+        +" OR workflow_retention_dependency(a.user_id,a.instance_id,a.decision_id,%(mid)s,'runtime_branch')",
+        ("run_id","run_version","revision","decision","source_turn_id","approval_turn_id","event_id")),
+    _surface("template_publication","procedure_template_versions","published_event_id",
+        "workflow_retention_dependency(a.source_user_id,a.source_instance_id,a.published_event_id,%(mid)s,'template_publication')",
+        ("template_id","version","published_event_id","source_turn_id","approval_turn_id"),
+        scope="a.source_user_id=%(uid)s AND a.source_instance_id=%(iid)s",basis="PUBLISHER_SOURCE_REVIEW"),
     _surface("agent_authorization","procedure_agent_operation_authorizations","operation_id",
         _linked("run_id","runs",_APPROVAL)+" OR "+_in("task_id","tasks")
         +" OR workflow_retention_dependency(a.user_id,a.instance_id,a.operation_id,%(mid)s,'agent_authorization')",
