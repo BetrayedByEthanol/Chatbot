@@ -30,7 +30,7 @@ class Head(Contract):
     version: str
     updated_at: datetime
     source_at: datetime | None
-    evidence_revision: str
+    evidence_revision: str | None
     evidence_next_expiry: datetime | None
 
 
@@ -78,6 +78,7 @@ class ChangeRow(Contract):
     recorded_at: datetime
     stream_sequence: str
     evidence_event_id: UUID | None
+    previous_event_id: UUID | None
     source_turn_id: UUID | None
     object_id: UUID | None
     previous_version: str | None
@@ -123,13 +124,14 @@ def read_history(connection,token,instance_id,request:HistoryRequest):
                 FROM {table} WHERE user_id=%s AND instance_id=%s""",(uid,iid))
             r=cur.fetchone()
             if r:
-                head=Head(**{**r,"version":str(r["version"]),"evidence_revision":str(r["evidence_revision"])})
+                head=Head(**{**r,"version":str(r["version"]),"evidence_revision":number(r["evidence_revision"])})
         before=PageCursor(request.before.at,request.before.id) if request.before else None
         # The remediation receipt stores exact old/new owner revisions.
         # For preferences join the exact predecessor of the same scoped
         # slot, but project status/version only (never withdrawn text).
         cur.execute("""WITH candidates AS MATERIALIZED (
-            SELECT e.event_id,e.event_type,e.recorded_at,e.stream_sequence,e.causation_id
+            SELECT e.event_id,e.event_type,e.recorded_at,e.stream_sequence,e.causation_id,e.user_id,e.instance_id,
+                e.payload->>'operation_id' AS operation_ref,e.payload->>'comparison_id' AS comparison_ref
             FROM events e WHERE e.user_id=%s AND e.instance_id=%s
               AND (e.event_type=ANY(%s::text[]) OR (e.event_type='memory.owner.remediation.recorded.v1'
                 AND EXISTS (SELECT 1 FROM memory_owner_remediation_receipts m
@@ -139,9 +141,10 @@ def read_history(connection,token,instance_id,request:HistoryRequest):
             ORDER BY e.recorded_at DESC,e.event_id DESC LIMIT 33
         )
         SELECT c.event_id,c.event_type,c.recorded_at,c.stream_sequence,
-            coalesce(a.source_event_id,o.source_event_id,c.causation_id) AS evidence_event_id,
-            coalesce(a.source_turn_id,o.source_turn_id,p.source_turn_id,da.source_turn_id,rf.evidence_turn_id) AS source_turn_id,
-            coalesce(a.appraisal_id,o.observation_id,d.appraisal_id,r.reflection_id,m.object_id) AS object_id,
+            coalesce(a.source_event_id,o.source_event_id,da.source_event_id,c.causation_id) AS evidence_event_id,
+            prior.event_id AS previous_event_id,
+            coalesce(a.source_turn_id,o.source_turn_id,p.source_turn_id,da.source_turn_id,rf.evidence_turn_id,cmp.outcome_turn_id) AS source_turn_id,
+            coalesce(a.appraisal_id,o.observation_id,d.appraisal_id,r.reflection_id,m.object_id,j.operation_id,cmp.comparison_id) AS object_id,
             coalesce(prior.version,m.previous_version,aa.expected_version) AS previous_version,
             coalesce(a.state_version,p.version,r.review_version,m.final_version,aa.result_version) AS current_version,
             prior.status AS previous_status,
@@ -160,6 +163,10 @@ def read_history(connection,token,instance_id,request:HistoryRequest):
             AND aa.action IN ('DISMISS_AFFECT','REJECT_REFLECTION')
         LEFT JOIN emotion_appraisals da ON da.appraisal_id=d.appraisal_id AND da.user_id=d.user_id AND da.instance_id=d.instance_id
         LEFT JOIN cognitive_reflections rf ON rf.reflection_id=r.reflection_id AND rf.user_id=r.user_id AND rf.instance_id=r.instance_id
+        LEFT JOIN cognitive_jobs j ON c.event_type='cognition.range.reflected.v1' AND j.operation_id::text=c.operation_ref
+            AND j.user_id=c.user_id AND j.instance_id=c.instance_id
+        LEFT JOIN cognitive_expectation_comparisons cmp ON c.event_type='emotion.contextual_reappraisal.recorded.v1'
+            AND cmp.comparison_id::text=c.comparison_ref AND cmp.user_id=c.user_id AND cmp.instance_id=c.instance_id
         ORDER BY c.recorded_at DESC,c.event_id DESC""",
         (uid,iid,list(EVENTS[domain]),"EMOTION" if domain=="AFFECT" else domain,
          before.at if before else None,before.at if before else None,before.id if before else None,
@@ -260,6 +267,11 @@ class Preference(Contract):
     version: str
     source_turn_id: UUID
     updated_at: datetime
+    event_id: UUID | None
+    previous_version: str | None
+    previous_value: str | None
+    previous_event_id: UUID | None
+    previous_source_turn_id: UUID | None
 
 
 class Interaction(Contract):
@@ -415,6 +427,40 @@ def read_relationship(connection,token,instance_id):
     def project(cur,identity,fence,now):
         uid,iid=identity.user_id,identity.instance_id
         p=_relationship(cur,identity,fence,PRIVATE_PAGE,now)
+        preferences=[]
+        for pref in p["preferences"]:
+            # Display an exact historical old/new pair only for the current
+            # active slot, and only if both retained revisions are source-
+            # eligible. The old value never becomes current guidance.
+            # Do not expose historical free-text topic scope values.
+            cur.execute("""SELECT newer.event_id,older.version AS previous_version,
+                older.event_id AS previous_event_id,older.source_turn_id AS previous_source_turn_id,
+                CASE WHEN newer.preference_key IN ('RESPONSE_LENGTH','EMOJI_USE','PROACTIVE_MESSAGES')
+                      AND older.status='ACTIVE' AND newer.status='ACTIVE'
+                      AND dialogue_turn_current(older.user_id,older.instance_id,
+                            older.source_conversation_id,older.source_turn_id)
+                      AND dialogue_turn_current(newer.user_id,newer.instance_id,
+                            newer.source_conversation_id,newer.source_turn_id)
+                     THEN older.preference_value END AS previous_value
+                FROM relationship_preference_revisions newer
+                JOIN current_relationship_preferences latest ON latest.user_id=newer.user_id
+                    AND latest.instance_id=newer.instance_id AND latest.preference_key=newer.preference_key
+                    AND latest.scope_key=newer.scope_key AND latest.version=newer.version
+                LEFT JOIN relationship_preference_revisions older ON older.user_id=newer.user_id
+                    AND older.instance_id=newer.instance_id AND older.preference_key=newer.preference_key
+                    AND older.scope_key=newer.scope_key AND older.version=newer.version-1
+                WHERE newer.user_id=%s AND newer.instance_id=%s AND newer.preference_key=%s
+                    AND newer.scope_key=%s AND newer.version=%s AND latest.status='ACTIVE'""",
+                (uid,iid,pref["preference_key"],pref["scope_key"],pref["version"]))
+            row=cur.fetchone()
+            if row is None:
+                # The current owner projection may be a legacy record or
+                # change during the read; never publish mismatched values.
+                raise PermissionDenied("preference revision unavailable or changed")
+            preferences.append(Preference(**{**pref,"version":str(pref["version"])},
+                event_id=row["event_id"],previous_version=number(row["previous_version"]),
+                previous_value=row["previous_value"],previous_event_id=row["previous_event_id"],
+                previous_source_turn_id=row["previous_source_turn_id"]))
         # Exact adjacent retained interaction records: no reconstruction
         # of historical rapport, familiarity or superseded preference values.
         stream=uuid5(NAMESPACE_URL,f"persona-agent/relationship/{uid}/{iid}")
@@ -451,7 +497,7 @@ def read_relationship(connection,token,instance_id):
             version=str(p["version"]),interaction_count=str(p["interaction_count"]),
             familiarity=p["familiarity"],rapport=p["rapport"],rapport_status=p["rapport_status"],
             last_interaction_at=p["last_interaction_at"],
-            preferences=[Preference(**{**r,"version":str(r["version"])}) for r in p["preferences"]],
+            preferences=preferences,
             preferences_truncated=p["preferences_truncated"],interactions=interactions,
             interactions_truncated=len(rows)>PAGE),fence
     return _private(connection,token,instance_id,InspectionContent.RELATIONSHIP,project)
