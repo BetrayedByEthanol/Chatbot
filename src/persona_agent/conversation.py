@@ -2532,22 +2532,13 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                 # a replaced whole block, failed attempt or direct reply
                 # cannot establish this link. No new read or inference.
                 if invoked and not committed.replayed:
-                    observations=context.processing_observations
-                    retained=any(o.code is DiagnosticCode.CONTEXT_COMPONENT
-                        and o.category is Category.TOPIC_RECALL
-                        and o.decision in (Decision.INCLUDED,Decision.TRUNCATED)
-                        and o.chars>0 for o in observations)
-                    if retained:
-                        for o in tuple(o for o in observations
-                                if o.code is DiagnosticCode.RETRIEVAL_CANDIDATE
-                                and o.category is Category.TOPIC_RECALL
-                                and o.decision in (Decision.INCLUDED,Decision.TRUNCATED)
-                                and o.source_id is not None)[:4]:
-                            span.observe(DiagnosticDomain.MEMORY,DiagnosticCode.RETRIEVAL_CANDIDATE,
-                                response_id=committed.response_id,context_category=o.category,
-                                processing_decision=o.decision,source_type=o.source_type,
-                                source_id=o.source_id,context_chars=o.chars,budget_chars=o.budget,
-                                attempt=attempt+1)
+                    from .processing_diagnostics import committed_topic_observations
+                    for o in committed_topic_observations(context.processing_observations):
+                        span.observe(DiagnosticDomain.MEMORY,DiagnosticCode.RETRIEVAL_CANDIDATE,
+                            response_id=committed.response_id,context_category=o.category,
+                            processing_decision=o.decision,source_type=o.source_type,
+                            source_id=o.source_id,context_chars=o.chars,budget_chars=o.budget,
+                            attempt=attempt+1)
             return committed
         except StaleHistoricalContext:
             if span is not None:
