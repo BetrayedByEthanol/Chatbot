@@ -5,7 +5,7 @@ const truncated=(v:boolean)=>v?<p className="notice">Bounded records; additional
 export function AutonomyMonitor({value,onInspect}:{value:Monitor;onInspect:(id:string)=>void}){
   return <section><div className="panel"><h2>Autonomous selection evidence</h2><p>Observed {value.observed_at}</p>
     <p className="muted">A task admission is a recorded P0 queue event from the Background producer. A staged Goal job is the Goal owner's selected assessment, not necessarily a dispatched operation. No new evaluation or eligibility check occurs here.</p>
-    {!value.selections.length?<p>No retained selection evidence.</p>:<div className="table-wrap"><table><thead><tr><th>Selected work / epoch</th><th>Actual selection record</th><th>Recorded outcome / references</th><th></th></tr></thead>
+    {!value.selections.length?<p>No retained selection evidence.</p>:<div className="table-wrap"><table><thead><tr><th>Selected work / epoch</th><th>Actual selection record</th><th>Current owner statuses / references</th><th></th></tr></thead>
       <tbody>{value.selections.map(s=><tr key={s.selection+":"+s.operation_id}><td className="identifier">Goal {s.goal_id}<br/>Task {shown(s.task_id)}<br/>Epoch {s.background_epoch}</td>
         <td>{s.selection}<br/>{s.recorded_at}<br/>{s.selection==="GOAL_STAGED"?(s.plan_review_id?"Reviewed gap selection":"Legacy leaf selection"):"Recorded autonomous admission"}<br/>
         {s.selection==="TASK_ADMITTED"&&<small>Individual ordering reason: NOT_RECORDED unless a claim proof below exists.</small>}</td>
