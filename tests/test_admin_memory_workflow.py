@@ -324,6 +324,13 @@ def test_exact_pattern_and_knowledge_private_source_checks(dsn):
         assert pattern["metadata"]["support_count"]=="2" and pattern["metadata"]["counter_count"]=="1"
         assert set(pattern["content"]["supporting_episode_ids"].split(", "))=={str(a),str(b)}
         assert patterns.HYPOTHESIS not in repr(page(client,"patterns"))
+        job,=page(client,"cognitive-jobs")["records"]
+        assert job["metadata"]["committed_at"] is not None
+        assert job["metadata"]["operation_status"]=="COMPLETED"
+        conversation=next(r for r in page(client,"conversation")["records"]
+                          if r["id"]==job["metadata"]["conversation_id"])
+        assert conversation["metadata"]["cognitive_watermark"]==job["metadata"]["end_sequence"]
+        assert conversation["metadata"]["summary_watermark"]=="0"
         value=page(client,"knowledge",private=True)
         row,=value["records"]
         assert row["id"]==str(document.document_id) and row["source_status"]=="ELIGIBLE"
