@@ -182,3 +182,28 @@ def test_turn_keyset_page_bounded_and_cursor_validation(dsn):
         assert {r["turn_id"] for r in first["records"]+second["records"]}==ids
         bad={"before":{"at":"2026-01-01T00:00:00","id":str(uuid4())}}
         assert client.post(PATH+"/page",json=bad).status_code==422
+
+
+def test_interpretation_choice_and_persisted_model_confidence_are_observed_once(dsn):
+    from test_mvp01b_model_intent import EnrichedModel, candidate
+    uid,iid=seed(dsn)
+    token=credential(dsn,uid,iid)
+    app_token=provision(dsn,uid,iid)
+    buffer=DiagnosticBuffer(minimum_level=Severity.DEBUG)
+    message="Lately I've been thinking about walking more."
+    gateway=EnrichedModel(candidate(quote=message,confidence=0.9))
+    app=AuthenticatedTextApplication(dsn,gateway,diagnostics=buffer)
+    response=submit(app,app_token,message,"interpreted")
+    assert response["type"]=="reply",response
+    call(dsn,collect_diagnostics,operator(uid),iid,buffer,limit=200)
+    with client_for(dsn,iid) as client:
+        assert login(client,"inspection",token.token).status_code==200
+        result=timeline(client,response["turn_id"])
+        chosen=[e for e in result["entries"] if e["stage"]=="DECISION" and
+                e["category"]=="INTENT" and e["decision"]=="SELECTED"]
+        assert len(chosen)==1 and chosen[0]["attempt"]==1
+        signal,=result["intent_signals"]
+        assert signal["epistemic_status"]=="MODEL_PROPOSED"
+        assert signal["confidence"]==0.9 and signal["source_response_id"]==response["response_id"]
+        assert message not in repr(result)
+    assert gateway.enriched_calls==1 and gateway.plain_calls==0
