@@ -553,6 +553,30 @@ def test_f7_live_deployment(isolated_db):
             pid=runtime_pid(directory)
             assert (pid,start_time(pid))!=identity
             assert request(directory,outcome.credential,"status")["type"]=="status"
+            # ADM-1D: exercise the actual registered text worker, on the
+            # same disposable deployment. No new operations or provider calls.
+            from persona_agent.worker_control_contracts import WorkerChange
+
+            def text_worker():
+                workers=facade.status().worker_control
+                return workers,next(row for row in workers.workers if row.role=="text")
+
+            def worker_action(action):
+                workers,row=text_worker()
+                return facade.execute_worker(WorkerChange(role="text",action=action,
+                    expected_epoch=workers.epoch,expected_revision=row.revision))
+
+            assert worker_action("disable").outcome=="ACCEPTED"
+            wait_until(lambda:text_worker()[1].state=="DISABLED")
+            assert not text_worker()[1].process_alive
+            assert worker_action("enable").outcome=="ACCEPTED"
+            wait_until(lambda:text_worker()[1].state=="RUNNING")
+            old_revision=int(text_worker()[1].revision)
+            assert worker_action("restart").outcome=="ACCEPTED"
+            wait_until(lambda:text_worker()[1].state=="RUNNING" and
+                       int(text_worker()[1].revision)>old_revision+1)
+            assert runtime_pid(directory)==pid
+            assert request(directory,outcome.credential,"status")["type"]=="status"
             assert facade.execute("stop").outcome=="COMPLETED"
             assert facade.status().state=="STOPPED"
             assert config.read()["budgets"]["revision"]==2
