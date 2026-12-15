@@ -127,6 +127,7 @@ class Evidence(Contract):
     source_type: RetrievalSource | None = None
     response_id: UUID | None = None
     source_turn_id: UUID | None = None
+    context_turn_id: UUID | None = None
     delivery_turn_id: UUID | None = None
     operation_id: UUID | None = None
     recorded_at: datetime
@@ -287,7 +288,19 @@ def read_context_view(connection,token,instance_id,turn_id):
                 ("approach_revision_id","APPROACH_REVISION","approach_turn_id")):
                 if lineage[field] is not None:
                     evidence.append(Evidence(kind=kind,source_id=lineage[field],response_id=trace.response_id,
-                        source_turn_id=lineage[source],recorded_at=lineage["generated_at"],relation="RESPONSE_LINEAGE"))
+                        context_turn_id=lineage[source],recorded_at=lineage["generated_at"],relation="RESPONSE_LINEAGE"))
+        if lineage and lineage["subjective_intention_id"] is not None:
+            cur.execute("""SELECT r.operation_id,r.evidence_turn_id
+                           FROM cognitive_intentions i JOIN cognitive_reflections r
+                             ON r.reflection_id=i.reflection_id AND r.user_id=i.user_id
+                             AND r.instance_id=i.instance_id
+                           WHERE i.user_id=%s AND i.instance_id=%s AND i.intention_id=%s""",
+                        (*scope,lineage["subjective_intention_id"]))
+            origin=cur.fetchone()
+            if origin:
+                evidence=[e.model_copy(update={"operation_id":origin["operation_id"],
+                    "source_turn_id":origin["evidence_turn_id"]})
+                    if e.kind=="SUBJECTIVE_INTENTION" else e for e in evidence]
         cur.execute("""SELECT f.tool_call_id,f.turn_id,f.delivery_turn_id,f.delivered_at,c.operation_id
                        FROM conversation_assistant_followups f JOIN conversation_tool_calls c
                          ON c.tool_call_id=f.tool_call_id AND c.user_id=f.user_id AND c.instance_id=f.instance_id
