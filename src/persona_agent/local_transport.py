@@ -74,5 +74,14 @@ def control(directory,action,*,timeout=3):
     return exchange(directory,CONTROL_SOCKET,{"action":action},timeout=timeout)
 
 
+def worker_control(directory,change,*,timeout=3):
+    """Fixed same-UID worker command; the supervisor checks epoch/revision."""
+    from .worker_control_contracts import WorkerChange
+    if type(change) is not WorkerChange:
+        raise LocalUnavailable("invalid worker change")
+    return exchange(directory,CONTROL_SOCKET,{"action":"worker-control",
+                    "change":change.model_dump(mode="json")},timeout=timeout)
+
+
 def application_request(directory,token,request,*,timeout=310):
     return exchange(directory,APP_SOCKET,{"token":token,"request":request},timeout=timeout)
