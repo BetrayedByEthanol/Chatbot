@@ -536,6 +536,26 @@ def test_f7_live_deployment(isolated_db):
             fd=_lock(directory)
             os.close(fd)
             assert config.read()["budgets"]["revision"]==2
+            # ADM-1C: additionally exercise the exact facade used by the
+            # web adapter on this existing disposable live deployment.
+            from persona_agent.admin_runtime import RuntimeController
+            facade=RuntimeController(directory,env=on)
+            assert facade.status().state=="STOPPED"
+            assert facade.execute("start").outcome=="COMPLETED"
+            wait_until(lambda:ready(directory))
+            pid=runtime_pid(directory)
+            identity=(pid,start_time(pid))
+            assert facade.execute("start").outcome=="COMPLETED"
+            assert runtime_pid(directory)==pid and start_time(pid)==identity[1]
+            assert facade.health().inference_probe=="NOT_RUN"
+            assert facade.execute("restart").outcome=="COMPLETED"
+            wait_until(lambda:ready(directory))
+            pid=runtime_pid(directory)
+            assert (pid,start_time(pid))!=identity
+            assert request(directory,outcome.credential,"status")["type"]=="status"
+            assert facade.execute("stop").outcome=="COMPLETED"
+            assert facade.status().state=="STOPPED"
+            assert config.read()["budgets"]["revision"]==2
             report["gates"]["shutdown"]="PASS"
             report["passed"]=True
         finally:

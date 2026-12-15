@@ -3,30 +3,23 @@ import type { FormEvent, MutableRefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { appendFrame, initialFeed, parseFrame } from "./stream";
 import type { Feed } from "./stream";
+import { API, denied, isSession, request } from "./api";
+import type { Session, InspectionSession, LifecycleSession } from "./api";
+import { RuntimeManagement } from "./runtime";
+import { LifecycleManagement } from "./lifecycle";
 import "./style.css";
 
-const API = "/api/v1/admin";
-type Session = { kind: "inspection"; instance_id: string };
 type Instance = {
   instance_id: string; user_id: string; persona_id: string; version: number;
   mode: string; generation: number | null; background_epoch: number | null;
   presence_revision: number | null;
 };
-class RequestError extends Error {
-  constructor(readonly status: number) { super("Request unavailable"); }
-}
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(API + path, { ...options, credentials: "same-origin", cache: "no-store",
-    headers: options.method === "POST" ? {"Content-Type": "application/json"} : undefined });
-  if (!response.ok) throw new RequestError(response.status);
-  return response.status === 204 ? undefined as T : await response.json() as T;
-}
-const denied = (error: unknown) => error instanceof RequestError && [401, 403].includes(error.status);
-const instancePath = (s: Session) => "/instances/" + encodeURIComponent(s.instance_id);
+const instancePath = (s: InspectionSession) => "/instances/" + encodeURIComponent(s.instance_id);
 function Login({ onLogin, busy, onBusy }: {
   onLogin: (s: Session) => void; busy: boolean; onBusy: (b: boolean) => void;
 }) {
   const [error, setError] = useState("");
+  const [kind, setKind] = useState<Session["kind"]>("operator");
   const input = useRef<HTMLInputElement>(null);
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -36,8 +29,8 @@ function Login({ onLogin, busy, onBusy }: {
     setError(""); onBusy(true);
     try {
       const session = await request<Session>("/session", {method: "POST",
-        body: JSON.stringify({kind: "inspection", credential})});
-      if (session.kind !== "inspection" || typeof session.instance_id !== "string")
+        body: JSON.stringify({kind, credential})});
+      if (!isSession(session) || session.kind !== kind)
         throw new Error("Unexpected session");
       onLogin(session);
     } catch (e) {
@@ -46,19 +39,30 @@ function Login({ onLogin, busy, onBusy }: {
   }
   return <main className="login">
     <p className="eyebrow">PERSONA / LOCAL ADMINISTRATION</p>
-    <h1>Connect to inspection</h1>
-    <p className="muted">Use an existing, operator-issued inspection credential for this configured instance.
-      The credential is not saved by this dashboard.</p>
+    <h1>Connect to local administration</h1>
+    <p className="muted">Choose an existing authority. Credentials are not saved by this dashboard.
+      Runtime operator access does not confer persona inspection or user-command rights.</p>
     <form onSubmit={submit}>
-      <label htmlFor="credential">Inspection credential</label>
+      <label htmlFor="authority">Authority</label>
+      <select id="authority" value={kind} disabled={busy} onChange={event => {
+        setKind(event.target.value as Session["kind"]); setError(""); if (input.current) input.current.value = "";
+      }}>
+        <option value="operator">Local operator · runtime controls</option>
+        <option value="inspection">Inspection · metadata & diagnostics</option>
+        <option value="lifecycle">Application · persona selection & presence</option>
+      </select>
+      <p className="muted">{kind === "operator" ? "Use the credential displayed in the dashboard launcher terminal." :
+        kind === "inspection" ? "Use an operator-issued inspection credential for the configured instance." :
+          "Use an authenticated application credential for the configured selected instance."}</p>
+      <label htmlFor="credential">Credential</label>
       <input id="credential" ref={input} type="password" autoComplete="off" required
-        minLength={47} maxLength={47} spellCheck={false} disabled={busy}/>
+        minLength={kind === "inspection" ? 47 : 43} maxLength={kind === "inspection" ? 47 : 43} spellCheck={false} disabled={busy}/>
       <button type="submit" disabled={busy}>{busy ? "Connecting…" : "Connect"}</button>
     </form>
     {error && <p className="error" role="alert">{error}</p>}
   </main>;
 }
-function Overview({session, onDenied}: {session: Session; onDenied: () => void}) {
+function Overview({session, onDenied}: {session: InspectionSession; onDenied: () => void}) {
   const [instance, setInstance] = useState<Instance | null>(null);
   const [state, setState] = useState("Loading instance metadata…");
   const [observed, setObserved] = useState("");
@@ -104,7 +108,7 @@ function Overview({session, onDenied}: {session: Session; onDenied: () => void})
 }
 type FeedRef = MutableRefObject<Feed>;
 function Diagnostics({session, feedRef, onDenied}: {
-  session: Session; feedRef: FeedRef; onDenied: () => void;
+  session: InspectionSession; feedRef: FeedRef; onDenied: () => void;
 }) {
   const [feed, setFeed] = useState(feedRef.current);
   const [status, setStatus] = useState("Connecting…");
@@ -201,39 +205,55 @@ function Diagnostics({session, feedRef, onDenied}: {
       </tbody></table></div>}
   </section>;
 }
-function Dashboard({session, logout, onDenied}: {
-  session: Session; logout: () => void; onDenied: () => void;
+function Dashboard({session, logout, onDenied, onSession}: {
+  session: Session; logout: () => void; onDenied: () => void; onSession: (s: LifecycleSession) => void;
 }) {
   const [page, setPage] = useState<"overview" | "diagnostics">("overview");
   const feed = useRef(initialFeed());
   return <div className="shell">
     <aside><div className="brand"><span className="mark">P</span><div>Persona<small>Local administration</small></div></div>
       <nav aria-label="Dashboard pages">
-        <button aria-current={page === "overview" ? "page" : undefined} onClick={() => setPage("overview")}>Instance overview</button>
-        <button aria-current={page === "diagnostics" ? "page" : undefined} onClick={() => setPage("diagnostics")}>Live diagnostics</button>
-      </nav><div className="scope"><span>Inspection session</span><code>{session.instance_id}</code>
-        <button className="secondary" onClick={logout}>Disconnect</button></div>
+        {session.kind === "inspection" && <>
+          <button aria-current={page === "overview" ? "page" : undefined} onClick={() => setPage("overview")}>Instance overview</button>
+          <button aria-current={page === "diagnostics" ? "page" : undefined} onClick={() => setPage("diagnostics")}>Live diagnostics</button>
+        </>}
+        {session.kind === "operator" && <button aria-current="page">Runtime management</button>}
+        {session.kind === "lifecycle" && <button aria-current="page">Persona selection</button>}
+      </nav><div className="scope"><span>{session.kind === "operator" ? "Local operator" :
+          session.kind === "lifecycle" ? "Application lifecycle" : "Inspection"} session</span>
+        <code>{session.instance_id ?? "Configured local deployment"}</code>
+        <button className="secondary" onClick={logout}>Disconnect / change authority</button></div>
     </aside>
-    <main className="workspace">{page === "overview" ?
-      <Overview session={session} onDenied={onDenied}/> :
+    <main className="workspace">{session.kind === "operator" ? <RuntimeManagement onDenied={onDenied}/> :
+      session.kind === "lifecycle" ? <LifecycleManagement session={session} onSession={onSession} onDenied={onDenied}/> :
+      page === "overview" ? <Overview session={session} onDenied={onDenied}/> :
       <Diagnostics session={session} feedRef={feed} onDenied={onDenied}/>}</main>
   </div>;
 }
 function App() {
   const [session, setSession] = useState<Session | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState("");
   // Stable callbacks avoid recreating the stream on every incoming page.
   const onDenied = useRef(() => {
-    setSession(null); setNotice("Inspection authorization ended. Display cleared.");
+    setSession(null); setNotice("Authorization ended. Display cleared.");
   }).current;
+  useEffect(() => {
+    let alive = true;
+    const controller = new AbortController();
+    request<unknown>("/session", {signal: controller.signal}).then(value => {
+      if (alive && isSession(value)) setSession(value);
+    }).catch(() => { /* Reauthenticate without making an owner change. */ })
+      .finally(() => { if (alive) setBusy(false); });
+    return () => { alive = false; controller.abort(); };
+  }, []);
   async function logout() {
     setSession(null); setBusy(true); setNotice("");
     try { await request<void>("/logout", {method: "POST", body: "{}"}); }
     catch { setNotice("Local display cleared; server logout could not be confirmed."); }
     finally { setBusy(false); }
   }
-  return session ? <Dashboard session={session} logout={logout} onDenied={onDenied}/> :
+  return session ? <Dashboard session={session} logout={logout} onDenied={onDenied} onSession={setSession}/> :
     <>{notice && <p className="global-notice" role="alert">{notice}</p>}
       <Login onLogin={s => {setNotice(""); setSession(s);}} busy={busy} onBusy={setBusy}/></>;
 }

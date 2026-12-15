@@ -39,13 +39,13 @@ class Contract(BaseModel):
 
 
 class Login(Contract):
-    kind: Literal["inspection", "application"]
+    kind: Literal["inspection", "application", "operator", "lifecycle"]
     credential: SecretStr = Field(min_length=43, max_length=47)
 
 
 class SessionView(Contract):
-    kind: Literal["inspection", "application"]
-    instance_id: UUID
+    kind: Literal["inspection", "application", "operator", "lifecycle"]
+    instance_id: UUID | None
 
 
 class InstanceView(Contract):
@@ -128,6 +128,7 @@ class _Session:
     credential: str = field(repr=False)
     expires: float
     nonce: str = field(repr=False)
+    instance_id: UUID | None = None
 
 
 class _Sessions:
@@ -148,7 +149,7 @@ class _Sessions:
             return None
         return hashlib.sha256(token.encode("ascii")).hexdigest()
 
-    def create(self, kind, credential, previous):
+    def create(self, kind, credential, previous, instance_id=None):
         token = secrets.token_urlsafe(32)
         with self._lock:
             self._prune()
@@ -156,7 +157,7 @@ class _Sessions:
             if len(self._items) >= MAX_SESSIONS:
                 raise HTTPException(503, "SESSION_CAPACITY")
             self._items[self._key(token)] = _Session(
-                kind, credential, monotonic() + SESSION_SECONDS, secrets.token_hex(32))
+                kind, credential, monotonic() + SESSION_SECONDS, secrets.token_hex(32), instance_id)
         return token
 
     def get(self, token):
@@ -167,19 +168,35 @@ class _Sessions:
             raise HTTPException(401, "SESSION_REQUIRED")
         return session
 
+    def adopt_successor(self, token, source, credential, instance_id):
+        # A concurrent logout/relogin must not restore a removed browser handle.
+        # Keep the existing browser lifetime; invalidate all source previews.
+        with self._lock:
+            self._prune()
+            key = self._key(token)
+            if self._items.get(key) is not source:
+                return False
+            self._items[key] = _Session(source.kind, credential, source.expires,
+                                        secrets.token_hex(32), instance_id)
+            return True
+
     def remove(self, token):
         with self._lock:
             self._items.pop(self._key(token), None)
 
 
-def create_admin_api(*, dsn: str, directory, instance_id: UUID, port: int = 8765,
-                     dashboard_dir: Path | None = None) -> FastAPI:
+def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int = 8765,
+                     dashboard_dir: Path | None = None,
+                     runtime_controller=None, operator_digest: bytes | None = None) -> FastAPI:
     """Trusted host configuration only. Serve on 127.0.0.1, one process, no proxy.
 
     No issuance routes, no CLI parsing, no global configuration authority.
     Runtime command requests still go through the existing same-UID socket.
     """
-    if type(instance_id) is not UUID or type(port) is not int or not 1 <= port <= 65535:
+    if ((type(instance_id) is not UUID and not (instance_id is None and runtime_controller is not None))
+            or type(port) is not int or not 1 <= port <= 65535
+            or ((runtime_controller is None) != (operator_digest is None))
+            or (operator_digest is not None and (type(operator_digest) is not bytes or len(operator_digest) != 32))):
         raise ValueError("invalid trusted admin API configuration")
     host = f"127.0.0.1:{port}"
     origin = f"http://{host}"
@@ -247,7 +264,39 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID, port: int = 8765
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         return response
 
+    def owner_request(credential, payload):
+        try:
+            result = application_request(directory, credential, payload, timeout=30)
+        except (OSError, LocalUnavailable, ValueError):
+            raise HTTPException(503, "ADMIN_UNAVAILABLE") from None
+        if result.get("type") == "error":
+            code = result.get("code")
+            status = {"NOT_AUTHORIZED": 403, "CONFLICT": 409, "STALE": 409,
+                      "STALE_EVIDENCE": 409, "INVALID_REQUEST": 422}.get(code, 503)
+            raise HTTPException(status, {
+                403: "NOT_AUTHORIZED", 409: "CONFLICT", 422: "INVALID_REQUEST",
+                503: "ADMIN_UNAVAILABLE"}[status])
+        return result
+
+    def lifecycle_list(credential, expected_instance, after=None):
+        from .admin_lifecycle_http import LifecycleList
+        result = LifecycleList.model_validate(owner_request(credential, {
+            "action": "lifecycle_list", "limit": 50,
+            "after_instance": str(after) if after is not None else None}))
+        if result.instance_id != expected_instance:
+            raise HTTPException(403, "NOT_AUTHORIZED")
+        return result
+
     def authenticate(kind, credential):
+        if kind == "operator":
+            if (operator_digest is None or not SESSION_TOKEN.fullmatch(credential)
+                    or not hmac.compare_digest(hashlib.sha256(credential.encode("ascii")).digest(), operator_digest)):
+                raise HTTPException(403, "NOT_AUTHORIZED")
+            return None
+        if instance_id is None or not dsn:
+            raise HTTPException(503, "INSPECTION_NOT_CONFIGURED")
+        if kind == "lifecycle":
+            return lifecycle_list(credential, instance_id)
         try:
             with _connect(dsn) as conn:
                 if kind == "inspection":
@@ -282,18 +331,7 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID, port: int = 8765
         # Precheck configured scope using actual application identity. The
         # application host reauthenticates and owner fences again at commit.
         authenticate("application", session.credential)
-        try:
-            result = application_request(directory, session.credential, payload, timeout=30)
-        except (OSError, LocalUnavailable, ValueError):
-            raise HTTPException(503, "ADMIN_UNAVAILABLE") from None
-        if result.get("type") == "error":
-            code = result.get("code")
-            status = {"NOT_AUTHORIZED": 403, "CONFLICT": 409, "STALE": 409,
-                      "STALE_EVIDENCE": 409, "INVALID_REQUEST": 422}.get(code, 503)
-            raise HTTPException(status, {
-                403: "NOT_AUTHORIZED", 409: "CONFLICT", 422: "INVALID_REQUEST",
-                503: "ADMIN_UNAVAILABLE"}[status])
-        return result
+        return owner_request(session.credential, payload)
 
     def receipt(result, request_id):
         # The owner may return only the status for a not-yet-approved request.
@@ -311,11 +349,21 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID, port: int = 8765
     def login(body: Login, request: Request, response: Response):
         credential = body.credential.get_secret_value()
         authenticate(body.kind, credential)
-        token = sessions.create(body.kind, credential, request.cookies.get(COOKIE))
+        token = sessions.create(body.kind, "" if body.kind == "operator" else credential,
+                                request.cookies.get(COOKIE), None if body.kind == "operator" else instance_id)
         # HTTP loopback only; Secure is intentionally not set on this HTTP origin.
         # Session cookie (no Expires/Max-Age), not the original owner bearer.
         response.set_cookie(COOKIE, token, httponly=True, samesite="strict", path=PREFIX)
-        return SessionView(kind=body.kind, instance_id=instance_id)
+        return SessionView(kind=body.kind, instance_id=None if body.kind == "operator" else instance_id)
+
+    @app.get(PREFIX + "/session", response_model=SessionView)
+    def current_session(request: Request):
+        session = sessions.get(request.cookies.get(COOKIE))
+        if session.kind == "lifecycle":
+            lifecycle_list(session.credential, session.instance_id)
+        elif session.kind != "operator":
+            authenticate(session.kind, session.credential)
+        return SessionView(kind=session.kind, instance_id=session.instance_id)
 
     @app.post(PREFIX + "/logout", status_code=204)
     def logout(request: Request, response: Response):
@@ -394,8 +442,107 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID, port: int = 8765
         def dashboard_unavailable():
             return error(503, "DASHBOARD_NOT_BUILT")
 
+    # Separate application lifecycle ingress. Do not use the foreground-only
+    # rename precheck: the lifecycle owner permits an authenticated RETURN.
+    from .admin_lifecycle_http import (
+        LifecycleList, ListRequest, PreviewRequest, LifecyclePreview,
+        LifecycleReceipt, ApproveRequest as LifecycleApprove,
+        ReceiptRequest as LifecycleReceiptRequest, LifecycleApproval, Successor,
+    )
+
+    def lifecycle_receipt(raw, session, rid):
+        if "successor_credential" in raw:
+            raise HTTPException(503, "INVALID_OWNER_RESPONSE")
+        value = LifecycleReceipt.model_validate(raw)
+        if value.request_id != rid or value.source_instance_id != session.instance_id:
+            raise HTTPException(503, "INVALID_OWNER_RESPONSE")
+        return value
+
+    @app.post(PREFIX + "/lifecycle/list", response_model=LifecycleList)
+    def list_lifecycle(body: ListRequest, request: Request):
+        session = session_for(request, "lifecycle")
+        return lifecycle_list(session.credential, session.instance_id, body.after_instance)
+
+    @app.post(PREFIX + "/lifecycle/preview", response_model=LifecyclePreview | LifecycleReceipt)
+    def lifecycle_preview(body: PreviewRequest, request: Request):
+        session = session_for(request, "lifecycle")
+        raw = owner_request(session.credential, {"action": "lifecycle_preview",
+                                                **body.model_dump(mode="json")})
+        if raw.get("type") == "lifecycle_receipt":
+            return lifecycle_receipt(raw, session, body.request_id)
+        value = LifecyclePreview.model_validate({
+            **raw, "preview_binding": binding(session, body.request_id, raw["approval_sha256"])})
+        if (value.request_id != body.request_id or value.instance_id != session.instance_id
+                or value.change != body.change or value.generation != body.change.expected_generation):
+            raise HTTPException(503, "INVALID_OWNER_RESPONSE")
+        return value
+
+    @app.post(PREFIX + "/lifecycle/approve", response_model=LifecycleApproval)
+    def lifecycle_approve(body: LifecycleApprove, request: Request):
+        session = session_for(request, "lifecycle")
+        if not body.confirmed:
+            raise HTTPException(403, "CONFIRMATION_REQUIRED")
+        require_binding(session, body)
+        raw = dict(owner_request(session.credential, {"action": "lifecycle_approve",
+            "request_id": str(body.request_id), "approval_sha256": body.approval_sha256}))
+        secret = raw.pop("successor_credential", None)
+        value = lifecycle_receipt(raw, session, body.request_id)
+        change = value.change
+        if (value.status != "COMMITTED" or value.event_id is None or value.approved_at is None
+                or value.instance_id != change.target_instance_id
+                or value.source_generation != change.expected_generation
+                or value.generation != change.expected_generation + (change.action == "SWITCH")
+                or value.presence_revision != change.expected_presence_revision + 1
+                or value.mode != ("BACKGROUND" if change.action == "DEPART" else "FOREGROUND")
+                or value.reconnect_required != (change.action == "SWITCH")):
+            raise HTTPException(503, "INVALID_OWNER_RESPONSE")
+        adopted = False
+        if secret is not None:
+            successor = Successor.model_validate(secret)
+            if (change.action != "SWITCH" or value.replayed or successor.session_id != value.successor_session_id
+                    or successor.conversation_id != value.successor_conversation_id
+                    or successor.expires_at != value.successor_expires_at):
+                raise HTTPException(503, "INVALID_OWNER_RESPONSE")
+            # The owner issued this exact successor in the committed transaction.
+            # The next owner call reauthenticates it. Avoid losing the one-time
+            # bearer to an extra transport failure before adopting it.
+            adopted = sessions.adopt_successor(request.cookies.get(COOKIE), session,
+                                               successor.token.get_secret_value(), value.instance_id)
+        elif change.action == "SWITCH" and not value.replayed:
+            raise HTTPException(503, "INVALID_OWNER_RESPONSE")
+        return LifecycleApproval(receipt=value, successor_adopted=adopted,
+            session_instance_id=value.instance_id if adopted else session.instance_id)
+
+    @app.post(PREFIX + "/lifecycle/receipt", response_model=LifecycleReceipt)
+    def read_lifecycle_receipt(body: LifecycleReceiptRequest, request: Request):
+        session = session_for(request, "lifecycle")
+        require_binding(session, body)
+        return lifecycle_receipt(owner_request(session.credential, {
+            "action": "lifecycle_receipt", "request_id": str(body.request_id)}), session, body.request_id)
+
+    if runtime_controller is not None:
+        from .admin_runtime import ActionRequest, ActionView, HealthView, RuntimeView
+
+        @app.get(PREFIX + "/runtime/status", response_model=RuntimeView)
+        def runtime_status(request: Request):
+            session_for(request, "operator")
+            return runtime_controller.status()
+
+        @app.get(PREFIX + "/runtime/health", response_model=HealthView)
+        def runtime_health(request: Request):
+            session_for(request, "operator")
+            return runtime_controller.health()
+
+        @app.post(PREFIX + "/runtime/action", response_model=ActionView)
+        def runtime_action(body: ActionRequest, request: Request):
+            session_for(request, "operator")
+            if body.confirmed is not True:
+                raise HTTPException(403, "CONFIRMATION_REQUIRED")
+            return runtime_controller.execute(body.action)
+
     from .admin_stream import install_diagnostic_stream
-    install_diagnostic_stream(app, prefix=PREFIX, host=host, origin=origin,
-                              cookie=COOKIE, sessions=sessions,
-                              authenticate=authenticate, dsn=dsn, instance_id=instance_id)
+    if instance_id is not None and dsn:
+        install_diagnostic_stream(app, prefix=PREFIX, host=host, origin=origin,
+                                  cookie=COOKIE, sessions=sessions,
+                                  authenticate=authenticate, dsn=dsn, instance_id=instance_id)
     return app

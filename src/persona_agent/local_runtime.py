@@ -49,11 +49,12 @@ class Settings:
         return cls(dsn,model,mode=="registry",workers)
 
 
-def check_dependencies(settings,*,probe=True):
+def check_dependencies(settings,*,probe=True,env=None):
+    env=os.environ if env is None else env
     from .restore_startup import external_startup_blockers,startup_blockers
     result={"database":"UNAVAILABLE","schema":"NOT_CHECKED","provider":"NOT_CHECKED",
             "restore_startup":"NOT_CHECKED","restore_blockers":[]}
-    external=external_startup_blockers()
+    external=external_startup_blockers(env)
     if external:
         result.update(restore_startup="BLOCKED",restore_blockers=external)
         return result
@@ -71,7 +72,7 @@ def check_dependencies(settings,*,probe=True):
                           AND column_name='review_version')""").fetchone()[0]
             result["schema"]="FEATURE_SENTINELS_PRESENT" if not missing and version else "INCOMPLETE"
             result["missing_features"]=missing+([] if version else ["cognitive_reflections.review_version"])
-            blockers=startup_blockers(conn,full=True)
+            blockers=startup_blockers(conn,env=env,full=True)
             result.update(restore_startup="BLOCKED" if blockers else "PREACTIVATION_READY",
                           restore_blockers=blockers)
             if blockers:
@@ -93,11 +94,11 @@ def check_dependencies(settings,*,probe=True):
             models={item["name"] for item in json.loads(raw)["models"]}
             needed={settings.model}
             if "summary" in settings.workers:
-                needed.add(os.environ.get("SUMMARY_MODEL") or settings.model)
+                needed.add(env.get("SUMMARY_MODEL") or settings.model)
             if "cognition" in settings.workers:
-                needed.add(os.environ.get("COGNITIVE_MODEL") or settings.model)
+                needed.add(env.get("COGNITIVE_MODEL") or settings.model)
             if "goal-evaluation" in settings.workers:
-                needed.add(os.environ.get("OLLAMA_MODEL") or settings.model)
+                needed.add(env.get("OLLAMA_MODEL") or settings.model)
             result["provider"]="MODELS_LISTED" if all(m in models or f"{m}:latest" in models for m in needed) else "MODEL_NOT_LISTED"
         except Exception:
             result["provider"]="UNAVAILABLE"

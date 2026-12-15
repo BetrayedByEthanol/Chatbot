@@ -1,0 +1,99 @@
+"""Local dashboard launcher. Its process lifetime is independent of persona runtime."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import secrets
+import socket
+import sys
+import threading
+import time
+from uuid import UUID
+import webbrowser
+
+from .local_transport import LocalUnavailable
+
+
+def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, terminal):
+    """Trusted local terminal only; no secrets in argv, browser URL or child env."""
+    if not terminal.isatty():
+        raise LocalUnavailable("dashboard launcher requires an interactive trusted terminal")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("invalid dashboard port")
+    import uvicorn
+    from .admin_http import create_admin_api
+    from .admin_runtime import RuntimeController
+
+    controller = RuntimeController(directory, env=env)
+    instance = env.get("PERSONA_INSPECTION_INSTANCE_ID")
+    instance_id = UUID(instance) if instance else None
+    dsn = env.get("PERSONA_INSPECTION_DSN") or env.get("PERSONA_APPLICATION_DSN") or ""
+    bootstrap = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(bootstrap.encode("ascii")).digest()
+    app = create_admin_api(dsn=dsn, directory=controller.directory,
+        instance_id=instance_id, port=port, dashboard_dir=dashboard_dir,
+        runtime_controller=controller, operator_digest=digest)
+    url = f"http://127.0.0.1:{port}/"
+    # Bind before any runtime start or printing a credential. Never open an
+    # already occupied local port as though it belonged to this launcher.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", port))
+        listener.listen(32)
+        config = uvicorn.Config(app, host="127.0.0.1", port=port, workers=1,
+            proxy_headers=False, access_log=False, log_level="warning",
+            ws="websockets", ws_max_size=1024, ws_max_queue=1,
+            timeout_graceful_shutdown=5)
+        server = uvicorn.Server(config)
+        print(f"Dashboard: {url}", file=terminal, flush=True)
+        print("Local operator credential (runtime controls only):", file=terminal)
+        print(bootstrap, file=terminal, flush=True)
+        del bootstrap
+        if start_runtime:
+            result = controller.execute("start")
+            print(f"Runtime start/connect: {result.outcome} ({result.runtime.state})",
+                  file=terminal, flush=True)
+        # Failed startup does not prevent the dashboard from serving health.
+        # Closing browser or server never invokes the runtime stop action.
+        cancelled = threading.Event()
+        if open_browser:
+            def open_when_ready():
+                while not cancelled.wait(.1):
+                    if server.started:
+                        try:
+                            webbrowser.open(url)
+                        except Exception:
+                            pass
+                        return
+            threading.Thread(target=open_when_ready, daemon=True).start()
+        try:
+            server.run(sockets=[listener])
+        finally:
+            cancelled.set()
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Independent loopback persona dashboard")
+    parser.add_argument("--runtime-dir")
+    parser.add_argument("--dashboard-dir", type=Path,
+        default=Path(__file__).resolve().parents[2] / "dashboard" / "dist")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--start-runtime", action="store_true",
+        help="explicitly start or connect to the existing supervisor before serving")
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        return launch(directory=args.runtime_dir, dashboard_dir=args.dashboard_dir,
+            port=args.port, start_runtime=args.start_runtime, open_browser=not args.no_browser,
+            env=os.environ, terminal=sys.stderr)
+    except (OSError, ValueError, LocalUnavailable, ImportError):
+        print("Dashboard unavailable. Check Linux runtime directory, local port, "
+              "trusted configuration, built assets and admin-web dependency.", file=sys.stderr)
+        return 4
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
