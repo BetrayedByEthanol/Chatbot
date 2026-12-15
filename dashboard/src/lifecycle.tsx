@@ -12,7 +12,7 @@ type Change = {action: Action; target_instance_id: string; expected_generation: 
 type Preview = {type: "lifecycle_preview"; request_id: string; change: Change; target_label: string | null;
   expires_at: string; approval_sha256: string; preview_binding: string; credential_delivery: string};
 type Receipt = {type: "lifecycle_receipt"; request_id: string; change: Change;
-  status: "PENDING" | "COMMITTED"; instance_id: string | null; generation: number | null;
+  status: "PENDING" | "COMMITTED" | "EXPIRED"; instance_id: string | null; generation: number | null;
   mode: Mode | null; event_id: string | null; reconnect_required: boolean | null};
 type Approval = {receipt: Receipt; session_instance_id: string | null; successor_adopted: boolean};
 const exact = (p: Preview) => ({request_id: p.request_id, approval_sha256: p.approval_sha256, preview_binding: p.preview_binding});
@@ -106,6 +106,9 @@ export function LifecycleManagement({session, onSession, onDenied}: {
       const result = await post<Receipt>("/lifecycle/receipt", exact(preview));
       if (!mounted.current) return;
       setReceipt(result);
+      if (result.status === "EXPIRED") {
+        setUncertain(true); setMessage("Owner approval expired. Discard and refresh before preparing another.");
+      }
       if (result.status === "COMMITTED") {
         setPreview(null); setSnapshot(null);
         setMessage("Historical committed receipt. Refresh selection or reconnect; receipt is not renewed authority.");
