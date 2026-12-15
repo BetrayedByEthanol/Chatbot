@@ -7,6 +7,7 @@ is a statement of accepted delivery, not proof of user perception.
 import hashlib
 import json
 from uuid import uuid4
+from time import monotonic_ns
 
 import psycopg
 from psycopg.rows import dict_row
@@ -233,13 +234,16 @@ class AuthenticatedTextApplication:
                             reason=DiagnosticReason.REPLAYED if result.replayed else DiagnosticReason.COMPLETED)
                     return {"type":"presence","presence_revision":result.presence_revision}
                 if request.action=="ack":
+                    started=monotonic_ns()
                     result=acknowledge_text_delivery(conn,actor,request.response_id)
                     observed_turn=result.turn_id
                     observe(DiagnosticCode.DELIVERY_ACKNOWLEDGED,response_id=result.response_id,
+                            duration_ms=(monotonic_ns()-started)//1_000_000,
                             reason=DiagnosticReason.REPLAYED if result.replayed else DiagnosticReason.COMPLETED)
                     return {"type":"ack","response_id":str(result.response_id),"replayed":result.replayed}
                 if request.action=="message":
                     _allowed_route(request.text)
+                    started=monotonic_ns()
                     entered=ingest_text(conn,actor,TextInputCommand(
                         conversation_id=identity.conversation_id,instance_id=identity.instance_id,
                         expected_generation=identity.generation,
@@ -249,21 +253,26 @@ class AuthenticatedTextApplication:
                     turn_id=entered.turn_id
                     observed_turn=turn_id
                     observe(DiagnosticCode.TURN_ADMITTED,event_id=entered.event_id,
+                            duration_ms=(monotonic_ns()-started)//1_000_000,
                             reason=DiagnosticReason.REPLAYED if entered.replayed else DiagnosticReason.COMPLETED)
                 else:
                     turn_id=request.turn_id
+                started=monotonic_ns()
                 with conn.transaction():
                     with conn.cursor(row_factory=dict_row) as cur:
                         _scope(cur,identity)
                         item=_turn(cur,identity,turn_id)
                         _allowed_route(item["input_text"])
                 observed_turn=turn_id
-                observe(DiagnosticCode.TURN_VALIDATED,severity=Severity.DEBUG)
+                observe(DiagnosticCode.TURN_VALIDATED,severity=Severity.DEBUG,
+                        duration_ms=(monotonic_ns()-started)//1_000_000)
                 # No credential/session lock or transaction over provider work.
                 span=DiagnosticSpan(self._diagnostics,identity.user_id,identity.instance_id,trace_id,turn_id)
                 reply=respond_to_user_text(conn,actor,turn_id,self._gateway,diagnostic_span=span)
+                started=monotonic_ns()
                 response=_offer(conn,identity,reply)
                 observe(DiagnosticCode.RESPONSE_OFFERED,response_id=reply.response_id,
+                        duration_ms=(monotonic_ns()-started)//1_000_000,
                         reason=DiagnosticReason.REPLAYED if reply.replayed else DiagnosticReason.COMPLETED)
                 return response
         except (PermissionDenied,StaleSelection):
