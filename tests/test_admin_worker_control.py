@@ -321,7 +321,7 @@ def test_real_socket_and_owned_children_restart_disable_enable(live):
     assert not live.children["procedure"]
     change = live.change("memory", "enable")
     assert worker_control(live.directory, change)["outcome"] == "ACCEPTED"
-    eventually(lambda: len(live.children["memory"]) == 3 and row(live.snapshot(), "memory").process_alive")
+    eventually(lambda: len(live.children["memory"]) == 3 and row(live.snapshot(), "memory").process_alive)
     assert text.poll() is None
     assert len(live.children["text"]) == 1
     assert control(live.directory, "status")["state"] == "RUNNING"
