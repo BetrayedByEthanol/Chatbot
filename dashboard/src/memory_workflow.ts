@@ -82,15 +82,15 @@ export function goalForest(rows:Row[]):GoalForest{
   const nodes=new Map<string,GoalNode>();
   function issue(row:Row):EdgeIssue|null{
     const seen=new Set<string>();
+    const path:Row[]=[];
     let cur:Row=row;
     let distance=0;
     for(;;){
       if(seen.has(cur.id))return "CYCLE";
-      seen.add(cur.id);
+      seen.add(cur.id);path.push(cur);
       const parent=cur.metadata.parent_goal_id;
       if(parent===null){
-        const depth=row.metadata.depth;
-        return depth===String(distance)?null:"INVALID_EDGE";
+        return path.every((r,i)=>r.metadata.depth===String(distance-i))?null:"INVALID_EDGE";
       }
       if(typeof parent!=="string"||!parent)return "INVALID_EDGE";
       if(cur.metadata.parent_present===false)return "UNAVAILABLE_EDGE";
