@@ -39,7 +39,7 @@ export type ProbeInput = {expected_revision: string; instance_id: string; profil
   workload: Workload | null; structured: boolean};
 export type ProbePreview = {plan: ProbeInput & {request_id: string}; preview_binding: string};
 export type ProbeResult = {probe_id: string; registry_revision: number; profile_id: string | null;
-  workload: Workload | null; capability: Capability; outcome: string; duration_ms: number | null};
+  workload: Workload | null; capability: Capability; outcome: string; reason: string; duration_ms: number | null};
 
 export function orderedMove(ids: string[], id: string, delta: -1 | 1): string[] {
   const index = ids.indexOf(id);
