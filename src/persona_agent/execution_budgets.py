@@ -302,7 +302,7 @@ def reserve_live_dispatch(cur, snapshot, *, user_id, instance_id, dispatch_id,
                  "CONFIGURED" if bound is not None else "ESTIMATED", dispatch_id))
 
 
-def window_projection(cur, uid, rule, now, *, instance_id=None, scope_complete=True):
+def window_projection(cur, uid, rule, now, *, instance_id=None, scope_complete=False):
     """The same admission window/accounting math, for authorized read views.
 
     An instance-only inspection must pass scope_complete=False for shared
