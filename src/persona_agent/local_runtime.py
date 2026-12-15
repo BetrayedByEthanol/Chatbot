@@ -211,14 +211,14 @@ class Supervisor:
         for role in self.settings.workers:
             alive=self._alive(role)
             if role in self.worker_drains:
-                if not alive:
-                    # Only an observed exit permits a replacement. A timed-out
-                    # restart remains disabled even after the old child exits.
-                    del self.worker_drains[role]
-                    self._worker_changed(role)
-                elif now>=self.worker_drains[role] and role not in self.worker_drain_timeouts:
+                if now>=self.worker_drains[role] and role not in self.worker_drain_timeouts:
+                    # The deadline is for an observed exit, not an inferred
+                    # historical exit time. Never start a late replacement.
                     self.worker_enabled.discard(role)
                     self.worker_drain_timeouts.add(role)
+                    self._worker_changed(role)
+                if not alive:
+                    del self.worker_drains[role]
                     self._worker_changed(role)
                 if alive:
                     continue
