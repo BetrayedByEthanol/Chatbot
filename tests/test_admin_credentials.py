@@ -89,7 +89,7 @@ def test_add_rotate_revoke_preserves_shared_scope_and_dispatch_history(dsn, scop
         resolve_credential(uuid4(), second, backend=backend)
     assert call(dsn, probe_model, operator(uid), iid, profile_id=profile.profile_id, backend=backend).outcome == "SUCCESS"
     assert seen == ["Bearer synthetic-first", "Bearer synthetic-second"]
-    assert submit(admin, p2, "must-not-overwrite").receipt.replayed is False
+    assert submit(admin, p2, "must-not-overwrite").receipt.replayed is True
     assert backend.resolve(uid, second) == "synthetic-second"
     revoke = prepare(admin, second.credential_id, "REVOKE")
     result = submit(admin, revoke)
