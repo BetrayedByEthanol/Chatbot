@@ -1,0 +1,24 @@
+name: ADM dashboard build and contracts
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dashboard dependencies
+        run: npm install --no-audit --no-fund
+      - name: Test cursor and bounded display contracts
+        run: npm test
+      - name: Typecheck and build production assets
+        run: npm run build
