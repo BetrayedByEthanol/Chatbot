@@ -4,16 +4,18 @@ Only the existing local_runtime CLI owns start/drain/restart and child
 processes. Browser requests cannot supply arguments, paths, PIDs or env.
 """
 from pathlib import Path
+from datetime import datetime, timezone
 import os
 import subprocess
+import stat
 import sys
 from threading import Lock
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from .local_runtime import Settings, SCHEMA_TABLES, _lock, check_dependencies, service_environment
-from .local_transport import LocalUnavailable, control, runtime_directory
+from .local_runtime import Settings, SCHEMA_TABLES, _lock, _ready, check_dependencies, service_environment
+from .local_transport import CONTROL_SOCKET, LocalUnavailable, control, runtime_directory
 from .local_worker import WORKERS
 
 RuntimeAction = Literal["start", "stop", "restart"]
@@ -38,6 +40,9 @@ class Dependencies(Contract):
 class RuntimeView(Contract):
     state: Literal["RUNNING", "DRAINING", "STOPPED", "UNAVAILABLE"]
     application: Literal["LISTENING", "DRAINING", "NOT_RUNNING", "UNKNOWN"]
+    control_socket: Literal["REACHABLE", "ABSENT", "STALE", "UNAVAILABLE", "UNSAFE"]
+    owner_lock: Literal["HELD", "FREE", "UNKNOWN"]
+    observed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     active_requests: int | None = None
     uptime_seconds: int | None = None
     workers: dict[str, Literal["PROCESS_ALIVE", "NOT_RUNNING", "SPAWN_FAILED", "RESTART_LIMIT"]] = Field(default_factory=dict)
@@ -49,6 +54,8 @@ class RuntimeView(Contract):
 class HealthView(Contract):
     configuration: Literal["VALID", "INVALID"]
     dependencies: Dependencies
+    observed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    inference_probe: Literal["NOT_RUN"] = "NOT_RUN"
 
 
 class ActionRequest(Contract):
@@ -122,21 +129,38 @@ class RuntimeController:
         except (OSError, ValueError, LocalUnavailable):
             # A missing socket alone cannot prove stopped: workers may retain
             # the ownership lock or the supervisor may still be starting.
+            endpoint = "UNAVAILABLE"
             try:
                 directory = runtime_directory(self.directory)
+                try:
+                    info = (directory / CONTROL_SOCKET).lstat()
+                except FileNotFoundError:
+                    endpoint = "ABSENT"
+                else:
+                    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                        return RuntimeView(state="UNAVAILABLE", application="UNKNOWN",
+                            control_socket="UNSAFE", owner_lock="UNKNOWN", **common)
+                    endpoint = "STALE"
                 fd = _lock(directory)
+            except BlockingIOError:
+                return RuntimeView(state="UNAVAILABLE", application="UNKNOWN",
+                    control_socket="UNAVAILABLE", owner_lock="HELD", **common)
             except (OSError, LocalUnavailable, ValueError):
-                return RuntimeView(state="UNAVAILABLE", application="UNKNOWN", **common)
+                return RuntimeView(state="UNAVAILABLE", application="UNKNOWN",
+                    control_socket="UNAVAILABLE", owner_lock="UNKNOWN", **common)
             else:
                 os.close(fd)
-                return RuntimeView(state="STOPPED", application="NOT_RUNNING", **common)
+                return RuntimeView(state="STOPPED", application="NOT_RUNNING",
+                    control_socket=endpoint, owner_lock="FREE", **common)
         if raw.get("type") != "runtime_status" or raw.get("state") not in ("RUNNING", "DRAINING"):
-            return RuntimeView(state="UNAVAILABLE", application="UNKNOWN", **common)
+            return RuntimeView(state="UNAVAILABLE", application="UNKNOWN",
+                control_socket="UNAVAILABLE", owner_lock="UNKNOWN", **common)
         workers = raw.get("workers")
         workers = {k: v for k, v in workers.items() if k in WORKERS
                    and isinstance(v, str) and v in WORKER_STATES} if isinstance(workers, dict) else {}
         state = raw["state"]
         return RuntimeView(state=state, application="LISTENING" if state == "RUNNING" else "DRAINING",
+            control_socket="REACHABLE", owner_lock="HELD",
             active_requests=_nonnegative(raw.get("active_requests")),
             uptime_seconds=_nonnegative(raw.get("uptime_seconds")),
             workers=workers, startup_dependencies=_dependencies(raw.get("startup_dependencies")), **common)
@@ -159,10 +183,17 @@ class RuntimeController:
             if before.state == "UNAVAILABLE" or (
                     action in ("start", "restart") and before.configuration != "VALID"):
                 return ActionView(action=action, outcome="BLOCKED", runtime=before)
-            if action == "start" and before.state == "RUNNING" or action == "stop" and before.state == "STOPPED":
+            if ((action == "start" and before.state == "RUNNING") or
+                    (action == "stop" and before.state == "STOPPED")):
                 return ActionView(action=action, outcome="COMPLETED", runtime=before)
             if before.state == "DRAINING" and action in ("start", "restart"):
                 return ActionView(action=action, outcome="BLOCKED", runtime=before)
+            if action == "restart" and before.state == "RUNNING":
+                # Avoid draining a live runtime when the trusted restart configuration
+                # already fails its existing startup checks. The CLI repeats checks.
+                settings = self._settings()
+                if settings is None or not _ready(check_dependencies(settings)):
+                    return ActionView(action=action, outcome="BLOCKED", runtime=before)
             try:
                 # The CLI delegates stop to the same-UID control socket and
                 # starts detached under the existing owner lock. No --force.
