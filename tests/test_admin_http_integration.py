@@ -3,6 +3,9 @@ import json
 from uuid import uuid4
 
 import pytest
+
+pytest.importorskip("psycopg")
+
 from fastapi.testclient import TestClient
 
 from persona_agent import admin_http as api
