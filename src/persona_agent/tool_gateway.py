@@ -17,6 +17,8 @@ from psycopg import Connection
 from psycopg.rows import dict_row
 
 from .contracts import TrustedActor
+from .diagnostics import (DiagnosticSpan,DiagnosticCode,DiagnosticDomain,DiagnosticRoute,
+    DiagnosticOutcome,DiagnosticReason,ContextCategory,ProcessingDecision)
 from .conversation import (
     _event, _require_actor, _selection, acknowledge_text_delivery,
     commit_text_response, lookup_response, prepare_direct_tool_context,
@@ -532,7 +534,7 @@ def _await_result(connection,actor,tool_id,seconds:float) -> _ToolOutcome | None
 
 def respond_to_text_analysis(
     connection: Connection, actor: TrustedActor, command: SlowTextToolCommand,
-    *, await_seconds: float=0.05,
+    *, await_seconds: float=0.05, diagnostic_span: DiagnosticSpan | None=None,
 ) -> TextResponseResult:
     """Bounded synchronous wait; persist a concise defer notice if still running.
 
@@ -555,8 +557,23 @@ def respond_to_text_analysis(
     context=prepare_direct_tool_context(connection,actor,command.turn_id)
     from dataclasses import replace
     context=replace(context,raw_context_fence=RawContextFence((command.turn_id,),True))
+    span=(diagnostic_span if type(diagnostic_span) is DiagnosticSpan
+          and diagnostic_span.matches(actor.user_id,context.instance_id,command.turn_id) else None)
+    started=time.monotonic_ns() if span is not None else None
     tool=schedule_text_analysis(connection,actor,command)
+    if span is not None:
+        span.observe(DiagnosticDomain.TOOL,DiagnosticCode.OPERATION_ADMITTED,
+            route=DiagnosticRoute.TEXT_ANALYSIS,operation_id=tool.operation_id,
+            duration_ms=(time.monotonic_ns()-started)//1_000_000)
+    started=time.monotonic_ns() if span is not None else None
     result=_await_result(connection,actor,tool.tool_call_id,await_seconds)
+    if span is not None:
+        span.observe(DiagnosticDomain.TOOL,DiagnosticCode.DECISION,
+            route=DiagnosticRoute.TEXT_ANALYSIS,context_category=ContextCategory.CAPABILITY,
+            processing_decision=ProcessingDecision.SELECTED,operation_id=tool.operation_id,
+            outcome=DiagnosticOutcome.SUCCESS if result is not None else DiagnosticOutcome.DEFERRED,
+            reason=DiagnosticReason.COMPLETED if result is not None else DiagnosticReason.NOT_REQUIRED,
+            duration_ms=(time.monotonic_ns()-started)//1_000_000)
     if result is not None:
         reply=ModelReply(model_id=_DIRECT_MODEL,text=result.text)
     else:
