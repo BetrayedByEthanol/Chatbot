@@ -141,9 +141,14 @@ function ProbePanel({inventory,scopes,busy:parentBusy}: {inventory:Inventory; sc
     const p=preview;
     setPreview(null);setResult(null);
     void run(async()=>{
-      const value=await post<ProbeResult>("/models/probes/run",{...p,confirmed:true});
-      if(value.probe_id!==p.plan.request_id)throw new Error("probe identity mismatch");
-      if(alive.current)setResult(value);
+      try {
+        const value=await post<ProbeResult>("/models/probes/run",{...p,confirmed:true});
+        if(value.probe_id!==p.plan.request_id)throw new Error("probe identity mismatch");
+        if(alive.current)setResult(value);
+      } catch {
+        if(alive.current)setMessage("Outcome unknown or request denied. Inspect probe "+p.plan.request_id+
+          " in existing dispatch diagnostics before any new probe. No automatic retry.");
+      }
     });
   }
   const bounded=Number.isInteger(chars)&&chars>=1&&chars<=1000000&&Number.isInteger(tokens)&&tokens>=1&&tokens<=8192;
@@ -169,6 +174,8 @@ function ProbePanel({inventory,scopes,busy:parentBusy}: {inventory:Inventory; sc
     <p className="muted">One bounded synthetic inference, possibly billable. No user text, private conversation data or automatic retry. A direct profile test is not workload authorization.</p>
     <button disabled={locked} onClick={prepareProbe}>Preview synthetic probe</button>
     {preview&&<div className="confirmation"><p>Target: {preview.plan.profile_id??preview.plan.workload} · instance {preview.plan.instance_id} · revision {preview.plan.expected_revision} · {preview.plan.structured?"structured":"text"}.</p>
+      <p>Reviewed candidates: {preview.plan.reviewed_profile_ids.map(id=>inventory.spec.profiles.find(p=>p.profile_id===id)?.model??id).join(", ")||"None eligible"}.</p>
+      {preview.plan.cloud_possible&&<p className="warning">This confirmation may send the fixed synthetic probe to the approved OpenAI endpoint and incur a charge.</p>}
       <p>Confirm one provider invocation at most, with up to 128 output tokens and the existing owner budget/capacity checks.</p>
       <button disabled={parentBusy||busy} onClick={invoke}>Confirm potentially billable probe</button>
       <button className="secondary" disabled={busy} onClick={()=>setPreview(null)}>Discard preview</button></div>}
