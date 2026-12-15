@@ -537,6 +537,7 @@ class PreparationRange(Contract):
 
 class StageEvent(Contract):
     event_id: UUID
+    stream_sequence: str
     recorded_at: datetime
     previous_stage: str | None
     stage: str | None
@@ -580,12 +581,13 @@ def read_alignment(connection,token,instance_id,request:AlignmentRequest):
                 WHERE b.user_id=%s AND b.instance_id=%s AND b.background_epoch=%s
                 ORDER BY b.conversation_id LIMIT 33""",scope)
             ranges=cur.fetchall()
-            cur.execute("""SELECT event_id,recorded_at,payload->'previous_stage' AS previous_stage,
+            cur.execute("""SELECT event_id,stream_sequence,recorded_at,payload->'previous_stage' AS previous_stage,
                 payload->'stage' AS stage,payload->'reason' AS reason
                 FROM events WHERE user_id=%s AND instance_id=%s
-                AND event_type='background.preparation.stage_changed.v1'
+                AND event_type='background.preparation.stage_changed.v1' AND stream_id=%s
                 AND payload->>'background_epoch'=%s
-                ORDER BY recorded_at DESC,event_id DESC LIMIT 33""",(*scope[:2],str(epoch)))
+                ORDER BY stream_sequence DESC LIMIT 33""",(*scope[:2],
+                    uuid5(NAMESPACE_URL,f"persona-agent/background-preparation/{scope[1]}"),str(epoch)))
             stage_rows=cur.fetchall()
             require_historical_read_fence(cur,*scope[:2],fence)
         except (StaleConversation,VersionConflict):
@@ -607,7 +609,7 @@ def read_alignment(connection,token,instance_id,request:AlignmentRequest):
             conversations=[PreparationRange(**stringify(r,{"target_sequence","critical_scan_sequence",
                 "summary_watermark","cognitive_watermark","critical_committed_watermark"})) for r in ranges[:32]],
             conversations_truncated=len(ranges)>32,
-            stages=[StageEvent(event_id=r["event_id"],recorded_at=r["recorded_at"],
+            stages=[StageEvent(event_id=r["event_id"],stream_sequence=str(r["stream_sequence"]),recorded_at=r["recorded_at"],
                 previous_stage=_mode(r["previous_stage"],stages),stage=_mode(r["stage"],stages),
                 reason=_mode(r["reason"],reasons)) for r in reversed(stage_rows[:32])],
             stages_truncated=len(stage_rows)>32)
