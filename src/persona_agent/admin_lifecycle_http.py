@@ -3,7 +3,8 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, field_validator
+import re
 
 from .lifecycle_admin_contracts import LifecycleChange
 
@@ -11,7 +12,7 @@ HEX = r"^[0-9a-f]{64}$"
 
 
 class Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
 class PersonaRow(Contract):
@@ -92,7 +93,15 @@ class LifecycleReceipt(Contract):
 
 
 class Successor(Contract):
-    token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    token: SecretStr
+
+    @field_validator("token")
+    @classmethod
+    def valid_token(cls, value):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", value.get_secret_value()):
+            raise ValueError("invalid successor credential")
+        return value
+
     session_id: UUID
     conversation_id: UUID
     expires_at: datetime
