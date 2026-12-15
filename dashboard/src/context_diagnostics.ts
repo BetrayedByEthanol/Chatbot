@@ -22,7 +22,7 @@ export type Dispatch = {
   invocation_duration_ms:string|null;soft_limit_findings:number;
 };
 export type Evidence = {kind:string;source_id:string;source_type:"USER_MEMORY"|"EPISODE"|null;
-  response_id:string|null;source_turn_id:string|null;delivery_turn_id:string|null;operation_id:string|null;
+  response_id:string|null;source_turn_id:string|null;context_turn_id:string|null;delivery_turn_id:string|null;operation_id:string|null;
   recorded_at:string;relation:"COMMITTED_CONTEXT"|"RESPONSE_LINEAGE"|"ACKNOWLEDGED_FOLLOWUP"|"ASSOCIATED_ONLY";
   trace_id:string|null;attempt:number|null};
 export type ContextView = {instance_id:string;turn_id:string;response_id:string|null;observed_at:string;
