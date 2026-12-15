@@ -15,6 +15,7 @@ from .model_registry_contracts import (
 from .model_registry import read_registry,_scope,_event,REGISTRY_OPERATOR
 from .model_admission import lock_registry,profile_available,insert_dispatch,finish_dispatch
 from .registered_model_gateway import _build_gateway,with_usage_observer
+from .model_gateway import StructuredModelFailure, ModelGatewayFailureCode
 from .inference_usage import InferenceUsage
 from .budget_contracts import BudgetUnavailable
 from .context_accounting import context_allocation
@@ -38,6 +39,10 @@ class ProbeResult(Contract):
     capability: ModelCapability = ModelCapability.TEXT
     outcome: Literal["SUCCESS","FAILED","UNAVAILABLE","STALE"]
     duration_ms: int | None = None
+    reason: Literal["COMPLETED","STALE_REGISTRY","NO_POLICY","DISABLED","PROVIDER_DISABLED",
+        "PROFILE_DISABLED","WORKLOAD_DENIED","CAPABILITY_MISSING","DATA_DENIED","PERSONA_RESTRICTED",
+        "CONTEXT_LIMIT","OUTPUT_LIMIT","UNSUPPORTED","PROFILE_UNAVAILABLE","CREDENTIAL_OR_GATEWAY_UNAVAILABLE",
+        "CAPACITY","BUDGET","TIMEOUT","INVALID_PROVIDER_RESPONSE","GENERATION_LIMIT","INVOCATION_FAILED","UNKNOWN"] = "UNKNOWN"
 
 
 def _audit(connection,actor,instance_id,result,*,started=False,profile=None,plan=None):
@@ -85,11 +90,13 @@ def _audit(connection,actor,instance_id,result,*,started=False,profile=None,plan
                        "workload":result.workload.value if result.workload else None,
                        "capability":result.capability.value,
                        "outcome":"ADMITTED" if started else result.outcome,
-                       "duration_ms":None if started else result.duration_ms})
+                       "duration_ms":None if started else result.duration_ms,
+                       "reason":None if started else result.reason})
         return "ADMITTED" if started else "RECORDED"
 
 
-def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,structured=False,env=None,backend=None):
+def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,structured=False,env=None,backend=None,
+                expected_revision=None,probe_id=None):
     """Only trusted platform provisioning may cause this explicit call.
 
     No caller prompt, credentials, URL or model selection supplied by a user
@@ -109,7 +116,15 @@ def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,str
     capability=ModelCapability.STRUCTURED if structured else ModelCapability.TEXT
     messages=STRUCTURED_MESSAGES if structured else PROBE_MESSAGES
     snapshot=read_registry(connection,actor,instance_id)
-    probe_id=uuid4()
+    if probe_id is not None and type(probe_id) is not UUID:
+        raise ValueError("invalid probe id")
+    probe_id=probe_id or uuid4()
+    if expected_revision is not None:
+        if type(expected_revision) is not int or expected_revision<0:
+            raise ValueError("invalid probe revision")
+        if expected_revision!=snapshot.revision:
+            return ProbeResult(probe_id=probe_id,registry_revision=snapshot.revision,
+                profile_id=profile_id,workload=workload,capability=capability,outcome="STALE",reason="STALE_REGISTRY")
     plan=None
     if workload is not None:
         plan=plan_route(snapshot,RouteRequest(instance_id=instance_id,workload=workload,
@@ -120,32 +135,46 @@ def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,str
         eligible=(profile_id,)
     selected=None
     gateway=None
+    reason=plan.reason.value if plan is not None and not eligible else "PROFILE_UNAVAILABLE"
     for pid in eligible:
         p=next((x for x in snapshot.spec.profiles if x.profile_id==pid),None)
-        if p is None or not p.enabled or capability not in p.capabilities or DataClass.SYNTHETIC not in p.allowed_data:
+        if p is None:
+            reason="PROFILE_UNAVAILABLE"
+            continue
+        if not p.enabled:
+            reason="PROFILE_DISABLED"
+            continue
+        if capability not in p.capabilities:
+            reason="CAPABILITY_MISSING"
+            continue
+        if DataClass.SYNTHETIC not in p.allowed_data:
+            reason="DATA_DENIED"
             continue
         provider=next(x for x in snapshot.spec.providers if x.provider_id==p.provider_id)
         if not provider.enabled or (provider.credential and
                 provider.credential.credential_id in snapshot.spec.revoked_credentials):
+            reason="PROVIDER_DISABLED"
             continue
         try:
             gateway=_build_gateway(actor.user_id,provider,p,env=env,probe=True,backend=backend)
         except ModelUnavailable:
             # Fallback only before any provider dispatch; a policy explicitly
             # orders eligible synthetic candidates. Never retry a failed call.
+            reason="CREDENTIAL_OR_GATEWAY_UNAVAILABLE"
             continue
         selected=pid
         break
     base=dict(probe_id=probe_id,registry_revision=snapshot.revision,
               profile_id=selected if selected is not None else profile_id,workload=workload,capability=capability)
     if gateway is None:
-        result=ProbeResult(**base,outcome="UNAVAILABLE")
+        result=ProbeResult(**base,outcome="UNAVAILABLE",reason=reason)
         _audit(connection,actor,instance_id,result)
         return result
     provisional=ProbeResult(**base,outcome="UNAVAILABLE")
     admission=_audit(connection,actor,instance_id,provisional,started=True,profile=p,plan=plan)
     if admission!="ADMITTED":
-        result=ProbeResult(**base,outcome="STALE" if admission=="STALE" else "UNAVAILABLE")
+        result=ProbeResult(**base,outcome="STALE" if admission=="STALE" else "UNAVAILABLE",
+                           reason="STALE_REGISTRY" if admission=="STALE" else admission)
         _audit(connection,actor,instance_id,result)
         return result
     observed=[]
@@ -159,16 +188,28 @@ def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,str
                 max_tokens=min(p.max_output_tokens,128))
             value=json.loads(reply.text)
             if type(value) is not dict or set(value)!={"ok"} or value["ok"] is not True:
-                raise ModelUnavailable("structured probe did not satisfy schema")
+                raise StructuredModelFailure(ModelGatewayFailureCode.INVALID_PROVIDER_RESPONSE,
+                                             "structured probe did not satisfy schema")
         else:
             gateway.generate(messages)
         outcome="SUCCESS"
-    except (ModelUnavailable,ValueError,TypeError):
+        reason="COMPLETED"
+    except (ModelUnavailable,ValueError,TypeError,TimeoutError) as exc:
         outcome="FAILED"
+        # Only exact existing sanitized timeout text, never arbitrary error
+        # strings or raw response payloads. Timeout does not prove remote stop.
+        if isinstance(exc,TimeoutError) or (isinstance(exc,ModelUnavailable) and
+                str(exc)=="model gateway request failed (timeout)"):
+            reason="TIMEOUT"
+        elif isinstance(exc,StructuredModelFailure) and exc.code in (
+                ModelGatewayFailureCode.INVALID_PROVIDER_RESPONSE,ModelGatewayFailureCode.GENERATION_LIMIT):
+            reason=exc.code.value
+        else:
+            reason="INVOCATION_FAILED"
     duration_ms=(monotonic_ns()-start)//1_000_000
     finish_dispatch(connection,actor.user_id,instance_id,probe_id,success=outcome=="SUCCESS",
                     reason="COMPLETED" if outcome=="SUCCESS" else "MODEL_UNAVAILABLE",
                     usage=observed[-1] if observed else InferenceUsage(),duration_ms=duration_ms)
-    result=ProbeResult(**base,outcome=outcome,duration_ms=duration_ms)
+    result=ProbeResult(**base,outcome=outcome,duration_ms=duration_ms,reason=reason)
     _audit(connection,actor,instance_id,result)
     return result

@@ -160,6 +160,11 @@ class CredentialAdmin:
             UUID(env["PERSONA_ADMIN_INSTANCE_ID"]), UUID(env["PERSONA_ADMIN_PRINCIPAL_ID"]))
         return cls(dsn=env["PERSONA_ADMIN_DSN"], authority=authority, backend=configured_backend(env))
 
+    def registry_admin(self):
+        """Share the explicitly configured authority and selected protected backend."""
+        from .admin_models import RegistryAdmin
+        return RegistryAdmin(dsn=self._dsn, authority=self.authority, backend=self._backend)
+
     def _snapshot(self):
         with _connect(self._dsn) as conn:
             return read_registry(conn, TrustedPlatformActor(user_id=self.authority.user_id,

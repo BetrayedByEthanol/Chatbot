@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/stream.test.ts src/workers.test.ts",
+    "test": "node --experimental-strip-types --test src/stream.test.ts src/workers.test.ts src/models.test.ts",
     "build": "npm run typecheck && vite build"
   },
   "engines": {"node": ">=22.16.0"},
