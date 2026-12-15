@@ -173,7 +173,7 @@ export function ContextDiagnostics({instanceId,turnId,responseId,onDenied}:Props
             <td>{e.kind} · {metadata(e.source_type)}<br/><small>{e.source_id}</small></td>
             <td>{evidenceLabel(e)}</td><td className="identifier">
               {e.response_id&&<>Response {e.response_id}<br/></>}{e.source_turn_id&&<>Source turn {e.source_turn_id}<br/></>}
-              {e.delivery_turn_id&&<>Delivery turn {e.delivery_turn_id}<br/></>}{e.operation_id&&<>Operation {e.operation_id}<br/></>}
+              {e.context_turn_id&&<>Lineage context turn {e.context_turn_id}<br/></>}{e.delivery_turn_id&&<>Delivery turn {e.delivery_turn_id}<br/></>}{e.operation_id&&<>Operation {e.operation_id}<br/></>}
               {e.trace_id&&<>Trace {e.trace_id}<br/>Attempt {metadata(e.attempt)}</>}</td><td>{e.recorded_at}</td></tr>)}</tbody></table></div>}
       {value.evidence_truncated&&<p className="notice">Evidence list bounded; additional records may exist.</p>}
       <details><summary>Recorded raw dependency turn IDs ({value.raw_source_turn_ids.length})</summary>
