@@ -3,11 +3,11 @@
 Private projections reuse F2b's current source policies and historical fence.
 A stored head is not a time series; absent historical values remain unknown.
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID, NAMESPACE_URL, uuid5
 
-from pydantic import Field
+from pydantic import Field, AwareDatetime
 
 from .admin_execution import _read, number
 from .admin_turns import Cursor
@@ -231,6 +231,7 @@ class AffectView(Contract):
     instance_id: UUID
     observed_at: datetime
     evidence_revision: str
+    display_until: datetime
     version: str
     baseline: Mood
     persistent_mood: Mood | None
@@ -274,6 +275,7 @@ class RelationshipView(Contract):
     instance_id: UUID
     observed_at: datetime
     evidence_revision: str
+    display_until: datetime
     version: str
     interaction_count: str
     familiarity: float
@@ -311,9 +313,15 @@ class PrivateReflectionPage(Contract):
     instance_id: UUID
     observed_at: datetime
     evidence_revision: str
+    display_until: datetime
     records: list[PrivateReflection] = Field(max_length=16)
     next_before: Cursor | None
     truncated: bool
+
+
+def _display_until(fence,now):
+    deadline=now+timedelta(seconds=30)
+    return min(deadline,fence.next_expiry) if fence.next_expiry is not None else deadline
 
 
 def _private(connection,token,instance_id,content_class,project):
@@ -389,7 +397,7 @@ def read_affect(connection,token,instance_id):
               THEN reaction_hint END AS reaction_hint FROM candidates
             ORDER BY generated_at DESC,response_id DESC""",(uid,iid))
         reactions=cur.fetchall()
-        return AffectView(instance_id=iid,observed_at=now,evidence_revision=str(fence.revision),
+        return AffectView(instance_id=iid,observed_at=now,evidence_revision=str(fence.revision),display_until=_display_until(fence,now),
             version=str(p["version"]),baseline=p["baseline"],persistent_mood=p["persistent_mood"],
             mood_status=p["mood_status"],last_source_at=p["last_source_at"],stored_sample=sample,
             immediate_reaction=p["immediate_reaction"],last_delivery_evidence=p["last_delivery_evidence"],
@@ -435,7 +443,7 @@ def read_relationship(connection,token,instance_id):
                 feedback=r["feedback"] if r["source_turn_id"] in eligible else None,
                 interaction_count=number(v),previous_count=number(old),
                 previous_event_id=prior["event_id"] if old is not None else None))
-        return RelationshipView(instance_id=iid,observed_at=now,evidence_revision=str(fence.revision),
+        return RelationshipView(instance_id=iid,observed_at=now,evidence_revision=str(fence.revision),display_until=_display_until(fence,now),
             version=str(p["version"]),interaction_count=str(p["interaction_count"]),
             familiarity=p["familiarity"],rapport=p["rapport"],rapport_status=p["rapport_status"],
             last_interaction_at=p["last_interaction_at"],
@@ -450,9 +458,31 @@ def read_private_reflections(connection,token,instance_id,request:ReflectionRequ
         before=PageCursor(request.before.at,request.before.id) if request.before else None
         p=_fixed_page(cur,identity,_SPECS["thoughts"],PRIVATE_PAGE,before)
         return PrivateReflectionPage(instance_id=identity.instance_id,observed_at=now,
-            evidence_revision=str(fence.revision),records=[PrivateReflection(**{**r,
+            evidence_revision=str(fence.revision),display_until=_display_until(fence,now),records=[PrivateReflection(**{**r,
                 "review_version":str(r["review_version"]),
                 "processed_through_sequence":str(r["processed_through_sequence"])}) for r in p["records"]],
             next_before=Cursor(at=p["next_before"].at,id=p["next_before"].id) if p["next_before"] else None,
             truncated=p["truncated"]),fence
     return _private(connection,token,instance_id,InspectionContent.COGNITION,project)
+
+
+class AccessRequest(Contract):
+    domain: View
+    evidence_revision: str = Field(pattern=r"^(0|[1-9][0-9]{0,18})$")
+    display_until: AwareDatetime
+
+
+class Access(Contract):
+    instance_id: UUID
+    observed_at: datetime
+    valid: bool
+
+
+def check_private_display(connection,token,instance_id,request:AccessRequest):
+    # Reauthorize the exact content class without refetching content or
+    # rebuilding the owner projection. No read can renew the display bound.
+    def project(cur,identity,fence,now):
+        valid=(str(fence.revision)==request.evidence_revision and
+               now<request.display_until<=now+timedelta(seconds=30))
+        return Access(instance_id=identity.instance_id,observed_at=now,valid=valid),fence
+    return _private(connection,token,instance_id,InspectionContent(request.domain),project)
