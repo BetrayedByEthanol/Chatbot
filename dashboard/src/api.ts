@@ -1,9 +1,10 @@
 export const API = "/api/v1/admin";
 export type InspectionSession = {kind: "inspection"; instance_id: string};
+export type ApplicationSession = {kind: "application"; instance_id: string};
 export type LifecycleSession = {kind: "lifecycle"; instance_id: string};
 export type OperatorSession = {kind: "operator"; instance_id: null};
 export type ConfigurationSession = {kind: "configuration"; instance_id: string};
-export type Session = InspectionSession | LifecycleSession | OperatorSession | ConfigurationSession;
+export type Session = InspectionSession | ApplicationSession | LifecycleSession | OperatorSession | ConfigurationSession;
 
 export class RequestError extends Error {
   constructor(readonly status: number) { super("Request unavailable"); }
@@ -22,5 +23,5 @@ export function isSession(value: unknown): value is Session {
   if (!value || typeof value !== "object") return false;
   const s = value as Record<string, unknown>;
   return s.kind === "operator" ? s.instance_id === null :
-    (s.kind === "inspection" || s.kind === "lifecycle" || s.kind === "configuration") && typeof s.instance_id === "string";
+    (s.kind === "inspection" || s.kind === "application" || s.kind === "lifecycle" || s.kind === "configuration") && typeof s.instance_id === "string";
 }
