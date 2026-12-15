@@ -37,6 +37,7 @@ def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, 
     # Bind before any runtime start or printing a credential. Never open an
     # already occupied local port as though it belonged to this launcher.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", port))
         listener.listen(32)
         config = uvicorn.Config(app, host="127.0.0.1", port=port, workers=1,
