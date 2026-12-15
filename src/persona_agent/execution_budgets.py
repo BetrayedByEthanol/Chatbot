@@ -94,15 +94,27 @@ def _replace_budgets_in_transaction(cur,actor,command):
     current = current_budget(cur, uid)
     if current.revision != command.expected_revision:
         raise VersionConflict("budget revision changed")
-    registry = _current(cur, uid).spec
+    validate_budget_targets(cur, uid, command.spec, _current(cur, uid).spec)
+    revision = current.revision + 1
+    eid = _event(cur, uid, command.instance_id, command.request_id, revision)
+    cur.execute("""INSERT INTO execution_budget_revisions
+                   (user_id,revision,audit_instance_id,request_id,request_sha256,spec,event_id)
+                   VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s)""",
+                (uid, revision, command.instance_id, command.request_id, fingerprint,
+                 command.spec.model_dump_json(), eid))
+    return BudgetSnapshot(user_id=uid, revision=revision, spec=command.spec)
+
+
+def validate_budget_targets(cur, uid, spec, registry):
+    """Existing owner target/slot validation, shared with read-only previews."""
     profiles = {p.profile_id: p for p in registry.profiles}
-    for config in command.spec.profiles:
+    for config in spec.profiles:
         profile = profiles.get(config.profile_id)
         if profile is None:
             raise PermissionDenied("budget profile unavailable")
         if config.p0_reserved_slots > profile.max_concurrent:
             raise ValueError("P0 slot reserve exceeds profile capacity")
-    for rule in command.spec.rules:
+    for rule in spec.rules:
         if rule.scope is BudgetScope.INSTANCE:
             _scope(cur, uid, rule.target_id)
         elif rule.scope is BudgetScope.PROVIDER:
@@ -116,15 +128,6 @@ def _replace_budgets_in_transaction(cur,actor,command):
                         (uid, rule.target_id))
             if cur.fetchone() is None:
                 raise PermissionDenied("budget operation unavailable")
-    revision = current.revision + 1
-    eid = _event(cur, uid, command.instance_id, command.request_id, revision)
-    cur.execute("""INSERT INTO execution_budget_revisions
-                   (user_id,revision,audit_instance_id,request_id,request_sha256,spec,event_id)
-                   VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s)""",
-                (uid, revision, command.instance_id, command.request_id, fingerprint,
-                 command.spec.model_dump_json(), eid))
-    return BudgetSnapshot(user_id=uid, revision=revision, spec=command.spec)
-
 
 def read_budgets(connection, actor, instance_id):
     require_idle(connection)
@@ -299,11 +302,37 @@ def reserve_live_dispatch(cur, snapshot, *, user_id, instance_id, dispatch_id,
                  "CONFIGURED" if bound is not None else "ESTIMATED", dispatch_id))
 
 
+def window_projection(cur, uid, rule, now, *, instance_id=None, scope_complete=True):
+    """The same admission window/accounting math, for authorized read views.
+
+    An instance-only inspection must pass scope_complete=False for shared
+    rules; trusted user-wide configuration may observe complete totals.
+    """
+    from datetime import datetime, timedelta, timezone
+    totals={key:None if value is None else int(value)
+            for key,value in _totals(cur,uid,{"dispatch_id":None,"created_at":now},
+                                     rule,instance_id=instance_id).items()}
+    start=datetime.fromtimestamp(int(now.timestamp())//rule.window_seconds*rule.window_seconds,timezone.utc)
+    unknown=rule.metric is BudgetMetric.TOKENS and totals["unknown"]>0
+    used=totals["requests"] if rule.metric is BudgetMetric.REQUESTS else totals["tokens"]
+    return {"rule":rule.model_dump(mode="json"),"window_start":start,
+            "window_end":start+timedelta(seconds=rule.window_seconds),
+            "totals":totals,"scope_complete":scope_complete,
+            "accounted_unit":rule.metric.value,"accounted_unknown":unknown,
+            "hard_remaining":max(0,rule.hard_limit-int(used)) if scope_complete and not unknown
+                and rule.hard_limit is not None else None,
+            "non_p0_remaining":max(0,min(rule.hard_limit-int(used),
+                rule.hard_limit-rule.p0_reserved-int(totals["non_p0_requests"]
+                if rule.metric is BudgetMetric.REQUESTS else totals["non_p0_tokens"])))
+                if scope_complete and not unknown and rule.hard_limit is not None else None,
+            "soft_exceeded":used>rule.soft_limit if scope_complete and not unknown
+                and rule.soft_limit is not None else None}
+
+
 def inspect_budgets(connection, token, instance_id):
     """F1 metadata read, never a user-global cross-persona consumption report."""
     from .inspection import _authorized_read, InspectionAction
     from .model_admission import dispatch_metadata
-    from datetime import datetime, timedelta, timezone
 
     def query(cur, identity):
         uid,iid=identity.user_id,identity.instance_id
@@ -321,29 +350,12 @@ def inspect_budgets(connection, token, instance_id):
                             (uid,iid,rule.target_id))
                 if cur.fetchone() is None:
                     continue
-            # All projected aggregates are integer counts/sums. PostgreSQL
-            # SUM(bigint) returns numeric (Psycopg Decimal); normalize here
-            # rather than widening the CLI's strict serialization contract
-            # or casting to a potentially overflowing SQL bigint.
-            totals={key:None if value is None else int(value)
-                    for key,value in _totals(cur,uid,{"dispatch_id":None,"created_at":now},
-                                             rule,instance_id=iid).items()}
-            start=datetime.fromtimestamp(int(now.timestamp())//rule.window_seconds*rule.window_seconds,timezone.utc)
-            local=rule.scope in (BudgetScope.INSTANCE,BudgetScope.OPERATION)
-            unknown=rule.metric is BudgetMetric.TOKENS and totals["unknown"]>0
-            used=totals["requests"] if rule.metric is BudgetMetric.REQUESTS else totals["tokens"]
-            rules.append({"rule":rule.model_dump(mode="json"),"window_start":start,
-                "window_end":start+timedelta(seconds=rule.window_seconds),
-                "instance_totals":totals,"scope_complete":local,
-                "accounted_unit":rule.metric.value,
-                "hard_remaining":max(0,rule.hard_limit-int(used)) if local and not unknown
-                    and rule.hard_limit is not None else None,
-                "non_p0_remaining":max(0,min(rule.hard_limit-int(used),
-                    rule.hard_limit-rule.p0_reserved-int(totals["non_p0_requests"]
-                    if rule.metric is BudgetMetric.REQUESTS else totals["non_p0_tokens"])))
-                    if local and not unknown and rule.hard_limit is not None else None,
-                "soft_exceeded":used>rule.soft_limit if local and not unknown
-                    and rule.soft_limit is not None else None})
+            projected=window_projection(cur,uid,rule,now,instance_id=iid,
+                scope_complete=rule.scope in (BudgetScope.INSTANCE,BudgetScope.OPERATION))
+            # Preserve the existing inspection view and sibling-scope privacy.
+            projected["instance_totals"]=projected.pop("totals")
+            projected.pop("accounted_unknown")
+            rules.append(projected)
         cur.execute("""SELECT d.profile_id,count(*) AS active_requests,
                        count(*) FILTER (WHERE d.priority_class IS DISTINCT FROM 'P0') AS active_non_p0
                        FROM model_dispatches d WHERE user_id=%s AND instance_id=%s AND status='ACTIVE'
