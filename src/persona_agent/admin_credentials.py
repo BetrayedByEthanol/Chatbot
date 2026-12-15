@@ -253,7 +253,7 @@ class CredentialAdmin:
                 prior = None
             if prior is not None:
                 # Replay a receipt only: no re-store, cleanup or admission.
-                return result("COMMITTED", receipt=prior)
+                return result("COMMITTED", receipt=prior.model_copy(update={"replayed": True}))
             if (plan.action == "ROTATE") != (request.secret is not None):
                 raise ValueError("replacement secret required only for rotation")
             try:
