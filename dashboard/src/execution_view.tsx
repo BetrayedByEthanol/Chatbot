@@ -86,7 +86,7 @@ function AlignmentView({value,next}:{value:Alignment;next:()=>void}){
         <td>{c.summary_watermark} / {c.cognitive_watermark}</td><td>{c.critical_committed_watermark} / {c.critical_scan_sequence}</td></tr>)}</tbody></table></div>}
     {bound(value.conversations_truncated)}
     <h3>Recorded stage transitions</h3>
-    {!value.stages.length?<p>NOT_RECORDED</p>:value.stages.map(s=><p key={s.event_id}>{s.recorded_at} · {show(s.previous_stage)} → {show(s.stage)} · {show(s.reason)}</p>)}
+    {!value.stages.length?<p>NOT_RECORDED</p>:value.stages.map(s=><p key={s.event_id}>Stream {s.stream_sequence} · {s.recorded_at} · {show(s.previous_stage)} → {show(s.stage)} · {show(s.reason)}</p>)}
     {bound(value.stages_truncated)}
     <h3>Critical updates</h3>
     {!value.critical.length?<p>No retained critical updates.</p>:value.critical.map((c,i)=><p key={c.source_turn_id+":"+c.domain+":"+i}>{c.domain} · {c.status} · source {c.source_turn_id} (sequence {c.source_sequence}) · decided {show(c.decided_at)}</p>)}
