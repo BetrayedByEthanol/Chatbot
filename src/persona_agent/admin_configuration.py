@@ -23,7 +23,7 @@ from .lifecycle import TrustedPlatformActor
 from .model_registry import REGISTRY_OPERATOR, _current, _scope, _replace_registry_in_transaction
 from .model_registry_contracts import Contract, ReplaceRegistry
 from .operation_contracts import require_idle
-from .runtime import PermissionDenied, IdempotencyConflict
+from .runtime import PermissionDenied, IdempotencyConflict, VersionConflict
 
 
 @dataclass(frozen=True,slots=True)
@@ -166,7 +166,7 @@ def configuration_receipt(connection,authority,request_id):
         return _receipt(row,read,cur,replayed=False)
 
 
-def apply_configuration(connection,authority,change,*,confirmed_sha256):
+def apply_configuration(connection,authority,change,*,confirmed_sha256,expected_registry_revision=None):
     """Exact approval + owner mutation + audit receipt in one transaction.
 
     The digest binds the action, principal, target and expected revision; it
@@ -181,6 +181,10 @@ def apply_configuration(connection,authority,change,*,confirmed_sha256):
     source,read,apply,table=_owner(change.action)
     uid,iid=authority.user_id,authority.instance_id
     command=change.command
+    if expected_registry_revision is not None and (
+            change.action!="REPLACE_BUDGETS" or type(expected_registry_revision) is not int
+            or not 0<=expected_registry_revision<=2**63-1):
+        raise ValueError("invalid budget registry fence")
     with connection.transaction(),connection.cursor(row_factory=dict_row) as cur:
         lock_budget_owner(cur,uid)
         _scope(cur,uid,iid)
@@ -189,6 +193,11 @@ def apply_configuration(connection,authority,change,*,confirmed_sha256):
             if row["action"]!=change.action or row["approval_sha256"]!=digest:
                 raise IdempotencyConflict("configuration request reused")
             return _receipt(row,read,cur,replayed=True)
+        # A browser budget preview also pins the model configuration it
+        # reviewed. Check under the same user lock as replacement/admission.
+        # Historical exact receipts above do not require renewed authority.
+        if expected_registry_revision is not None and _current(cur,uid).revision!=expected_registry_revision:
+            raise VersionConflict("model registry changed since budget preview")
         # Fixed owner table names only. A prior direct provisioning receipt
         # must not be retroactively relabeled as administrative approval.
         cur.execute(f"SELECT 1 FROM {table} WHERE user_id=%s AND request_id=%s",
