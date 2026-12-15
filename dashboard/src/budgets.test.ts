@@ -7,7 +7,8 @@ const rule:Rule={scope:"GLOBAL",target_id:null,workload:null,metric:"REQUESTS",w
   hard_limit:2,soft_limit:1,p0_reserved:1};
 
 test("rule identity excludes limits; zero is distinct from absent",()=>{
-  assert.equal(ruleId(rule),ruleId({...rule,hard_limit:0,soft_limit:null,p0_reserved:0}));
+  const changed: Rule = {...rule,hard_limit:0,soft_limit:null,p0_reserved:0};
+  assert.equal(ruleId(rule),ruleId(changed));
   assert.deepEqual(ruleIdentity(rule),{scope:"GLOBAL",target_id:null,workload:null,metric:"REQUESTS",window_seconds:3600});
   assert.equal(validRule(rule),true);
   assert.equal(validRule({...rule,hard_limit:0,soft_limit:null,p0_reserved:0}),true);
