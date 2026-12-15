@@ -105,10 +105,10 @@ def read_queue(connection,token,instance_id,request:QueueRequest):
     before=PageCursor(request.before.at,request.before.id) if request.before else None
     def query(cur,identity,now):
         spec=_VIEWS["operations" if request.kind=="OPERATIONS" else "tasks"]
-        # Task state is not a scheduler operation. Its completed/cancelled
+        # Task state is not a scheduler operation. Its confirmed/verified/cancelled
         # records are historical; other owner states remain visible.
         predicate=("status=ANY(%s::text[])" if request.kind=="OPERATIONS"
-                   else "status IN ('COMPLETED','CANCELLED')")
+                   else "status IN ('USER_CONFIRMED','AGENT_VERIFIED','CANCELLED')")
         statuses=(list(ACTIVE),) if request.kind=="OPERATIONS" else ()
         if request.history==(request.kind=="OPERATIONS"):
             predicate="NOT ("+predicate+")"
@@ -287,7 +287,7 @@ class Transition(Contract):
     generation: str | None
     background_epoch: str | None
     presence_revision: str | None
-    reason: Literal["IDLE_TIMEOUT","EXPLICIT_DEPARTURE"] | None
+    reason: Literal["IDLE_TIMEOUT","EXPLICIT_DEPARTURE","CONNECTION_CLOSED"] | None
 
 
 class Epoch(Contract):
@@ -364,7 +364,7 @@ def read_overview(connection,token,instance_id):
             generation=_integer_field(r["generation"] if r["target"] else r["previous_generation"]),
             background_epoch=_integer_field(r["background_epoch"]) if r["target"] else None,
             presence_revision=_integer_field(r["presence_revision"]) if r["target"] else None,
-            reason=_mode(r["reason"],("IDLE_TIMEOUT","EXPLICIT_DEPARTURE")) if r["target"] else None)
+            reason=_mode(r["reason"],("IDLE_TIMEOUT","EXPLICIT_DEPARTURE","CONNECTION_CLOSED")) if r["target"] else None)
             for r in transitions[:32]]
         cur.execute("""SELECT p.background_epoch,p.selection_generation,p.presence_revision,p.status,
             p.preparation_stage,p.preparation_updated_at,p.captured_conversation_count,p.alignment_scanned_count,
