@@ -50,7 +50,7 @@ class SecretServiceBackend:
         # configuration in the helper environment. Use the same user bus.
         self._env = {k: v for k, v in source.items() if k in (
             "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "PATH",
-            "LANG", "LC_ALL", "PYTHONPATH", "XDG_DATA_HOME", "XDG_CONFIG_HOME")}
+            "LANG", "LC_ALL", "XDG_DATA_HOME", "XDG_CONFIG_HOME")}
 
     def _call(self, action, user_id, ref, secret=None):
         request = {"action": action, "attributes": attributes(user_id, ref)}
@@ -58,6 +58,9 @@ class SecretServiceBackend:
             if not valid_secret(secret):
                 raise ValueError("invalid model credential")
             request["secret"] = secret
+        # Explicit login-session bus required. Never autolaunch a different bus.
+        if not self._env.get("DBUS_SESSION_BUS_ADDRESS"):
+            return {"status": "UNAVAILABLE"}
         try:
             result = subprocess.run(
                 [sys.executable, "-m", "persona_agent.secret_service_helper"],
