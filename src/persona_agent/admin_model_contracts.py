@@ -149,6 +149,8 @@ class ProbeInput(Revision):
 
 class ProbePlan(ProbeInput):
     request_id: UUID
+    reviewed_profile_ids: list[UUID] = Field(max_length=32)
+    cloud_possible: StrictBool
 
 
 class ProbePreview(Contract):
