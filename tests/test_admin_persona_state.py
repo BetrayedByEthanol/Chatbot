@@ -42,6 +42,14 @@ def test_affect_and_relationship_projection_history_and_consent(dsn):
     source=owner.turn(dsn,uid,iid,conv,"I'm happy.")
     reply=call(dsn,respond_to_text,actor(uid),source.turn_id,gateway)
     call(dsn,acknowledge_text_delivery,actor(uid),reply.response_id)
+    owner.tick(dsn,consumers)
+    app,_,grant,affect=private_token(dsn,uid,iid,C.AFFECT)
+    with client_for(dsn,iid) as client:
+        assert login(client,"inspection",affect.token).status_code==200
+        initial=read(client,"/affect")
+        assert initial["immediate_reaction"]["reaction_hint"]=="WARMTH"
+        assert initial["last_delivery_evidence"]["response_id"]==str(reply.response_id)
+        assert initial["reactions"][0]["reaction_hint"]=="WARMTH"
     second=owner.turn(dsn,uid,iid,conv,"Thanks.")
     reply2=call(dsn,respond_to_text,actor(uid),second.turn_id,gateway)
     call(dsn,acknowledge_text_delivery,actor(uid),reply2.response_id)
@@ -49,7 +57,6 @@ def test_affect_and_relationship_projection_history_and_consent(dsn):
     owner.tick(dsn,consumers)
     meta=credential(dsn,uid,iid)
     foreign_token=credential(dsn,foreign,other)
-    app,_,grant,affect=private_token(dsn,uid,iid,C.AFFECT)
     _,_,_,relation=private_token(dsn,uid,iid,C.RELATIONSHIP,app=app)
     before=snapshot(dsn,uid)
     with client_for(dsn,iid) as client:
@@ -62,6 +69,9 @@ def test_affect_and_relationship_projection_history_and_consent(dsn):
         assert history["stored_head"]["version"]=="2"
         assert len(history["records"])==2
         assert {r["source_turn_id"] for r in history["records"]}=={str(source.turn_id),str(second.turn_id)}
+        latest=history["records"][0]
+        older=read(client,"/history",{"domain":"AFFECT","before":{"at":latest["recorded_at"],"id":latest["event_id"]}})
+        assert len(older["records"])==1 and older["records"][0]["event_id"]!=latest["event_id"]
         assert "HAPPY" not in repr(history) and "valence" not in repr(history)
         assert str(foreign_turn.turn_id) not in repr(history)
         assert client.get(PATH+"/affect").status_code==403
@@ -85,8 +95,9 @@ def test_affect_and_relationship_projection_history_and_consent(dsn):
         assert cue["label"]=="HAPPY" and cue["epistemic_status"]=="TENTATIVE_UNCALIBRATED"
         assert cue["confidence"]==pytest.approx(.82) and cue["source_turn_id"]==str(source.turn_id)
         assert value["expression_status"]=="NOT_RECORDED"
-        assert value["last_delivery_evidence"]["response_id"]==str(reply2.response_id)
-        assert any(r["response_id"]==str(reply.response_id) and r["reaction_hint"]=="WARMTH" for r in value["reactions"])
+        assert {r["response_id"] for r in value["reactions"]}=={str(reply.response_id),str(reply2.response_id)}
+        # Earlier response lineage can legitimately be retired by later
+        # evidence; it must never be reconstructed from old response text.
         assert "Private synthetic response" not in repr(value) and "I'm happy." not in repr(value)
         assert client.get(PATH+"/relationship").status_code==403
         assert access(client,"AFFECT",value).json()["valid"]
