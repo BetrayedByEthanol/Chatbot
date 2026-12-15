@@ -9,10 +9,11 @@ import pytest
 from persona_agent.conversation_contracts import ModelMessage,ModelUnavailable
 from persona_agent.model_gateway import ModelGatewayFailureCode,StructuredModelFailure
 from persona_agent.registered_model_gateway import (
-    OpenAIChatGateway,NoRedirect,credential_environment_name,resolve_credential,_build_gateway,
+    OpenAIChatGateway,NoRedirect,resolve_credential,_build_gateway,
 )
 from persona_agent.model_registry_contracts import CredentialRef
 from test_p35_f3a_model_contracts import fixture_spec
+from credential_fixture import provisioned_backend
 from test_phase1_model_gateway import FakeHTTPResponse
 
 
@@ -91,12 +92,12 @@ def test_credentials_scoped_and_registered_ollama_limits(monkeypatch):
     primary,_,coder=spec.profiles
     uid,other=uuid4(),uuid4()
     ref=cloud.credential
-    env={credential_environment_name(uid,ref):"test-key"}
-    assert resolve_credential(uid,ref,env=env)=="test-key"
+    backend=provisioned_backend(uid,ref,"test-key")
+    assert resolve_credential(uid,ref,backend=backend)=="test-key"
     with pytest.raises(ModelUnavailable):
-        resolve_credential(other,ref,env=env)
+        resolve_credential(other,ref,backend=backend)
     with pytest.raises(ModelUnavailable):
-        resolve_credential(uid,CredentialRef(credential_id=uuid4()),env=env)
+        resolve_credential(uid,CredentialRef(credential_id=uuid4()),backend=backend)
     requests=[]
     def stub(req,timeout):
         requests.append(json.loads(req.data))
@@ -105,4 +106,4 @@ def test_credentials_scoped_and_registered_ollama_limits(monkeypatch):
     gateway=_build_gateway(uid,local,primary,probe=True)
     assert gateway.generate([ModelMessage("user","fixture")]).text=="OK"
     assert requests[0]["options"]["num_predict"]==128
-    assert _build_gateway(uid,cloud,coder,env=env,probe=True).max_output_tokens==128
+    assert _build_gateway(uid,cloud,coder,backend=backend,probe=True).max_output_tokens==128
