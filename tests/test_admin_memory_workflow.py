@@ -248,6 +248,38 @@ def test_goal_graph_selected_strategy_and_actual_provenance(dsn):
         assert snapshot(dsn,uid)==before
 
 
+
+def test_goal_relationship_filter_matches_both_endpoints_without_changing_direction(dsn):
+    from test_goal_relationships import roots,change
+
+    uid,iid,ids=roots(dsn,4)
+    a,b=sorted(ids[:2])
+    c,d=ids[2:]
+    related,_=change(dsn,uid,iid,b,a,kind="RELATED")
+    dependency,_=change(dsn,uid,iid,b,a)
+    unrelated,_=change(dsn,uid,iid,c,d,kind="RELATED")
+    foreign,other,(x,y)=roots(dsn,2)
+    foreign_edge,_=change(dsn,foreign,other,x,y,kind="RELATED")
+    token=credential(dsn,uid,iid)
+    expected={str(related.entity_id),str(dependency.entity_id)}
+    with client_for(dsn,iid) as client:
+        assert login(client,"inspection",token.token).status_code==200
+        for endpoint in (a,b):
+            rows=page(client,"goal-relationships",related_id=str(endpoint))["records"]
+            assert len(rows)==2
+            assert {r["id"] for r in rows}==expected
+            by_kind={r["metadata"]["relationship_kind"]:r["metadata"] for r in rows}
+            assert (by_kind["RELATED"]["goal_id"],by_kind["RELATED"]["other_goal_id"])==(str(a),str(b))
+            assert (by_kind["DEPENDS_ON"]["goal_id"],by_kind["DEPENDS_ON"]["other_goal_id"])==(str(b),str(a))
+        for endpoint in (c,d):
+            rows=page(client,"goal-relationships",related_id=str(endpoint))["records"]
+            assert [r["id"] for r in rows]==[str(unrelated.entity_id)]
+        for endpoint in (x,y,uuid4()):
+            assert not page(client,"goal-relationships",related_id=str(endpoint))["records"]
+        assert {r["id"] for r in page(client,"goal-relationships")["records"]}==expected|{str(unrelated.entity_id)}
+        assert str(foreign_edge.entity_id) not in repr(page(client,"goal-relationships"))
+
+
 def test_pinned_run_steps_versions_shared_template_scope(dsn):
     import test_phase3_runs as owner
     from test_phase3_procedures import seed as procedure_seed
