@@ -124,7 +124,7 @@ def read_history(connection,token,instance_id,request:HistoryRequest):
             r=cur.fetchone()
             if r:
                 head=Head(**{**r,"version":str(r["version"]),"evidence_revision":str(r["evidence_revision"])})
-        before=request.before
+        before=PageCursor(request.before.at,request.before.id) if request.before else None
         # The remediation receipt stores exact old/new owner revisions.
         # For preferences join the exact predecessor of the same scoped
         # slot, but project status/version only (never withdrawn text).
@@ -140,10 +140,10 @@ def read_history(connection,token,instance_id,request:HistoryRequest):
         )
         SELECT c.event_id,c.event_type,c.recorded_at,c.stream_sequence,
             coalesce(a.source_event_id,o.source_event_id,c.causation_id) AS evidence_event_id,
-            coalesce(a.source_turn_id,o.source_turn_id,p.source_turn_id) AS source_turn_id,
+            coalesce(a.source_turn_id,o.source_turn_id,p.source_turn_id,da.source_turn_id,rf.evidence_turn_id) AS source_turn_id,
             coalesce(a.appraisal_id,o.observation_id,d.appraisal_id,r.reflection_id,m.object_id) AS object_id,
-            coalesce(prior.version,m.previous_version) AS previous_version,
-            coalesce(a.state_version,p.version,r.review_version,m.final_version) AS current_version,
+            coalesce(prior.version,m.previous_version,aa.expected_version) AS previous_version,
+            coalesce(a.state_version,p.version,r.review_version,m.final_version,aa.result_version) AS current_version,
             prior.status AS previous_status,
             coalesce(p.status,CASE WHEN r.reflection_id IS NOT NULL THEN 'REJECTED' END,
                 CASE WHEN d.appraisal_id IS NOT NULL THEN 'DISMISSED' END,m.outcome) AS current_status
@@ -156,10 +156,14 @@ def read_history(connection,token,instance_id,request:HistoryRequest):
         LEFT JOIN emotion_admin_dismissals d ON d.event_id=c.event_id AND d.user_id=%s AND d.instance_id=%s
         LEFT JOIN cognitive_admin_rejections r ON r.event_id=c.event_id AND r.user_id=%s AND r.instance_id=%s
         LEFT JOIN memory_owner_remediation_receipts m ON m.event_id=c.event_id AND m.user_id=%s AND m.instance_id=%s
+        LEFT JOIN operational_admin_approvals aa ON aa.event_id=c.event_id AND aa.user_id=%s AND aa.instance_id=%s
+            AND aa.action IN ('DISMISS_AFFECT','REJECT_REFLECTION')
+        LEFT JOIN emotion_appraisals da ON da.appraisal_id=d.appraisal_id AND da.user_id=d.user_id AND da.instance_id=d.instance_id
+        LEFT JOIN cognitive_reflections rf ON rf.reflection_id=r.reflection_id AND rf.user_id=r.user_id AND rf.instance_id=r.instance_id
         ORDER BY c.recorded_at DESC,c.event_id DESC""",
         (uid,iid,list(EVENTS[domain]),"EMOTION" if domain=="AFFECT" else domain,
          before.at if before else None,before.at if before else None,before.id if before else None,
-         *((uid,iid)*6)))
+         *((uid,iid)*7)))
         rows=cur.fetchall()
         return HistoryPage(instance_id=iid,observed_at=now,domain=domain,stored_head=head,
             records=[ChangeRow(domain=domain,**{**r,"stream_sequence":str(r["stream_sequence"]),
