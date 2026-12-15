@@ -39,13 +39,13 @@ class Contract(BaseModel):
 
 
 class Login(Contract):
-    kind: Literal["inspection", "application"]
+    kind: Literal["inspection", "application", "operator"]
     credential: SecretStr = Field(min_length=43, max_length=47)
 
 
 class SessionView(Contract):
-    kind: Literal["inspection", "application"]
-    instance_id: UUID
+    kind: Literal["inspection", "application", "operator"]
+    instance_id: UUID | None
 
 
 class InstanceView(Contract):
@@ -172,14 +172,18 @@ class _Sessions:
             self._items.pop(self._key(token), None)
 
 
-def create_admin_api(*, dsn: str, directory, instance_id: UUID, port: int = 8765,
-                     dashboard_dir: Path | None = None) -> FastAPI:
+def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int = 8765,
+                     dashboard_dir: Path | None = None,
+                     runtime_controller=None, operator_digest: bytes | None = None) -> FastAPI:
     """Trusted host configuration only. Serve on 127.0.0.1, one process, no proxy.
 
     No issuance routes, no CLI parsing, no global configuration authority.
     Runtime command requests still go through the existing same-UID socket.
     """
-    if type(instance_id) is not UUID or type(port) is not int or not 1 <= port <= 65535:
+    if ((type(instance_id) is not UUID and not (instance_id is None and runtime_controller is not None))
+            or type(port) is not int or not 1 <= port <= 65535
+            or ((runtime_controller is None) != (operator_digest is None))
+            or (operator_digest is not None and (type(operator_digest) is not bytes or len(operator_digest) != 32))):
         raise ValueError("invalid trusted admin API configuration")
     host = f"127.0.0.1:{port}"
     origin = f"http://{host}"
@@ -248,6 +252,13 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID, port: int = 8765
         return response
 
     def authenticate(kind, credential):
+        if kind == "operator":
+            if (operator_digest is None or not SESSION_TOKEN.fullmatch(credential)
+                    or not hmac.compare_digest(hashlib.sha256(credential.encode("ascii")).digest(), operator_digest)):
+                raise HTTPException(403, "NOT_AUTHORIZED")
+            return None
+        if instance_id is None or not dsn:
+            raise HTTPException(503, "INSPECTION_NOT_CONFIGURED")
         try:
             with _connect(dsn) as conn:
                 if kind == "inspection":
@@ -311,11 +322,11 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID, port: int = 8765
     def login(body: Login, request: Request, response: Response):
         credential = body.credential.get_secret_value()
         authenticate(body.kind, credential)
-        token = sessions.create(body.kind, credential, request.cookies.get(COOKIE))
+        token = sessions.create(body.kind, "" if body.kind == "operator" else credential, request.cookies.get(COOKIE))
         # HTTP loopback only; Secure is intentionally not set on this HTTP origin.
         # Session cookie (no Expires/Max-Age), not the original owner bearer.
         response.set_cookie(COOKIE, token, httponly=True, samesite="strict", path=PREFIX)
-        return SessionView(kind=body.kind, instance_id=instance_id)
+        return SessionView(kind=body.kind, instance_id=None if body.kind == "operator" else instance_id)
 
     @app.post(PREFIX + "/logout", status_code=204)
     def logout(request: Request, response: Response):
@@ -393,6 +404,26 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID, port: int = 8765
         @app.get("/", include_in_schema=False)
         def dashboard_unavailable():
             return error(503, "DASHBOARD_NOT_BUILT")
+
+    if runtime_controller is not None:
+        from .admin_runtime import ActionRequest, ActionView, HealthView, RuntimeView
+
+        @app.get(PREFIX + "/runtime/status", response_model=RuntimeView)
+        def runtime_status(request: Request):
+            session_for(request, "operator")
+            return runtime_controller.status()
+
+        @app.get(PREFIX + "/runtime/health", response_model=HealthView)
+        def runtime_health(request: Request):
+            session_for(request, "operator")
+            return runtime_controller.health()
+
+        @app.post(PREFIX + "/runtime/action", response_model=ActionView)
+        def runtime_action(body: ActionRequest, request: Request):
+            session_for(request, "operator")
+            if body.confirmed is not True:
+                raise HTTPException(403, "CONFIRMATION_REQUIRED")
+            return runtime_controller.execute(body.action)
 
     from .admin_stream import install_diagnostic_stream
     install_diagnostic_stream(app, prefix=PREFIX, host=host, origin=origin,
