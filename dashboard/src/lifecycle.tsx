@@ -90,7 +90,7 @@ export function LifecycleManagement({session, onSession, onDenied}: {
         if (result.successor_adopted && result.session_instance_id) {
           onSession({kind: "lifecycle", instance_id: result.session_instance_id});
         } else setMessage("Switch committed, but successor connection is not available. Trusted re-provisioning required.");
-      } else void read();
+      } else await read();
     } catch (e) {
       if (!mounted.current) return;
       setUncertain(true);
