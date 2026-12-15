@@ -482,6 +482,28 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
     from .admin_execution_monitor import Monitor, read_monitor
     from . import admin_execution_actions as actions
 
+    from . import admin_persona_state as persona_state
+
+    @app.post(PREFIX + "/persona-state/history", response_model=persona_state.HistoryPage)
+    def persona_history(body: persona_state.HistoryRequest, request: Request):
+        return turn_read(request, persona_state.read_history, body)
+
+    @app.post(PREFIX + "/persona-state/reflections", response_model=persona_state.ReflectionPage)
+    def persona_reflections(body: persona_state.ReflectionRequest, request: Request):
+        return turn_read(request, persona_state.read_reflections, body)
+
+    @app.get(PREFIX + "/persona-state/affect", response_model=persona_state.AffectView)
+    def persona_affect(request: Request):
+        return turn_read(request, persona_state.read_affect)
+
+    @app.get(PREFIX + "/persona-state/relationship", response_model=persona_state.RelationshipView)
+    def persona_relationship(request: Request):
+        return turn_read(request, persona_state.read_relationship)
+
+    @app.post(PREFIX + "/persona-state/reflections/private", response_model=persona_state.PrivateReflectionPage)
+    def persona_private_reflections(body: persona_state.ReflectionRequest, request: Request):
+        return turn_read(request, persona_state.read_private_reflections, body)
+
     @app.get(PREFIX + "/execution/monitor", response_model=Monitor)
     def execution_monitor(request: Request):
         return turn_read(request, read_monitor)
