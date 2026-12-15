@@ -407,7 +407,7 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
         except PermissionDenied:
             raise HTTPException(403, "NOT_AUTHORIZED") from None
 
-    from .admin_turns import PageRequest as TurnPageRequest, TurnPage, TurnTimeline, read_turn_page, read_turn_timeline
+    from .admin_turns import PageRequest as TurnPageRequest, TurnPage, TurnTimeline, read_turn_access, read_turn_page, read_turn_timeline
 
     def turn_read(request, callback, *args):
         session = session_for(request, "inspection")
@@ -424,6 +424,10 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             raise HTTPException(403, "NOT_AUTHORIZED") from None
         except ValueError:
             raise HTTPException(422, "INVALID_REQUEST") from None
+
+    @app.get(PREFIX + "/turns/access")
+    def turn_access(request: Request):
+        return turn_read(request, read_turn_access)
 
     @app.post(PREFIX + "/turns/page", response_model=TurnPage)
     def turn_page(body: TurnPageRequest, request: Request):
