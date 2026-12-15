@@ -169,9 +169,8 @@ class RuntimeController:
         settings = self._settings()
         if settings is None:
             return HealthView(configuration="INVALID", dependencies=_dependencies({}))
-        # check_dependencies reads the trusted process environment for restore
-        # and per-workload model settings; the launcher never mutates it.
-        return HealthView(configuration="VALID", dependencies=_dependencies(check_dependencies(settings)))
+        return HealthView(configuration="VALID",
+            dependencies=_dependencies(check_dependencies(settings, env=self._env)))
 
     def execute(self, action):
         if action not in ("start", "stop", "restart"):
@@ -180,19 +179,19 @@ class RuntimeController:
             return ActionView(action=action, outcome="BUSY", runtime=self.status())
         try:
             before = self.status()
-            if before.state == "UNAVAILABLE" or (
-                    action in ("start", "restart") and before.configuration != "VALID"):
-                return ActionView(action=action, outcome="BLOCKED", runtime=before)
             if ((action == "start" and before.state == "RUNNING") or
                     (action == "stop" and before.state == "STOPPED")):
                 return ActionView(action=action, outcome="COMPLETED", runtime=before)
+            if before.state == "UNAVAILABLE" or (
+                    action in ("start", "restart") and before.configuration != "VALID"):
+                return ActionView(action=action, outcome="BLOCKED", runtime=before)
             if before.state == "DRAINING" and action in ("start", "restart"):
                 return ActionView(action=action, outcome="BLOCKED", runtime=before)
             if action == "restart" and before.state == "RUNNING":
                 # Avoid draining a live runtime when the trusted restart configuration
                 # already fails its existing startup checks. The CLI repeats checks.
                 settings = self._settings()
-                if settings is None or not _ready(check_dependencies(settings)):
+                if settings is None or not _ready(check_dependencies(settings, env=self._env)):
                     return ActionView(action=action, outcome="BLOCKED", runtime=before)
             try:
                 # The CLI delegates stop to the same-UID control socket and
