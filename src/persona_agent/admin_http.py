@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import re
 import secrets
-from threading import Lock
+from threading import Lock, BoundedSemaphore
 from time import monotonic
 from typing import Literal
 from uuid import UUID
@@ -409,8 +409,12 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
 
     from .admin_turns import PageRequest as TurnPageRequest, TurnPage, TurnTimeline, read_turn_access, read_turn_page, read_turn_timeline
 
+    turn_reads = BoundedSemaphore(4)
+
     def turn_read(request, callback, *args):
         session = session_for(request, "inspection")
+        if not turn_reads.acquire(blocking=False):
+            raise HTTPException(429, "INSPECTION_CAPACITY")
         try:
             with _connect(dsn) as conn:
                 # The actual scoped inspection read rechecks the bearer and
@@ -424,6 +428,8 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             raise HTTPException(403, "NOT_AUTHORIZED") from None
         except ValueError:
             raise HTTPException(422, "INVALID_REQUEST") from None
+        finally:
+            turn_reads.release()
 
     @app.get(PREFIX + "/turns/access")
     def turn_access(request: Request):
