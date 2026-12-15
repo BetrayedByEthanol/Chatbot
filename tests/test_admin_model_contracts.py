@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from persona_agent.admin_model_contracts import EditRequest, apply_edit, new_reference
-from persona_agent.model_registry_contracts import RegistrySnapshot, RegistrySpec, RouteRequest, plan_route
+from persona_agent.model_registry_contracts import RegistrySnapshot, RegistrySpec, RouteRequest, DataClass, plan_route
 from test_p35_f3a_model_contracts import fixture_spec
 
 
@@ -95,7 +95,7 @@ def test_workload_order_and_narrowing_use_owner_eligibility():
     cloud_request = RouteRequest(instance_id=instance, workload="TOOL_DEVELOPMENT",
                                  context_chars=64, output_tokens=128)
     assert plan_route(snapshot(routed), cloud_request).reason.value == "DATA_DENIED"
-    assert plan_route(snapshot(routed), cloud_request.model_copy(update={"data_class":"SYNTHETIC"})).eligible == (cloud.profile_id,)
+    assert plan_route(snapshot(routed), cloud_request.model_copy(update={"data_class":DataClass.SYNTHETIC})).eligible == (cloud.profile_id,)
 
 
 def test_revision_bounds_and_no_raw_config_fields():
