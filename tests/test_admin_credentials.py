@@ -135,6 +135,29 @@ def test_stale_preview_and_uncertain_staging_fail_closed(dsn, scope, monkeypatch
     assert admin.inventory().revision == "3"
 
 
+def test_owner_revision_change_after_staging_never_deletes_uncertain_reference(dsn, scope, monkeypatch):
+    uid, iid, spec, backend, admin = scope
+    old = spec.providers[1].credential
+    backend.store(uid, old, "old-synthetic-key")
+    p = prepare(admin, old.credential_id)
+    actual_store = backend.store
+
+    def concurrent_update(user, ref, value):
+        stored = actual_store(user, ref, value)
+        call(dsn, replace_registry, operator(uid), replace_command(iid, spec, 1))
+        return stored
+
+    monkeypatch.setattr(backend, "store", concurrent_update)
+    result = submit(admin, p, "new-synthetic-key")
+    assert result.outcome == "STALE" and result.staged_item_may_remain
+    assert admin.inventory().revision == "2"
+    assert backend.check(uid, old) == "AVAILABLE"
+    staged = CredentialRef(credential_id=p.replacement_id)
+    assert backend.check(uid, staged) == "AVAILABLE"
+    with pytest.raises(PermissionDenied):
+        admin.cleanup(CleanupRequest(credential_id=staged.credential_id, confirmed=True))
+
+
 def test_revoke_commits_even_if_keyring_locked_cleanup_retry(scope, monkeypatch):
     uid, iid, spec, backend, admin = scope
     old = spec.providers[1].credential
