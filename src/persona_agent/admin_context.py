@@ -13,7 +13,7 @@ from .inspection_views import _diagnostic_refs
 from .memory_read_policy import (capture_historical_read_fence, require_historical_read_fence,
     eligible_record_sql, eligible_episode_source_sql)
 from .model_admission import dispatch_metadata
-from .model_registry_contracts import Contract, RouteReason, RoutingMode, Workload, ModelCapability, DataClass
+from .model_registry_contracts import Contract, RoutingMode, Workload, ModelCapability, DataClass
 from .observability import _read_turn_trace
 from .runtime import PermissionDenied, VersionConflict
 
@@ -124,6 +124,7 @@ class Evidence(Contract):
     kind: Literal["TOPIC_CONTEXT","SUBJECTIVE_EXPECTATION","SUBJECTIVE_INTENTION","APPROACH_REVISION",
                   "FOLLOWUP_DELIVERY","TOOL_RESULT_ASSOCIATION"]
     source_id: UUID
+    source_type: RetrievalSource | None = None
     response_id: UUID | None = None
     source_turn_id: UUID | None = None
     delivery_turn_id: UUID | None = None
@@ -202,7 +203,7 @@ def _recall(cur, scope, turn_id, response_id):
         return None
     refs=[]
     # Only known evidence kinds and exact UUIDs. No untyped JSON forwarding.
-    kinds={"MEMORY","EPISODE","TURN","ENTITY","RELATIONSHIP","MEANING","PATTERN","KNOWLEDGE","DOCUMENT","PASSAGE"}
+    kinds={"MEMORY","TURN","ENTITY","ENTITY_CANDIDATE","PATTERN","DOCUMENT_PASSAGE"}
     for ref in row["evidence_refs"]:
         if not isinstance(ref,dict) or ref.get("kind") not in kinds:
             continue
@@ -252,9 +253,33 @@ def read_context_view(connection,token,instance_id,turn_id):
             if (trace.response_id is not None and row["response_id"]==trace.response_id
                     and row["source_id"] is not None and row["code"]=="RETRIEVAL_CANDIDATE"
                     and row["processing_decision"] in ("INCLUDED","TRUNCATED")):
+                # A recorded episode may have an exact producing summary
+                # job. Do not infer the origin of a mutable memory version
+                # from today's record, or guess from a nearby completion.
                 evidence.append(Evidence(kind="TOPIC_CONTEXT",source_id=row["source_id"],
-                    response_id=trace.response_id,recorded_at=row["recorded_at"],relation="COMMITTED_CONTEXT",
+                    source_type=row["source_type"],response_id=trace.response_id,
+                    recorded_at=row["recorded_at"],relation="COMMITTED_CONTEXT",
                     trace_id=row["trace_id"],attempt=row["attempt"]))
+        # An immutable episode's summary/job linkage is exact. Use a single
+        # bounded query for the recorded incorporated episode IDs.
+        episode_ids=list({e.source_id for e in evidence if e.source_type is RetrievalSource.EPISODE})
+        if episode_ids:
+            cur.execute("""SELECT e.episode_id,e.source_turn_id,j.operation_id
+                           FROM memory_episodes e
+                           LEFT JOIN conversation_summary_jobs j ON j.summary_id=e.summary_id
+                             AND j.user_id=e.user_id AND j.instance_id=e.instance_id
+                           WHERE e.user_id=%s AND e.instance_id=%s AND e.episode_id=ANY(%s::uuid[])
+                           ORDER BY e.episode_id,j.operation_id LIMIT 65""",(*scope,episode_ids))
+            origins={}
+            ambiguous=set()
+            for row in cur.fetchall():
+                if row["episode_id"] in origins:
+                    ambiguous.add(row["episode_id"])
+                origins[row["episode_id"]]=row
+            evidence=[e.model_copy(update={"operation_id":origins[e.source_id]["operation_id"],
+                "source_turn_id":origins[e.source_id]["source_turn_id"]})
+                if e.source_type is RetrievalSource.EPISODE and e.source_id in origins
+                and e.source_id not in ambiguous else e for e in evidence]
         if lineage:
             for field,kind,source in (
                 ("subjective_expectation_id","SUBJECTIVE_EXPECTATION","subjective_outcome_turn_id"),
@@ -275,7 +300,7 @@ def read_context_view(connection,token,instance_id,turn_id):
                 recorded_at=f["delivered_at"],relation="ACKNOWLEDGED_FOLLOWUP"))
         if trace.operation_id is not None:
             cur.execute("""SELECT operation_id,updated_at FROM operations
-                WHERE user_id=%s AND instance_id=%s AND operation_id=%s AND status='SUCCEEDED'""",
+                WHERE user_id=%s AND instance_id=%s AND operation_id=%s AND status='COMPLETED'""",
                 (*scope,trace.operation_id))
             completed=cur.fetchone()
             if completed:
