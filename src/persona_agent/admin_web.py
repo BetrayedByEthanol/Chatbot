@@ -64,7 +64,7 @@ def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, 
         print(bootstrap, file=terminal, flush=True)
         del bootstrap
         if configuration_bootstrap is not None:
-            print("Local configuration credential (model registry and credentials):", file=terminal)
+            print("Local configuration credential (model registry, credentials and budgets):", file=terminal)
             print(configuration_bootstrap, file=terminal, flush=True)
         del configuration_bootstrap
         if start_runtime:
