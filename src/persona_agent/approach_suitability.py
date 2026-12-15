@@ -130,7 +130,7 @@ def stage_suitability_revision(cur,event,source):
                    SELECT f.*,o.length_band,o.structure,o.response_sha256,o.source_turn_id,
                           ft.created_at AS feedback_at,
                           (SELECT count(*) FROM candidates) AS candidate_count,
-                          EXISTS(SELECT 1 FROM current_relationship_approach_feedback valid
+                          EXISTS(SELECT 1 FROM approach_feedback_point_current(f.user_id, f.instance_id, f.feedback_turn_id) valid
                               WHERE valid.feedback_turn_id=f.feedback_turn_id
                                 AND valid.user_id=f.user_id AND valid.instance_id=f.instance_id) AS current
                    FROM candidates f

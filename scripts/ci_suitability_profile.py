@@ -62,16 +62,26 @@ def rows(conn, sql, args=None):
         return cur.fetchall()
 
 
-def query_pair():
+def runtime_candidate_query():
     """Extract the actual constant query from the pinned runtime source."""
     tree = ast.parse((ROOT / "src/persona_agent/approach_suitability.py").read_text())
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
               and n.name == "stage_suitability_revision")
     matches = [n.value for n in ast.walk(fn) if isinstance(n, ast.Constant)
                and isinstance(n.value, str) and "WITH candidates AS MATERIALIZED" in n.value]
-    if len(matches) != 1 or matches[0].count(OLD) != 1:
+    if len(matches) != 1:
         raise ValueError("candidate query shape changed; review diagnostic")
-    return {"canonical": matches[0], "point": matches[0].replace(OLD, NEW, 1)}
+    return matches[0]
+
+
+def query_pair():
+    """Compare the same query before or after the production substitution."""
+    sql = runtime_candidate_query()
+    if sql.count(OLD) == 1 and sql.count(NEW) == 0:
+        return {"canonical": sql, "point": sql.replace(OLD, NEW, 1)}
+    if sql.count(NEW) == 1 and sql.count(OLD) == 0:
+        return {"canonical": sql.replace(NEW, OLD, 1), "point": sql}
+    raise ValueError("candidate query shape changed; review diagnostic")
 
 
 def run_tests(dsn, report):
