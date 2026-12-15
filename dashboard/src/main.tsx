@@ -13,6 +13,7 @@ import { BudgetConfiguration } from "./budget_configuration";
 import { TurnDiagnostics } from "./turn_diagnostics";
 import { ExecutionDiagnostics } from "./execution_view";
 import { PersonaState } from "./persona_state_view";
+import { MemoryWorkflow } from "./memory_workflow_view";
 import { OperationalControls } from "./operational_controls";
 import "./style.css";
 
@@ -218,7 +219,7 @@ function Diagnostics({session, feedRef, onDenied, onTurn}: {
 function Dashboard({session, logout, onDenied, onSession}: {
   session: Session; logout: () => void; onDenied: () => void; onSession: (s: LifecycleSession) => void;
 }) {
-  const [page, setPage] = useState<"overview" | "diagnostics" | "turns" | "execution" | "persona">("overview");
+  const [page, setPage] = useState<"overview" | "diagnostics" | "turns" | "execution" | "persona" | "memory-workflow">("overview");
   const [selectedTurn,setSelectedTurn]=useState<string|null>(null);
   const [configurationPage, setConfigurationPage] = useState<"credentials" | "models" | "budgets">("models");
   const feed = useRef(initialFeed());
@@ -231,6 +232,7 @@ function Dashboard({session, logout, onDenied, onSession}: {
           <button aria-current={page === "turns" ? "page" : undefined} onClick={() => {setSelectedTurn(null);setPage("turns");}}>Turn diagnostics</button>
           <button aria-current={page === "execution" ? "page" : undefined} onClick={()=>setPage("execution")}>Execution diagnostics</button>
           <button aria-current={page === "persona" ? "page" : undefined} onClick={()=>setPage("persona")}>Persona state</button>
+          <button aria-current={page === "memory-workflow" ? "page" : undefined} onClick={()=>setPage("memory-workflow")}>Memory &amp; workflow</button>
         </>}
         {session.kind === "operator" && <button aria-current="page">Runtime management</button>}
         {session.kind === "lifecycle" && <button aria-current="page">Persona selection</button>}
@@ -253,6 +255,7 @@ function Dashboard({session, logout, onDenied, onSession}: {
       page === "turns" ? <TurnDiagnostics session={session} initialTurn={selectedTurn} onDenied={onDenied}/> :
       page === "execution" ? <ExecutionDiagnostics session={session} onDenied={onDenied}/> :
       page === "persona" ? <PersonaState session={session} onDenied={onDenied}/> :
+      page === "memory-workflow" ? <MemoryWorkflow session={session} onDenied={onDenied}/> :
       <Diagnostics session={session} feedRef={feed} onDenied={onDenied} onTurn={id=>{setSelectedTurn(id);setPage("turns");}}/>}</main>
   </div>;
 }
