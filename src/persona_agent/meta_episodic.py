@@ -329,8 +329,13 @@ def _pattern_job_current_sql():
     )"""
 
 
-def _read_patterns(cur,user_id,instance_id,topic,max_results,*,before_at=None):
-    if not _safe(topic):
+def _read_patterns(cur,user_id,instance_id,topic,max_results,*,before_at=None,pattern_id=None):
+    # The inspector can qualify one exact stored identity without inventing
+    # a search query or relaxing the current-version/dependency policies.
+    if pattern_id is not None:
+        if type(pattern_id) is not UUID or topic is not None or max_results!=1:
+            raise ValueError("invalid exact pattern read")
+    elif not _safe(topic):
         return ()
     # Select current versions only; if even one dependency is unavailable,
     # suppress the whole interpretation (including a missing counterexample).
@@ -340,7 +345,8 @@ def _read_patterns(cur,user_id,instance_id,topic,max_results,*,before_at=None):
               SELECT p.* FROM memory_episode_patterns p
               WHERE p.user_id=%s AND p.instance_id=%s
                 AND (%s::timestamptz IS NULL OR p.created_at<=%s::timestamptz)
-                AND to_tsvector('simple',p.topic) @@ plainto_tsquery('simple',%s)
+                AND (%s::uuid IS NULL OR p.pattern_id=%s)
+                AND (%s::uuid IS NOT NULL OR to_tsvector('simple',p.topic) @@ plainto_tsquery('simple',%s))
                 AND NOT EXISTS (
                     SELECT 1 FROM memory_episode_patterns newer
                     WHERE newer.user_id=p.user_id AND newer.instance_id=p.instance_id
@@ -371,7 +377,7 @@ def _read_patterns(cur,user_id,instance_id,topic,max_results,*,before_at=None):
             {_JOIN_ORIGIN}
             ORDER BY p.created_at DESC,p.pattern_id,pe.role,memory_episodes.source_turn_at,
                      memory_episodes.episode_id""",
-        (user_id,instance_id,before_at,before_at,topic,max_results),
+        (user_id,instance_id,before_at,before_at,pattern_id,pattern_id,pattern_id,topic,max_results),
     )
     groups={}
     for row in cur.fetchall():

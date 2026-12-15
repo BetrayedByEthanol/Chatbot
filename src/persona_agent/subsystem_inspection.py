@@ -16,7 +16,7 @@ def _scope(identity):
     return identity.user_id,identity.instance_id
 
 
-def _read(connection,token,instance_id,query):
+def _read(connection,token,instance_id,query,*,live_bound_consent=False):
     def fenced(cur,identity):
         cur.execute("SET LOCAL statement_timeout='5s'")
         cur.execute("SET LOCAL lock_timeout='2s'")
@@ -31,7 +31,8 @@ def _read(connection,token,instance_id,query):
         return {**value,"observed_at":now,"evidence_revision":fence.revision,
                 "execution_authorized":False,
                 "semantics":"observed owner evidence, not a transactional admission or readiness certificate"}
-    return _authorized_read(connection,token,instance_id,InspectionAction.READ_METADATA,fenced)
+    return _authorized_read(connection,token,instance_id,InspectionAction.READ_METADATA,fenced,
+                            live_bound_consent=live_bound_consent)
 
 
 def inspect_task_status(connection,token,instance_id,task_id):
@@ -103,7 +104,7 @@ def inspect_task_status(connection,token,instance_id,task_id):
     return _read(connection,token,instance_id,query)
 
 
-def inspect_goal_status(connection,token,instance_id,goal_id):
+def inspect_goal_status(connection,token,instance_id,goal_id,*,live_bound_consent=False):
     if type(goal_id) is not UUID:
         raise ValueError("invalid goal ID")
     def query(cur,identity,now):
@@ -158,7 +159,7 @@ def inspect_goal_status(connection,token,instance_id,goal_id):
                 "achievement_status":"REQUIRES_REASSESSMENT" if lifecycle.needs_reassessment else ("CURRENT" if lifecycle.effective_achievement else "NOT_ACHIEVED"),
                 "lifecycle":lifecycle.model_dump(),
                 "latest_effective_assessment":latest}
-    return _read(connection,token,instance_id,query)
+    return _read(connection,token,instance_id,query,live_bound_consent=live_bound_consent)
 
 
 def inspect_procedure_status(connection,token,instance_id,run_id):

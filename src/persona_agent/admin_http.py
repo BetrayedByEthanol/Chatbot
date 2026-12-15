@@ -508,6 +508,36 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
     def persona_private_reflections(body: persona_state.ReflectionRequest, request: Request):
         return turn_read(request, persona_state.read_private_reflections, body)
 
+    from . import admin_memory_workflow as archive
+
+    @app.post(PREFIX + "/memory-workflow/page", response_model=archive.BrowsePage)
+    def archive_page(body: archive.BrowseRequest, request: Request):
+        return turn_read(request, archive.read_page, body)
+
+    @app.post(PREFIX + "/memory-workflow/private", response_model=archive.BrowsePage)
+    def archive_private(body: archive.BrowseRequest, request: Request):
+        return turn_read(request, archive.read_private_page, body)
+
+    @app.post(PREFIX + "/memory-workflow/access", response_model=persona_state.Access)
+    def archive_access(body: archive.ArchiveAccessRequest, request: Request):
+        return turn_read(request, archive.check_archive_access, body)
+
+    @app.post(PREFIX + "/memory-workflow/goal", response_model=archive.GoalDetail)
+    def archive_goal(body: archive.GoalRequest, request: Request):
+        return turn_read(request, archive.read_goal, body)
+
+    @app.post(PREFIX + "/memory-workflow/run", response_model=archive.RunDetail)
+    def archive_run(body: archive.RunRequest, request: Request):
+        return turn_read(request, archive.read_run, body)
+
+    @app.post(PREFIX + "/memory-workflow/run/private", response_model=archive.RunDetail)
+    def archive_private_run(body: archive.RunRequest, request: Request):
+        return turn_read(request, archive.read_private_run, body)
+
+    @app.post(PREFIX + "/memory-workflow/versions", response_model=archive.VersionsPage)
+    def archive_versions(body: archive.VersionsRequest, request: Request):
+        return turn_read(request, archive.read_versions, body)
+
     @app.get(PREFIX + "/execution/monitor", response_model=Monitor)
     def execution_monitor(request: Request):
         return turn_read(request, read_monitor)
