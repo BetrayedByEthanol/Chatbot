@@ -268,6 +268,9 @@ def _page_rows(cur,identity,request,*,private=False):
         if request.view=="entity-relations":
             where+=" AND (subject_entity_id=%s OR object_entity_id=%s)"
             params.extend((request.related_id,request.related_id))
+        elif request.view=="goal-relationships":
+            where+=" AND (goal_id=%s OR other_goal_id=%s)"
+            params.extend((request.related_id,request.related_id))
         else:
             where+=" AND "+spec.related+"=%s";params.append(request.related_id)
     if request.before:
