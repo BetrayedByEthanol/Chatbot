@@ -174,7 +174,8 @@ function ProbePanel({inventory,scopes,busy:parentBusy}: {inventory:Inventory; sc
       <button className="secondary" disabled={busy} onClick={()=>setPreview(null)}>Discard preview</button></div>}
     {busy&&<p role="status">Request in progress. Do not retry.</p>}
     {message&&<p className="notice" role="status">{message}</p>}
-    {result&&<div><p>Probe {result.probe_id}: {result.outcome} · {result.duration_ms===null?"Not measured":result.duration_ms+" ms"}</p>
+    {result&&<div><p>Probe {result.probe_id}: {result.outcome} · {result.reason} · {result.duration_ms===null?"Not measured":result.duration_ms+" ms"}</p>
+      {result.reason==="TIMEOUT"&&<p className="warning">Transport timed out; remote execution or billing may remain uncertain.</p>}
       <p>Profile {result.profile_id??"None selected"} · {result.capability} · registry revision {Number.isSafeInteger(result.registry_revision)?result.registry_revision:"Not representable in browser"}</p></div>}
   </div>;
 }
