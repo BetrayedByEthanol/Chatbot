@@ -167,3 +167,47 @@ def test_real_collected_stream_scope_gap_reconnect_and_revocation(dsn, monkeypat
             call(dsn, revoke_inspection_session, operator(user), token.session_id)
             ack(ws, resumed)
             close_code(ws, 4403)
+
+
+def test_consent_bound_metadata_stream_closes_on_consent_withdrawal(dsn, monkeypatch):
+    from persona_agent.application_contracts import InspectionContent
+    from persona_agent.inspection_consent import revoke_inspection_consent
+    from test_p35_f2b_private_diagnostics import private_token
+
+    monkeypatch.setattr(admin_stream, "POLL_SECONDS", 0.01)
+    user, iid = seed(dsn)
+    _, _, grant, token = private_token(dsn, user, iid, InspectionContent.MEMORY)
+    app = admin_http.create_admin_api(dsn=dsn, directory="/unused", instance_id=iid)
+    with TestClient(app, base_url=BASE, headers={"Origin": BASE}) as client:
+        assert login(client, "inspection", token.token).status_code == 200
+        with client.websocket_connect(WS, headers={"Origin": BASE}) as ws:
+            subscribe(ws)
+            page = ws.receive_json()
+            assert page["records"] == []
+            call(dsn, revoke_inspection_consent, operator(user), grant.grant_id)
+            ack(ws, page)
+            close_code(ws, 4403)
+
+
+def test_stream_session_expiry_and_cursor_reset(boundary, monkeypatch):
+    client, state, iid = boundary
+    clock = [10.0]
+    monkeypatch.setattr(admin_http, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(admin_stream, "POLL_SECONDS", 0.01)
+
+    def page(dsn, token, instance, after):
+        if after:
+            raise ValueError("tail cursor exceeds scope watermark")
+        return DiagnosticTailPage((), 0, 0, False, 0, 0)
+
+    monkeypatch.setattr(admin_stream, "_page", page)
+    assert login(client, "inspection", INSPECTION).status_code == 200
+    with client.websocket_connect(WS, headers={"Origin": BASE}) as ws:
+        subscribe(ws, "1")
+        close_code(ws, 4409)
+    with client.websocket_connect(WS, headers={"Origin": BASE}) as ws:
+        subscribe(ws)
+        frame = ws.receive_json()
+        clock[0] += admin_http.SESSION_SECONDS
+        ack(ws, frame)
+        close_code(ws, 4403)
