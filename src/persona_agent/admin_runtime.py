@@ -12,11 +12,12 @@ import sys
 from threading import Lock
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from .local_runtime import Settings, SCHEMA_TABLES, _lock, _ready, check_dependencies, service_environment
-from .local_transport import CONTROL_SOCKET, LocalUnavailable, control, runtime_directory
+from .local_transport import CONTROL_SOCKET, LocalUnavailable, control, runtime_directory, worker_control
 from .local_worker import WORKERS
+from .worker_control_contracts import WorkerChange, WorkerSnapshot, WorkerAction, WorkerOutcome, RegisteredRole
 
 RuntimeAction = Literal["start", "stop", "restart"]
 WORKER_STATES = ("PROCESS_ALIVE", "NOT_RUNNING", "SPAWN_FAILED", "RESTART_LIMIT")
@@ -49,6 +50,7 @@ class RuntimeView(Contract):
     configured_workers: list[str] = Field(default_factory=list)
     configuration: Literal["VALID", "INVALID"]
     startup_dependencies: Dependencies | None = None
+    worker_control: WorkerSnapshot | None = None
 
 
 class HealthView(Contract):
@@ -66,6 +68,12 @@ class ActionRequest(Contract):
 class ActionView(Contract):
     action: RuntimeAction
     outcome: Literal["COMPLETED", "NOT_COMPLETED", "UNKNOWN", "BUSY", "BLOCKED"]
+    runtime: RuntimeView
+
+
+class WorkerActionView(RegisteredRole):
+    action: WorkerAction
+    outcome: WorkerOutcome
     runtime: RuntimeView
 
 
@@ -152,18 +160,27 @@ class RuntimeController:
                 os.close(fd)
                 return RuntimeView(state="STOPPED", application="NOT_RUNNING",
                     control_socket=endpoint, owner_lock="FREE", **common)
-        if raw.get("type") != "runtime_status" or raw.get("state") not in ("RUNNING", "DRAINING"):
+        return self._runtime_view(raw, common)
+
+    def _runtime_view(self, raw, common):
+        if not isinstance(raw, dict) or raw.get("type") != "runtime_status" or raw.get("state") not in ("RUNNING", "DRAINING"):
             return RuntimeView(state="UNAVAILABLE", application="UNKNOWN",
                 control_socket="UNAVAILABLE", owner_lock="UNKNOWN", **common)
         workers = raw.get("workers")
         workers = {k: v for k, v in workers.items() if k in WORKERS
                    and isinstance(v, str) and v in WORKER_STATES} if isinstance(workers, dict) else {}
         state = raw["state"]
+        try:
+            worker_snapshot = WorkerSnapshot.model_validate(raw.get("worker_control"))
+        except ValidationError:
+            # Older supervisor or invalid metadata: do not infer controllability.
+            worker_snapshot = None
         return RuntimeView(state=state, application="LISTENING" if state == "RUNNING" else "DRAINING",
             control_socket="REACHABLE", owner_lock="HELD",
             active_requests=_nonnegative(raw.get("active_requests")),
             uptime_seconds=_nonnegative(raw.get("uptime_seconds")),
-            workers=workers, startup_dependencies=_dependencies(raw.get("startup_dependencies")), **common)
+            workers=workers, startup_dependencies=_dependencies(raw.get("startup_dependencies")),
+            worker_control=worker_snapshot, **common)
 
     def health(self):
         settings = self._settings()
@@ -207,5 +224,40 @@ class RuntimeController:
             outcome = ("COMPLETED" if result.returncode == 0 and after.state == expected else
                        "UNKNOWN" if after.state == "UNAVAILABLE" else "NOT_COMPLETED")
             return ActionView(action=action, outcome=outcome, runtime=after)
+        finally:
+            self._actions.release()
+
+
+    def execute_worker(self, change: WorkerChange):
+        if type(change) is not WorkerChange:
+            raise ValueError("invalid worker change")
+
+        def result(outcome, runtime):
+            return WorkerActionView(role=change.role, action=change.action,
+                                    outcome=outcome, runtime=runtime)
+
+        if not self._actions.acquire(blocking=False):
+            return result("BUSY", self.status())
+        try:
+            before = self.status()
+            if before.state != "RUNNING":
+                return result("BLOCKED", before)
+            if before.worker_control is None:
+                return result("UNAVAILABLE", before)
+            try:
+                raw = worker_control(self.directory, change, timeout=3)
+                if (raw.get("type") != "worker_control_result"
+                        or raw.get("outcome") not in ("ACCEPTED", "NO_CHANGE", "STALE",
+                                                       "BLOCKED", "SIGNAL_FAILED")):
+                    return result("UNKNOWN", self.status())
+                common = dict(configuration=before.configuration,
+                              configured_workers=before.configured_workers)
+                after = self._runtime_view(raw.get("runtime"), common)
+                if after.worker_control is None or after.worker_control.epoch != before.worker_control.epoch:
+                    return result("UNKNOWN", self.status())
+                return result(raw["outcome"], after)
+            except (OSError, ValueError, LocalUnavailable):
+                # Delivery may already have occurred. Never replay a command.
+                return result("UNKNOWN", self.status())
         finally:
             self._actions.release()

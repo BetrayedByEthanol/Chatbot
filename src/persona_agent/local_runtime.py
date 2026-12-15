@@ -14,6 +14,9 @@ import subprocess
 import sys
 import threading
 import time
+from uuid import uuid4
+
+from .worker_control_contracts import WorkerChange, WorkerSnapshot, WorkerView, DRAIN_SECONDS
 
 from .local_transport import (
     APP_SOCKET,CONTROL_SOCKET,MAX_REQUEST,MAX_RESPONSE,LocalUnavailable,
@@ -176,6 +179,12 @@ class Supervisor:
         self.failures={}
         self.next_restart={}
         self.attempts={}
+        # Deployment-local overrides; the startup allowlist remains fixed.
+        self.worker_epoch=uuid4()
+        self.worker_enabled=set(settings.workers)
+        self.worker_revisions={role:0 for role in WORKERS}
+        self.worker_drains={}
+        self.worker_drain_timeouts=set()
         self.active=set()
         self.mutex=threading.Lock()
         self.draining=False
@@ -188,13 +197,32 @@ class Supervisor:
             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
             pass_fds=(self.lock_fd,),close_fds=True,env=service_environment(os.environ))
 
+    def _alive(self,role):
+        child=self.children.get(role)
+        return child is not None and child.poll() is None
+
+    def _worker_changed(self,role):
+        self.worker_revisions[role]+=1
+
     def maintain(self):
         if self.draining:
             return
         now=time.monotonic()
         for role in self.settings.workers:
-            child=self.children.get(role)
-            if child is not None and child.poll() is None:
+            alive=self._alive(role)
+            if role in self.worker_drains:
+                if now>=self.worker_drains[role] and role not in self.worker_drain_timeouts:
+                    # The deadline is for an observed exit, not an inferred
+                    # historical exit time. Never start a late replacement.
+                    self.worker_enabled.discard(role)
+                    self.worker_drain_timeouts.add(role)
+                    self._worker_changed(role)
+                if not alive:
+                    del self.worker_drains[role]
+                    self._worker_changed(role)
+                if alive:
+                    continue
+            if role not in self.worker_enabled or alive:
                 continue
             if now<self.next_restart.get(role,0):
                 continue
@@ -203,14 +231,90 @@ class Supervisor:
             if len(attempts)>=5:
                 self.failures[role]="RESTART_LIMIT"
                 self.next_restart[role]=now+60
+                self._worker_changed(role)
                 continue
             attempts.append(now)
+            self._worker_changed(role)
             try:
                 self.children[role]=self.spawn(role)
                 self.failures.pop(role,None)
             except OSError:
                 self.failures[role]="SPAWN_FAILED"
             self.next_restart[role]=now+min(2**(len(attempts)-1),16)
+
+    def worker_snapshot(self):
+        now=time.monotonic()
+        rows=[]
+        for role in WORKERS:
+            configured=role in self.settings.workers
+            enabled=role in self.worker_enabled
+            alive=self._alive(role)
+            deadline=self.worker_drains.get(role)
+            timed_out=role in self.worker_drain_timeouts
+            retry=max(0,self.next_restart.get(role,0)-now)
+            if not configured:
+                state="NOT_CONFIGURED"
+            elif self.draining:
+                state="SUPERVISOR_DRAINING"
+            elif deadline is not None:
+                state="DRAIN_TIMEOUT" if timed_out else ("RESTART_PENDING" if enabled else "DRAINING")
+            elif not enabled:
+                state="DISABLED"
+            elif alive:
+                state="RUNNING"
+            elif self.failures.get(role)=="RESTART_LIMIT" and retry>0:
+                state="RESTART_LIMIT"
+            elif self.failures.get(role)=="SPAWN_FAILED":
+                state="SPAWN_FAILED"
+            elif retry>0:
+                state="BACKOFF"
+            else:
+                state="WAITING"
+            rows.append(WorkerView(role=role,configured=configured,enabled=enabled,
+                revision=str(self.worker_revisions[role]),state=state,process_alive=alive,
+                last_drain_timed_out=timed_out,
+                drain_remaining_seconds=min(DRAIN_SECONDS,max(0,deadline-now)) if deadline is not None else None,
+                retry_after_seconds=min(60,retry) if configured and enabled and not alive and retry>0 else None,
+                recent_start_attempts=sum(now-x<60 for x in self.attempts.get(role,[]))))
+        return WorkerSnapshot(epoch=self.worker_epoch,workers=rows).model_dump(mode="json")
+
+    def change_worker(self,change):
+        """Called only by the supervisor control loop, never a request thread."""
+        role=change.role
+        if change.expected_epoch!=self.worker_epoch or change.expected_revision!=str(self.worker_revisions[role]):
+            return "STALE"
+        if self.draining or self.shutdown.is_set() or role not in self.settings.workers:
+            return "BLOCKED"
+        if role in self.worker_drains:
+            return "BLOCKED"
+        enabled=role in self.worker_enabled
+        alive=self._alive(role)
+        action=change.action
+        if action=="enable":
+            if enabled:
+                return "NO_CHANGE"
+            # A disabled role is never re-enabled while an old child drains.
+            if alive:
+                return "BLOCKED"
+            self.worker_enabled.add(role)
+        elif action=="disable":
+            if not enabled:
+                return "NO_CHANGE"
+        elif not enabled or not alive:
+            # Restart is a graceful replacement of an existing child, not a
+            # mechanism to clear cooldown or replay failed operations.
+            return "BLOCKED"
+        if action in ("disable","restart") and alive:
+            try:
+                self.children[role].terminate()
+            except OSError:
+                return "SIGNAL_FAILED"
+            self.worker_drains[role]=time.monotonic()+DRAIN_SECONDS
+        if action=="disable":
+            self.worker_enabled.discard(role)
+        self.worker_drain_timeouts.discard(role)
+        self._worker_changed(role)
+        return "ACCEPTED"
 
     def status(self):
         with self.mutex:
@@ -223,13 +327,14 @@ class Supervisor:
         return {"type":"runtime_status","state":"DRAINING" if self.draining else "RUNNING",
                 "application":"DRAINING" if self.draining else "LISTENING","active_requests":active,
                 "workers":workers,"worker_health_semantics":"process liveness only; not progress or claim eligibility",
-                "startup_dependencies":self.dependencies,"uptime_seconds":int(time.monotonic()-self.started)}
+                "startup_dependencies":self.dependencies,"uptime_seconds":int(time.monotonic()-self.started),
+                "worker_control":self.worker_snapshot()}
 
     def request_stop(self,force=False):
         if not self.draining:
             self.draining=True
-            for child in self.children.values():
-                if child.poll() is None:
+            for role,child in self.children.items():
+                if child.poll() is None and role not in self.worker_drains:
                     child.terminate()
         self.force=self.force or force
 
@@ -287,7 +392,17 @@ class Supervisor:
                 if len(raw)>512 or not raw.endswith(b"\n"):
                     raise ValueError("invalid control request")
                 request=json.loads(raw)
-                if type(request) is not dict or set(request)!={"action"}:
+                if type(request) is not dict:
+                    raise ValueError("invalid control request")
+                if request.get("action")=="worker-control":
+                    if set(request)!={"action","change"}:
+                        raise ValueError("invalid worker request")
+                    change=WorkerChange.model_validate(request["change"])
+                    outcome=self.change_worker(change)
+                    _send(peer,{"type":"worker_control_result","outcome":outcome,
+                                "runtime":self.status()})
+                    return
+                if set(request)!={"action"}:
                     raise ValueError("invalid control request")
                 action=request["action"]
                 if action=="stop":
