@@ -6,6 +6,7 @@ disk staging, logging or provider traffic. Missing/locked stores fail closed.
 import json
 import sys
 from itertools import islice
+from contextlib import closing
 from uuid import UUID
 
 from .credential_backend import attributes, valid_secret
@@ -23,7 +24,7 @@ def perform(service, request):
         raise ValueError("invalid attributes")
     if action == "store" and not valid_secret(request["secret"]):
         raise ValueError("invalid secret")
-    with service.dbus_init() as connection:
+    with closing(service.dbus_init()) as connection:
         # Search globally: a duplicate in any collection is an ambiguous
         # reference, not permission to choose or overwrite one of the items.
         items = list(islice(service.search_items(connection, attrs), 2))
