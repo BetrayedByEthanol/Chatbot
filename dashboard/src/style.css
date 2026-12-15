@@ -48,3 +48,9 @@ select:focus-visible { outline: 2px solid #8ebaff; outline-offset: 3px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
 .confirmation { border-left: 3px solid #f0c489; padding: 12px; margin-top: 16px; }
 .workspace .panel { margin-bottom: 16px; overflow-x: auto; }
+
+.workspace fieldset { border: 1px solid #485773; border-radius: 6px; padding: 12px; margin: 12px 0; min-width: 0; }
+.workspace fieldset label, .workspace .panel > label { display: flex; flex-direction: column; gap: 5px; margin: 9px 0; }
+.workspace label.check-option { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.workspace .check-option input { width: auto; }
+.workspace .model-preview { overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow-y: auto; }
