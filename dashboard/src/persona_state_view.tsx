@@ -90,10 +90,10 @@ function RelationshipPanel({value:v}:{value:Relationship}){
       <dt>Familiarity</dt><dd>{v.familiarity}</dd><dt>Effective rapport</dt><dd>{displayed(v.rapport)} · {v.rapport_status}</dd></dl>
     <p>Older familiarity and rapport values: NOT_RECORDED. These are owner-defined interaction measures, not verified attachment.</p>
     <h3>Current eligible explicit preferences</h3>
-    {!v.preferences.length?<p>No current eligible preferences.</p>:<div className="table-wrap"><table><thead><tr><th>Preference / scope</th><th>Current value / version</th><th>Evidence</th></tr></thead>
+    {!v.preferences.length?<p>No current eligible preferences.</p>:<div className="table-wrap"><table><thead><tr><th>Preference / scope</th><th>Previous → current value / version</th><th>Evidence</th></tr></thead>
       <tbody>{v.preferences.map(p=><tr key={p.preference_key+":"+p.scope_key}><td>{p.preference_key}<br/>{p.scope_key}</td>
-        <td>{p.preference_value} · {p.status} · {p.version}</td><td>{p.source_turn_id}<br/>{p.updated_at}</td></tr>)}</tbody></table></div>}
-    {more(v.preferences_truncated)}<p className="muted">Superseded or withdrawn preference text is not restored from history.</p></div>
+        <td>{transition(p.previous_value,p.preference_value)}<br/>{transition(p.previous_version,p.version)} · {p.status}</td><td>Current turn {p.source_turn_id}<br/>Event {displayed(p.event_id)}<br/>{p.updated_at}<br/>Previous turn {displayed(p.previous_source_turn_id)}<br/>Previous event {displayed(p.previous_event_id)}</td></tr>)}</tbody></table></div>}
+    {more(v.preferences_truncated)}<p className="muted">Historical fixed-enum values appear only for an eligible predecessor of the current active slot. They are not current instructions. Withdrawn or free-text historical values remain withheld.</p></div>
     <div className="panel"><h3>Recorded interaction changes</h3>
       {!v.interactions.length?<p>No retained interaction observations.</p>:<div className="table-wrap"><table><thead><tr><th>Observed source / time</th><th>Feedback</th><th>Previous → recorded count</th><th>Evidence events</th></tr></thead>
         <tbody>{v.interactions.map(r=><tr key={r.observation_id}><td>{r.source_turn_at}<br/>{r.recorded_at}<br/>{r.source_turn_id}</td>
@@ -212,13 +212,13 @@ export function PersonaState({session,onDenied}:{session:InspectionSession;onDen
       onClick={()=>go(d)}>{labels[d]}</button>)}<button className="secondary" onClick={()=>{hide();setRevision(n=>n+1);}}>Refresh metadata</button></div>
     {busy&&<p role="status">Reading scoped records…</p>}{notice&&<p className="notice" role="status">{notice}</p>}
     {history&&<><div className="panel"><h2>Stored head and observed state-change history</h2><p>Observed {history.observed_at}</p>
-      {history.stored_head?<dl><dt>Owner version / evidence revision</dt><dd>{history.stored_head.version} / {history.stored_head.evidence_revision}</dd>
+      {history.stored_head?<dl><dt>Owner version / evidence revision</dt><dd>{history.stored_head.version} / {displayed(history.stored_head.evidence_revision)}</dd>
         <dt>Updated / source time</dt><dd>{history.stored_head.updated_at}<br/>{displayed(history.stored_head.source_at)}</dd>
         <dt>Evidence next expiry</dt><dd>{displayed(history.stored_head.evidence_next_expiry)}</dd></dl>:<p>No retained state head for this domain.</p>}
       {!history.records.length?<p>No retained change events on this page.</p>:<div className="table-wrap"><table><thead><tr><th>Recorded event / time</th><th>Previous → recorded revision / status</th><th>Exact evidence</th></tr></thead>
         <tbody>{history.records.map(r=><tr key={r.event_id}><td>{r.event_type}<br/>Stream {r.stream_sequence} · {r.recorded_at}<br/>{r.event_id}</td>
           <td>{transition(r.previous_version,r.current_version)}<br/>{transition(r.previous_status,r.current_status)}</td>
-          <td>Object {displayed(r.object_id)}<br/>Turn {displayed(r.source_turn_id)}<br/>Evidence event {displayed(r.evidence_event_id)}</td></tr>)}</tbody></table></div>}
+          <td>Object {displayed(r.object_id)}<br/>Turn {displayed(r.source_turn_id)}<br/>Evidence event {displayed(r.evidence_event_id)}<br/>Previous event {displayed(r.previous_event_id)}</td></tr>)}</tbody></table></div>}
       <div className="actions"><button className="secondary" disabled={!historyCursor} onClick={()=>{hide();setHistoryCursor(null);}}>Newest events</button>
         <button className="secondary" disabled={!history.next_before} onClick={()=>{hide();setHistoryCursor(history.next_before);}}>Older events</button></div>
       {more(history.truncated)}<p className="muted">Retained owner revisions and status transitions only. Numeric mood/rapport history and unavailable previous values remain unknown. Evidence IDs are not proof of current source eligibility.</p></div>
