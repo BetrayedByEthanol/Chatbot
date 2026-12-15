@@ -428,6 +428,8 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             raise HTTPException(403, "NOT_AUTHORIZED") from None
         except ValueError:
             raise HTTPException(422, "INVALID_REQUEST") from None
+        except (psycopg.Error, OSError):
+            raise HTTPException(503, "INSPECTION_UNAVAILABLE") from None
         finally:
             turn_reads.release()
 
@@ -452,6 +454,30 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
     @app.get(PREFIX + "/turns/{turn_id}/candidates/{record_id}", response_model=CandidateContent)
     def turn_candidate(turn_id: UUID, record_id: UUID, request: Request):
         return turn_read(request, read_candidate_content, turn_id, record_id)
+
+    from .admin_execution import (QueueRequest, QueuePage, OperationDetail, Overview,
+        AlignmentRequest, Alignment, BudgetRequest, Budgets, read_queue, read_operation,
+        read_overview, read_alignment, read_budgets)
+
+    @app.get(PREFIX + "/execution/overview", response_model=Overview)
+    def execution_overview(request: Request):
+        return turn_read(request, read_overview)
+
+    @app.post(PREFIX + "/execution/queue", response_model=QueuePage)
+    def execution_queue(body: QueueRequest, request: Request):
+        return turn_read(request, read_queue, body)
+
+    @app.get(PREFIX + "/execution/operations/{operation_id}", response_model=OperationDetail)
+    def execution_operation(operation_id: UUID, request: Request):
+        return turn_read(request, read_operation, operation_id)
+
+    @app.post(PREFIX + "/execution/alignment", response_model=Alignment)
+    def execution_alignment(body: AlignmentRequest, request: Request):
+        return turn_read(request, read_alignment, body)
+
+    @app.post(PREFIX + "/execution/budgets", response_model=Budgets)
+    def execution_budgets(body: BudgetRequest, request: Request):
+        return turn_read(request, read_budgets, body)
 
     @app.post(PREFIX + "/rename/preview", response_model=PreviewView | ReceiptView)
     def preview(body: RenamePreview, request: Request):

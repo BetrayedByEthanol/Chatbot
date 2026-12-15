@@ -179,50 +179,53 @@ def inspect_alignment(connection,token,instance_id,epoch,*,limit=100,after_task=
         type(limit) is not int or not 1<=limit<=200 or
         (after_task is not None and type(after_task) is not UUID)):
         raise ValueError("invalid alignment page")
-    def query(cur,identity,now):
-        scope=(*_scope(identity),epoch)
-        cur.execute(
-            """SELECT p.background_epoch,p.selection_generation,p.presence_revision,p.status,
-                      p.preparation_stage,p.alignment_scanned_count,p.preparation_updated_at,
-                      c.certified_at,c.checked_tasks,c.eligible_tasks,c.blocked_tasks,c.review_tasks,
-                      coalesce(s.mode='BACKGROUND' AND s.background_epoch=p.background_epoch
-                       AND s.generation=p.selection_generation,false) AS selected_epoch_matches
-               FROM background_preparation_epochs p LEFT JOIN background_alignment_certificates c
-                 ON c.user_id=p.user_id AND c.instance_id=p.instance_id AND c.background_epoch=p.background_epoch
-               LEFT JOIN persona_selection s ON s.user_id=p.user_id AND s.instance_id=p.instance_id
-               WHERE p.user_id=%s AND p.instance_id=%s AND p.background_epoch=%s""",scope)
-        head=cur.fetchone()
-        if head is None:
-            raise PermissionDenied("inspection target unavailable")
-        cur.execute(
-            """SELECT a.task_id,a.task_version,a.goal_id,a.procedure_run_id,a.procedure_run_version,
-                      a.decision,a.reason,a.priority_rank,a.verified_at,
-                      t.version AS observed_task_version,r.version AS observed_run_version,
-                      (t.version=a.task_version) AS task_version_matches,
-                      CASE WHEN a.procedure_run_id IS NOT NULL THEN r.version=a.procedure_run_version END AS run_version_matches,
-                      NOT EXISTS (SELECT 1 FROM jsonb_each_text(a.goal_versions) pin
-                         WHERE NOT EXISTS (SELECT 1 FROM goal_records g WHERE g.user_id=a.user_id
-                            AND g.instance_id=a.instance_id AND g.goal_id::text=pin.key AND g.version::text=pin.value))
-                         AS recorded_goal_versions_match,
-                      (a.goal_dependency_pins IS NOT NULL) AS dependency_pins_recorded
-               FROM background_alignment_task_checks a
-               LEFT JOIN goal_tasks t ON t.task_id=a.task_id AND t.user_id=a.user_id AND t.instance_id=a.instance_id
-               LEFT JOIN procedure_runs r ON r.run_id=a.procedure_run_id AND r.user_id=a.user_id AND r.instance_id=a.instance_id
-               WHERE a.user_id=%s AND a.instance_id=%s AND a.background_epoch=%s
-                 AND (%s::uuid IS NULL OR a.task_id>%s)
-               ORDER BY a.task_id LIMIT %s""",(*scope,after_task,after_task,limit+1))
-        checks=cur.fetchall()
-        cur.execute(
-            """SELECT conversation_id,source_turn_id,source_sequence,domain,status,owner_ref,decided_at,created_at
-               FROM background_critical_updates WHERE user_id=%s AND instance_id=%s AND background_epoch=%s
-               ORDER BY created_at DESC,source_turn_id DESC LIMIT 21""",scope)
-        critical=cur.fetchall()
-        return {"epoch":dict(head),"records":[dict(r) for r in checks[:limit]],
-                "next_after_task":checks[limit-1]["task_id"] if len(checks)>limit else None,
-                "truncated":len(checks)>limit,
-                "critical_updates":[dict(r) for r in critical[:20]],"critical_truncated":len(critical)>20,
-                "current_admission":None,"coverage":"recorded findings and partial version matches; no dependency/lease reauthorization"}
-    return _read(connection,token,instance_id,query)
+    return _read(connection,token,instance_id,
+        lambda cur,identity,now:_alignment_projection(cur,identity,epoch,limit,after_task))
+
+
+def _alignment_projection(cur,identity,epoch,limit,after_task):
+    scope=(*_scope(identity),epoch)
+    cur.execute(
+        """SELECT p.background_epoch,p.selection_generation,p.presence_revision,p.status,
+                  p.preparation_stage,p.alignment_scanned_count,p.preparation_updated_at,
+                  c.certified_at,c.checked_tasks,c.eligible_tasks,c.blocked_tasks,c.review_tasks,
+                  coalesce(s.mode='BACKGROUND' AND s.background_epoch=p.background_epoch
+                   AND s.generation=p.selection_generation,false) AS selected_epoch_matches
+           FROM background_preparation_epochs p LEFT JOIN background_alignment_certificates c
+             ON c.user_id=p.user_id AND c.instance_id=p.instance_id AND c.background_epoch=p.background_epoch
+           LEFT JOIN persona_selection s ON s.user_id=p.user_id AND s.instance_id=p.instance_id
+           WHERE p.user_id=%s AND p.instance_id=%s AND p.background_epoch=%s""",scope)
+    head=cur.fetchone()
+    if head is None:
+        raise PermissionDenied("inspection target unavailable")
+    cur.execute(
+        """SELECT a.task_id,a.task_version,a.goal_id,a.procedure_run_id,a.procedure_run_version,
+                  a.decision,a.reason,a.priority_rank,a.verified_at,
+                  t.version AS observed_task_version,r.version AS observed_run_version,
+                  (t.version=a.task_version) AS task_version_matches,
+                  CASE WHEN a.procedure_run_id IS NOT NULL THEN r.version=a.procedure_run_version END AS run_version_matches,
+                  NOT EXISTS (SELECT 1 FROM jsonb_each_text(a.goal_versions) pin
+                     WHERE NOT EXISTS (SELECT 1 FROM goal_records g WHERE g.user_id=a.user_id
+                        AND g.instance_id=a.instance_id AND g.goal_id::text=pin.key AND g.version::text=pin.value))
+                     AS recorded_goal_versions_match,
+                  (a.goal_dependency_pins IS NOT NULL) AS dependency_pins_recorded
+           FROM background_alignment_task_checks a
+           LEFT JOIN goal_tasks t ON t.task_id=a.task_id AND t.user_id=a.user_id AND t.instance_id=a.instance_id
+           LEFT JOIN procedure_runs r ON r.run_id=a.procedure_run_id AND r.user_id=a.user_id AND r.instance_id=a.instance_id
+           WHERE a.user_id=%s AND a.instance_id=%s AND a.background_epoch=%s
+             AND (%s::uuid IS NULL OR a.task_id>%s)
+           ORDER BY a.task_id LIMIT %s""",(*scope,after_task,after_task,limit+1))
+    checks=cur.fetchall()
+    cur.execute(
+        """SELECT conversation_id,source_turn_id,source_sequence,domain,status,owner_ref,decided_at,created_at
+           FROM background_critical_updates WHERE user_id=%s AND instance_id=%s AND background_epoch=%s
+           ORDER BY created_at DESC,source_turn_id DESC LIMIT 21""",scope)
+    critical=cur.fetchall()
+    return {"epoch":dict(head),"records":[dict(r) for r in checks[:limit]],
+            "next_after_task":checks[limit-1]["task_id"] if len(checks)>limit else None,
+            "truncated":len(checks)>limit,
+            "critical_updates":[dict(r) for r in critical[:20]],"critical_truncated":len(critical)>20,
+            "current_admission":None,"coverage":"recorded findings and partial version matches; no dependency/lease reauthorization"}
 
 
 def inspect_retrieval(connection,token,instance_id,turn_id):
