@@ -195,7 +195,7 @@ class DiagnosticTailPage:
 
 def tail_collected_diagnostics(connection,token,instance_id,*,after=0,limit=100,
                               minimum_level=Severity.TRACE,domain=None,trace_id=None,
-                              since=None):
+                              since=None,live_bound_consent=False):
     """Scan collected records in scoped commit order, not producer timestamps.
 
     Filters apply after the bounded scan, so a filter cannot hide a cursor
@@ -205,7 +205,8 @@ def tail_collected_diagnostics(connection,token,instance_id,*,after=0,limit=100,
     No unbounded count or cross-scope activity leaks.
     """
     from datetime import datetime
-    if (type(after) is not int or not 0<=after<=2**63-1
+    if (type(live_bound_consent) is not bool
+        or type(after) is not int or not 0<=after<=2**63-1
         or type(limit) is not int or not 1<=limit<=200
         or type(minimum_level) is not Severity
         or (domain is not None and type(domain) is not DiagnosticDomain)
@@ -246,4 +247,5 @@ def tail_collected_diagnostics(connection,token,instance_id,*,after=0,limit=100,
             and (since is None or r["recorded_at"]>=since))
         return DiagnosticTailPage(records,end,high,more,unavailable,len(scanned)-len(records))
 
-    return _authorized_read(connection,token,instance_id,InspectionAction.READ_METADATA,query)
+    return _authorized_read(connection,token,instance_id,InspectionAction.READ_METADATA,query,
+                            live_bound_consent=live_bound_consent)
