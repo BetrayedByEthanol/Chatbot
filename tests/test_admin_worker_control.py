@@ -359,3 +359,25 @@ def test_facade_does_not_retry_uncertain_worker_delivery(live, monkeypatch):
     assert result.outcome == "UNKNOWN" and sent == [change]
     assert "private transport detail" not in result.model_dump_json()
     assert result.runtime.worker_control is not None
+
+
+def test_facade_serializes_with_runtime_actions_and_old_supervisor_fails_closed(live, monkeypatch):
+    from persona_agent import admin_runtime
+    facade = RuntimeController(live.directory, env=ENV)
+    change = live.change("memory", "disable")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("worker control should not have been dispatched")
+
+    monkeypatch.setattr(admin_runtime, "worker_control", unexpected)
+    facade._actions.acquire()
+    try:
+        assert facade.execute_worker(change).outcome == "BUSY"
+    finally:
+        facade._actions.release()
+    old_status = control(live.directory, "status")
+    old_status.pop("worker_control")
+    monkeypatch.setattr(admin_runtime, "control", lambda *args, **kwargs: old_status)
+    assert facade.status().worker_control is None
+    assert facade.execute_worker(change).outcome == "UNAVAILABLE"
+    assert row(live.snapshot(), "memory").process_alive
