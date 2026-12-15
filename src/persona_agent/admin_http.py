@@ -1,0 +1,373 @@
+"""ADM-1A: loopback-only browser adapter; no runtime, issuer or owner authority."""
+from dataclasses import dataclass, field
+from datetime import datetime
+import hashlib
+import hmac
+import re
+import secrets
+from threading import Lock
+from time import monotonic
+from typing import Literal
+from uuid import UUID
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, ValidationError
+import psycopg
+
+from .application_auth import authenticate_application
+from .inspection import InspectionAction, check_inspection_access, inspect_instance
+from .local_admin_core import _connect
+from .local_transport import application_request, LocalUnavailable
+from .operational_admin_contracts import RenamePersonaChange
+from .runtime import PermissionDenied, StaleSelection
+
+PREFIX = "/api/v1/admin"
+COOKIE = "persona_admin_session"
+SESSION_SECONDS = 900
+MAX_SESSIONS = 32
+MAX_BODY = 16384
+HEX = r"^[0-9a-f]{64}$"
+SESSION_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+
+
+class Contract(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Login(Contract):
+    kind: Literal["inspection", "application"]
+    credential: SecretStr = Field(min_length=43, max_length=47)
+
+
+class SessionView(Contract):
+    kind: Literal["inspection", "application"]
+    instance_id: UUID
+
+
+class InstanceView(Contract):
+    instance_id: UUID
+    user_id: UUID
+    persona_id: UUID
+    version: int
+    mode: str
+    generation: int | None
+    background_epoch: int | None
+    presence_revision: int | None
+
+
+class RenamePreview(Contract):
+    request_id: UUID
+    change: RenamePersonaChange
+
+
+class RenameTarget(Contract):
+    target_id: UUID
+    label: str | None
+    version: int
+    status: Literal["CONFIGURED"]
+
+
+class PreviewView(Contract):
+    type: Literal["operational_admin_preview"]
+    request_id: UUID
+    instance_id: UUID
+    generation: int
+    change: RenamePersonaChange
+    target: RenameTarget
+    approval_sha256: str = Field(pattern=HEX)
+    expires_at: datetime
+    status: Literal["PENDING"]
+    expected_version_matches: StrictBool
+    owner_validation: Literal["PENDING_APPROVAL"]
+    execution_authorized: Literal[False]
+    semantics: str
+    preview_binding: str = Field(pattern=HEX)
+
+
+class ReceiptView(Contract):
+    type: Literal["operational_admin_receipt"]
+    request_id: UUID
+    action: Literal["RENAME_PERSONA"]
+    target_id: UUID
+    result_version: int
+    result_status: str
+    current_version: int
+    current_status: str
+    event_id: UUID
+    approved_at: datetime
+    approval_source: Literal["AUTHENTICATED_APPLICATION"]
+    replayed: StrictBool
+    execution_authorized: Literal[False]
+    operation_stop_confirmed: Literal[False]
+
+
+class PendingReceipt(Contract):
+    type: Literal["operational_admin_receipt"]
+    request_id: UUID
+    status: Literal["PENDING", "EXPIRED"]
+    execution_authorized: Literal[False]
+
+
+class ReceiptRequest(Contract):
+    request_id: UUID
+    approval_sha256: str = Field(pattern=HEX)
+    preview_binding: str = Field(pattern=HEX)
+
+
+class ApproveRequest(ReceiptRequest):
+    confirmed: StrictBool
+
+
+@dataclass(frozen=True)
+class _Session:
+    kind: str
+    credential: str = field(repr=False)
+    expires: float
+    nonce: str = field(repr=False)
+
+
+class _Sessions:
+    """Bounded process-local browser handles, not new domain credentials."""
+    def __init__(self):
+        self._lock = Lock()
+        self._items = {}
+
+    def _prune(self):
+        now = monotonic()
+        for key in list(self._items):
+            if self._items[key].expires <= now:
+                del self._items[key]
+
+    @staticmethod
+    def _key(token):
+        if not isinstance(token, str) or not SESSION_TOKEN.fullmatch(token):
+            return None
+        return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+    def create(self, kind, credential, previous):
+        token = secrets.token_urlsafe(32)
+        with self._lock:
+            self._prune()
+            self._items.pop(self._key(previous), None)
+            if len(self._items) >= MAX_SESSIONS:
+                raise HTTPException(503, "SESSION_CAPACITY")
+            self._items[self._key(token)] = _Session(
+                kind, credential, monotonic() + SESSION_SECONDS, secrets.token_hex(32))
+        return token
+
+    def get(self, token):
+        with self._lock:
+            self._prune()
+            session = self._items.get(self._key(token))
+        if session is None:
+            raise HTTPException(401, "SESSION_REQUIRED")
+        return session
+
+    def remove(self, token):
+        with self._lock:
+            self._items.pop(self._key(token), None)
+
+
+def create_admin_api(*, dsn: str, directory, instance_id: UUID, port: int = 8765) -> FastAPI:
+    """Trusted host configuration only. Serve on 127.0.0.1, one process, no proxy.
+
+    No issuance routes, no CLI parsing, no global configuration authority.
+    Runtime command requests still go through the existing same-UID socket.
+    """
+    if type(instance_id) is not UUID or type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("invalid trusted admin API configuration")
+    host = f"127.0.0.1:{port}"
+    origin = f"http://{host}"
+    sessions = _Sessions()
+    binding_key = secrets.token_bytes(32)
+    app = FastAPI(title="Persona local administration", docs_url=None,
+                  redoc_url=None, openapi_url=None)
+
+    def error(status, code):
+        return JSONResponse(status_code=status, content={"detail": code},
+                            headers={"Cache-Control": "no-store"})
+
+    @app.exception_handler(RequestValidationError)
+    def invalid_request(request, exc):
+        return error(422, "INVALID_REQUEST")
+
+    @app.middleware("http")
+    async def browser_boundary(request: Request, call_next):
+        # Exact Host blocks DNS rebinding; Origin is required for every mutation,
+        # including login/logout. Never enable CORS or trust forwarded headers.
+        if request.headers.getlist("host") != [host]:
+            return error(403, "HOST_DENIED")
+        origins = request.headers.getlist("origin")
+        if origins and origins != [origin]:
+            return error(403, "ORIGIN_DENIED")
+        if request.url.query:
+            return error(400, "QUERY_NOT_SUPPORTED")
+        if request.method not in ("GET", "POST"):
+            return error(405, "METHOD_DENIED")
+        if request.method == "POST":
+            if origins != [origin]:
+                return error(403, "ORIGIN_REQUIRED")
+            if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+                return error(415, "JSON_REQUIRED")
+            sizes = request.headers.getlist("content-length")
+            if (len(sizes) != 1 or not re.fullmatch(r"[0-9]{1,6}", sizes[0])
+                    or int(sizes[0]) > MAX_BODY or request.headers.get("transfer-encoding")):
+                return error(413, "BODY_LIMIT")
+            # Verify actual size too, before parsing. Starlette caches body for
+            # downstream parsing in supported FastAPI/Starlette versions.
+            try:
+                received = 0
+                chunks = []
+                async for chunk in request.stream():
+                    received += len(chunk)
+                    if received > MAX_BODY or received > int(sizes[0]):
+                        return error(413, "BODY_LIMIT")
+                    chunks.append(chunk)
+                if received != int(sizes[0]):
+                    return error(400, "INVALID_REQUEST")
+                request._body = b"".join(chunks)
+            except Exception:
+                return error(400, "INVALID_REQUEST")
+        try:
+            response = await call_next(request)
+        except Exception:
+            # No exception text, validation input, raw owner or provider payload.
+            return error(503, "ADMIN_UNAVAILABLE")
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    def authenticate(kind, credential):
+        try:
+            with _connect(dsn) as conn:
+                if kind == "inspection":
+                    identity = check_inspection_access(
+                        conn, credential, instance_id, InspectionAction.READ_METADATA)
+                else:
+                    identity = authenticate_application(conn, credential)
+                if identity.instance_id != instance_id:
+                    raise PermissionDenied("scope mismatch")
+                return identity
+        except (PermissionDenied, StaleSelection):
+            raise HTTPException(403, "NOT_AUTHORIZED") from None
+        except (psycopg.Error, OSError):
+            raise HTTPException(503, "ADMIN_UNAVAILABLE") from None
+
+    def session_for(request, kind):
+        session = sessions.get(request.cookies.get(COOKIE))
+        if session.kind != kind:
+            raise HTTPException(403, "WRONG_AUTHORITY")
+        return session
+
+    def binding(session, request_id, digest):
+        return hmac.new(binding_key, f"{session.nonce}:{request_id}:{digest}".encode("ascii"),
+                        hashlib.sha256).hexdigest()
+
+    def require_binding(session, body):
+        if not hmac.compare_digest(binding(session, body.request_id, body.approval_sha256),
+                                   body.preview_binding):
+            raise HTTPException(403, "PREVIEW_REQUIRED")
+
+    def send(session, payload):
+        # Precheck configured scope using actual application identity. The
+        # application host reauthenticates and owner fences again at commit.
+        authenticate("application", session.credential)
+        try:
+            result = application_request(directory, session.credential, payload, timeout=30)
+        except (OSError, LocalUnavailable, ValueError):
+            raise HTTPException(503, "ADMIN_UNAVAILABLE") from None
+        if result.get("type") == "error":
+            code = result.get("code")
+            status = {"NOT_AUTHORIZED": 403, "CONFLICT": 409, "STALE": 409,
+                      "STALE_EVIDENCE": 409, "INVALID_REQUEST": 422}.get(code, 503)
+            raise HTTPException(status, {
+                403: "NOT_AUTHORIZED", 409: "CONFLICT", 422: "INVALID_REQUEST",
+                503: "ADMIN_UNAVAILABLE"}[status])
+        return result
+
+    def receipt(result, request_id):
+        # The owner may return only the status for a not-yet-approved request.
+        try:
+            value = (PendingReceipt.model_validate(result) if "status" in result
+                     else ReceiptView.model_validate(result))
+        except ValidationError:
+            raise HTTPException(503, "INVALID_OWNER_RESPONSE") from None
+        if value.request_id != request_id or (
+                isinstance(value, ReceiptView) and value.target_id != instance_id):
+            raise HTTPException(503, "INVALID_OWNER_RESPONSE")
+        return value
+
+    @app.post(PREFIX + "/session", response_model=SessionView)
+    def login(body: Login, request: Request, response: Response):
+        credential = body.credential.get_secret_value()
+        authenticate(body.kind, credential)
+        token = sessions.create(body.kind, credential, request.cookies.get(COOKIE))
+        # HTTP loopback only; Secure is intentionally not set on this HTTP origin.
+        # Session cookie (no Expires/Max-Age), not the original owner bearer.
+        response.set_cookie(COOKIE, token, httponly=True, samesite="strict", path=PREFIX)
+        return SessionView(kind=body.kind, instance_id=instance_id)
+
+    @app.post(PREFIX + "/logout", status_code=204)
+    def logout(request: Request, response: Response):
+        sessions.remove(request.cookies.get(COOKIE))
+        response.delete_cookie(COOKIE, path=PREFIX, httponly=True, samesite="strict")
+        return None
+
+    @app.get(PREFIX + "/instances/{target_id}", response_model=InstanceView)
+    def instance(target_id: UUID, request: Request):
+        session = session_for(request, "inspection")
+        if target_id != instance_id:
+            raise HTTPException(403, "NOT_AUTHORIZED")
+        try:
+            with _connect(dsn) as conn:
+                # The guarded owner read revalidates the live credential and
+                # records its own audit. No cached identity is used as a grant.
+                data = inspect_instance(conn, session.credential, instance_id)
+                return InstanceView.model_validate(data, from_attributes=True)
+        except PermissionDenied:
+            raise HTTPException(403, "NOT_AUTHORIZED") from None
+
+    @app.post(PREFIX + "/rename/preview", response_model=PreviewView | ReceiptView)
+    def preview(body: RenamePreview, request: Request):
+        session = session_for(request, "application")
+        if body.change.target_id != instance_id:
+            raise HTTPException(403, "NOT_AUTHORIZED")
+        result = send(session, {"action": "operational_admin_preview",
+                                **body.model_dump(mode="json")})
+        if result.get("type") == "operational_admin_receipt":
+            value = receipt(result, body.request_id)
+            if not isinstance(value, ReceiptView):
+                raise HTTPException(503, "INVALID_OWNER_RESPONSE")
+            return value
+        value = PreviewView.model_validate({
+            **result, "preview_binding": binding(session, body.request_id,
+                                                  result["approval_sha256"])})
+        if (value.request_id != body.request_id or value.instance_id != instance_id
+                or value.change != body.change or value.target.target_id != instance_id):
+            raise HTTPException(503, "INVALID_OWNER_RESPONSE")
+        return value
+
+    @app.post(PREFIX + "/rename/approve", response_model=ReceiptView)
+    def approve(body: ApproveRequest, request: Request):
+        session = session_for(request, "application")
+        if not body.confirmed:
+            raise HTTPException(403, "CONFIRMATION_REQUIRED")
+        require_binding(session, body)
+        value = receipt(send(session, {"action": "operational_admin_approve",
+                        "request_id": str(body.request_id),
+                        "approval_sha256": body.approval_sha256}), body.request_id)
+        if not isinstance(value, ReceiptView):
+            raise HTTPException(503, "INVALID_OWNER_RESPONSE")
+        return value
+
+    @app.post(PREFIX + "/rename/receipt", response_model=ReceiptView | PendingReceipt)
+    def read_receipt(body: ReceiptRequest, request: Request):
+        session = session_for(request, "application")
+        require_binding(session, body)
+        return receipt(send(session, {"action": "operational_admin_receipt",
+                                      "request_id": str(body.request_id)}), body.request_id)
+
+    return app
