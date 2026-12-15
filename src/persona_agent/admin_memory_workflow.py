@@ -512,3 +512,102 @@ def read_run(connection,token,instance_id,request:RunRequest):
 def read_private_run(connection,token,instance_id,request:RunRequest):
     return _private(connection,token,instance_id,C.WORKFLOW,lambda cur,identity,fence,now:
         _run_detail(cur,identity,request,fence,now,True))
+
+
+class GoalRequest(Contract):
+    goal_id: UUID
+
+
+class GoalDetail(Contract):
+    instance_id: UUID
+    observed_at: datetime
+    goal: dict[str,Scalar]
+    direct_origin_current: bool | None
+    alignment_decision: str
+    alignment_reason: str
+    alignment_versions: dict[str,str]
+    recorded_assessments: list[dict[str,Scalar]] = Field(max_length=20)
+    assessments_truncated: bool
+    latest_recorded_closure: dict[str,Scalar] | None
+    effective_achievement: bool
+    achievement_status: str
+    lifecycle: dict[str,Scalar]
+    latest_effective_assessment: dict[str,Scalar] | None
+    evidence_revision: str
+    execution_authorized: Literal[False] = False
+
+
+def read_goal(connection,token,instance_id,request:GoalRequest):
+    from .subsystem_inspection import inspect_goal_status
+    p=inspect_goal_status(connection,token,instance_id,request.goal_id,live_bound_consent=True)
+    return GoalDetail(instance_id=instance_id,observed_at=p["observed_at"],goal=scalars(p["goal"]),
+        direct_origin_current=p["direct_origin_current"],alignment_decision=p["alignment"]["decision"],
+        alignment_reason=p["alignment"]["reason"],alignment_versions={
+            str(k):str(v) for k,v in p["alignment"]["versions"].items()},
+        recorded_assessments=[scalars(r) for r in p["recorded_assessments"]],
+        assessments_truncated=p["assessments_truncated"],
+        latest_recorded_closure=scalars(p["latest_recorded_closure"]) if p["latest_recorded_closure"] else None,
+        effective_achievement=p["effective_achievement"],achievement_status=p["achievement_status"],
+        lifecycle=scalars(p["lifecycle"]),latest_effective_assessment=scalars(p["latest_effective_assessment"])
+            if p["latest_effective_assessment"] else None,evidence_revision=str(p["evidence_revision"]))
+
+
+class VersionsRequest(Contract):
+    kind: Literal["TEMPLATE","VARIANT"]
+    target_id: UUID
+    before: str | None = Field(default=None,pattern=r"^[1-9][0-9]{0,9}$")
+
+    @model_validator(mode="after")
+    def version_bound(self):
+        if self.before is not None and int(self.before)>2**31-1:
+            raise ValueError("version out of bounds")
+        return self
+
+
+class VersionsPage(Contract):
+    instance_id: UUID
+    observed_at: datetime
+    kind: Literal["TEMPLATE","VARIANT"]
+    target_id: UUID
+    current_version: str
+    records: list[dict[str,Scalar]] = Field(max_length=16)
+    next_before: str | None
+    truncated: bool
+
+
+def read_versions(connection,token,instance_id,request:VersionsRequest):
+    def query(cur,identity,now):
+        scope=(identity.user_id,identity.instance_id)
+        before=int(request.before) if request.before is not None else None
+        if request.kind=="TEMPLATE":
+            # Never include the publisher or their private source evidence,
+            # even if the inspected user happens to be the publisher.
+            cur.execute("""SELECT template_id,current_version,persona_id FROM procedure_templates
+                WHERE template_id=%s AND approved AND persona_id=(SELECT persona_id FROM persona_instances
+                    WHERE user_id=%s AND id=%s)""",(request.target_id,*scope))
+            head=cur.fetchone()
+            if head is None:
+                raise PermissionDenied("template unavailable")
+            cur.execute("""SELECT version,schema_version,published_at FROM procedure_template_versions
+                WHERE template_id=%s AND persona_id=%s AND (%s::integer IS NULL OR version<%s)
+                ORDER BY version DESC LIMIT 17""",(request.target_id,head["persona_id"],before,before))
+            key="version";current=head["current_version"]
+        else:
+            cur.execute("""SELECT current_revision FROM personalized_procedures
+                WHERE user_id=%s AND instance_id=%s AND variant_id=%s""",(*scope,request.target_id))
+            head=cur.fetchone()
+            if head is None:
+                raise PermissionDenied("variant unavailable")
+            cur.execute("""SELECT revision,template_version,event_id,source_turn_id,approval_turn_id,created_at,
+                    workflow_variant_current(user_id,instance_id,variant_id,revision) AS evidence_current
+                FROM personalized_procedure_revisions
+                WHERE user_id=%s AND instance_id=%s AND variant_id=%s
+                    AND (%s::integer IS NULL OR revision<%s)
+                ORDER BY revision DESC LIMIT 17""",(*scope,request.target_id,before,before))
+            key="revision";current=head["current_revision"]
+        rows=cur.fetchall()
+        return VersionsPage(instance_id=identity.instance_id,observed_at=now,kind=request.kind,
+            target_id=request.target_id,current_version=str(current),
+            records=[scalars(r) for r in rows[:PAGE]],
+            next_before=str(rows[PAGE-1][key]) if len(rows)>PAGE else None,truncated=len(rows)>PAGE)
+    return _fenced(connection,token,instance_id,lambda cur,identity,fence,now:(query(cur,identity,now),fence))
