@@ -60,6 +60,7 @@ def test_reuse_live_supervisor_without_duplicate_start_or_client_stop(tmp_path, 
         assert state.control_socket == "REACHABLE" and state.owner_lock == "HELD"
         assert state.workers == {"text": "PROCESS_ALIVE"}
         assert facade.execute("start").outcome == "COMPLETED"
+        assert admin.RuntimeController(facade.directory, env={}).execute("start").outcome == "COMPLETED"
         assert running.child.terminated == 0
         assert "secret" not in state.model_dump_json()
     finally:
@@ -102,7 +103,7 @@ def test_restart_preflight_busy_and_uncertain_timeout(tmp_path, monkeypatch):
     running = admin.RuntimeView(state="RUNNING", application="LISTENING", configuration="VALID",
         control_socket="REACHABLE", owner_lock="HELD")
     monkeypatch.setattr(facade, "status", lambda: running)
-    monkeypatch.setattr(admin, "check_dependencies", lambda settings: {**READY, "provider": "UNAVAILABLE"})
+    monkeypatch.setattr(admin, "check_dependencies", lambda settings, **kwargs: {**READY, "provider": "UNAVAILABLE"})
     calls = []
 
     def timeout(args, **kwargs):
@@ -112,7 +113,7 @@ def test_restart_preflight_busy_and_uncertain_timeout(tmp_path, monkeypatch):
     monkeypatch.setattr(admin.subprocess, "run", timeout)
     assert facade.execute("restart").outcome == "BLOCKED"
     assert calls == []
-    monkeypatch.setattr(admin, "check_dependencies", lambda settings: READY)
+    monkeypatch.setattr(admin, "check_dependencies", lambda settings, **kwargs: READY)
     assert facade.execute("restart").outcome == "UNKNOWN"
     assert len(calls) == 1 and calls[0][-1] == "restart"
     facade._actions.acquire()
@@ -126,7 +127,7 @@ def test_restart_preflight_busy_and_uncertain_timeout(tmp_path, monkeypatch):
 def test_explicit_health_sanitizes_and_does_not_infer(tmp_path, monkeypatch):
     facade = controller(tmp_path)
     calls = []
-    def probe(settings):
+    def probe(settings, *, env):
         calls.append(settings.workers)
         return {**READY, "missing_features": ["operations", "postgresql://secret"],
                 "restore_blockers": ["secret provider error"], "raw": "secret"}
