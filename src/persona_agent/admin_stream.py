@@ -73,7 +73,7 @@ def _read_frame(message, kind):
 def _page(dsn, credential, instance_id, after):
     with _connect(dsn) as conn:
         return tail_collected_diagnostics(conn, credential, instance_id,
-                                          after=after, limit=PAGE_SIZE)
+                                          after=after, limit=PAGE_SIZE, live_bound_consent=True)
 
 
 def _public(page, instance_id, after):
