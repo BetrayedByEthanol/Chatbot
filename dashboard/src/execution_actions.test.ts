@@ -33,6 +33,7 @@ test("historical cancellation request never implies confirmed stop",()=>{
   assert.match(receiptLabel(receipt),/stop not confirmed/);
   assert.match(receiptLabel({...receipt,replayed:true,current_status:"CANCELLED",operation_stop_confirmed:true}),/not independent proof of physical stop/);
   assert.match(receiptLabel({...receipt,result_status:"OUTCOME_UNKNOWN",current_status:"OUTCOME_UNKNOWN"}),/quarantine remains/);
+  assert.match(receiptLabel({...receipt,result_status:"OUTCOME_UNKNOWN",current_status:"FAILED"}),/Historical unknown-outcome receipt; current owner state is FAILED/);
 });
 test("safe resume does not grant execution or generic retry",()=>{
   assert.match(actionHint(target,"RESUME_OPERATION"),/eligible suspended, undispatched/);
