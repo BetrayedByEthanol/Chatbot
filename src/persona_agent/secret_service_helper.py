@@ -46,7 +46,7 @@ def perform(service, request):
             return {"status": "AVAILABLE", **({"secret": secret} if action == "resolve" else {})}
         if action != "store":
             return {"status": "MISSING"}
-        collection = service.get_default_collection(connection)
+        collection = service.Collection(connection)
         if collection.is_locked():
             return {"status": "LOCKED"}
         collection.create_item("Persona model credential", attrs, request["secret"].encode("ascii"),
