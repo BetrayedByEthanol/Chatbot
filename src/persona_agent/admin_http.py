@@ -688,6 +688,46 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             sessions.consume_probe(request.cookies.get(COOKIE), session, body.plan.request_id)
             return credential_call(registry_admin.run_probe, body)
 
+        from .admin_budget_contracts import (
+            Inventory as BudgetInventory, EditRequest as BudgetEditRequest,
+            EditPreview as BudgetEditPreview, EditApproval as BudgetEditApproval,
+            WindowsRequest, Windows, Usage,
+        )
+        budget_admin = credential_admin.budget_admin()
+
+        @app.get(PREFIX + "/budgets", response_model=BudgetInventory)
+        def budget_inventory(request: Request):
+            session_for(request, "configuration")
+            return credential_call(budget_admin.inventory)
+
+        @app.post(PREFIX + "/budgets/preview", response_model=BudgetEditPreview)
+        def budget_preview(body: BudgetEditRequest, request: Request):
+            session = session_for(request, "configuration")
+            plan = credential_call(budget_admin.prepare, body)
+            return BudgetEditPreview(plan=plan, preview_binding=plan_binding(session, plan))
+
+        @app.post(PREFIX + "/budgets/apply", response_model=ConfigurationReceipt)
+        def budget_apply(body: BudgetEditApproval, request: Request):
+            credential_preview_session(request, body)
+            if body.confirmed is not True:
+                raise HTTPException(403, "CONFIRMATION_REQUIRED")
+            return credential_call(budget_admin.apply, body)
+
+        @app.post(PREFIX + "/budgets/receipt", response_model=ConfigurationReceipt)
+        def budget_receipt(body: BudgetEditPreview, request: Request):
+            credential_preview_session(request, body)
+            return credential_call(budget_admin.receipt, body.plan)
+
+        @app.post(PREFIX + "/budgets/windows", response_model=Windows)
+        def budget_windows(body: WindowsRequest, request: Request):
+            session_for(request, "configuration")
+            return credential_call(budget_admin.windows, body)
+
+        @app.get(PREFIX + "/budgets/usage", response_model=Usage)
+        def budget_usage(request: Request):
+            session_for(request, "configuration")
+            return credential_call(budget_admin.usage)
+
     from .admin_stream import install_diagnostic_stream
     if instance_id is not None and dsn:
         install_diagnostic_stream(app, prefix=PREFIX, host=host, origin=origin,
