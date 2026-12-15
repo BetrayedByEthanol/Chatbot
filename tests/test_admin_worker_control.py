@@ -2,14 +2,12 @@
 
 No database, provider, or actual domain operation is required by these tests.
 """
-from pathlib import Path
 import os
 import socket
 import subprocess
 import sys
 import threading
 import time
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -184,6 +182,18 @@ def test_drain_timeout_never_kills_or_late_restarts(owner):
     supervisor.maintain()
     assert not view(supervisor, "memory").last_drain_timed_out
     assert len(children["memory"]) == 2
+
+
+def test_late_observation_of_exit_never_starts_delayed_replacement(owner):
+    supervisor, clock, children = owner
+    assert supervisor.change_worker(command(supervisor, "memory", "restart")) == "ACCEPTED"
+    children["memory"][0].code = 0
+    # The supervisor was not able to observe exit within the drain window.
+    clock.now += DRAIN_SECONDS + 1
+    supervisor.maintain()
+    assert view(supervisor, "memory").state == "DISABLED"
+    assert view(supervisor, "memory").last_drain_timed_out
+    assert len(children["memory"]) == 1
 
 
 def test_existing_restart_limit_cannot_be_reset_by_setting_changes(owner):
