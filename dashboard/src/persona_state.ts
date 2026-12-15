@@ -1,9 +1,9 @@
 // ADM-5A owner-qualified observations; decimal strings preserve revisions.
 export type Domain="AFFECT"|"RELATIONSHIP"|"COGNITION";
 export type Cursor={at:string;id:string};
-export type Head={version:string;updated_at:string;source_at:string|null;evidence_revision:string;evidence_next_expiry:string|null};
+export type Head={version:string;updated_at:string;source_at:string|null;evidence_revision:string|null;evidence_next_expiry:string|null};
 export type ChangeRow={event_id:string;domain:Domain;event_type:string;recorded_at:string;stream_sequence:string;
-  evidence_event_id:string|null;source_turn_id:string|null;object_id:string|null;previous_version:string|null;
+  evidence_event_id:string|null;previous_event_id:string|null;source_turn_id:string|null;object_id:string|null;previous_version:string|null;
   current_version:string|null;previous_status:string|null;current_status:string|null};
 export type HistoryPage={instance_id:string;observed_at:string;domain:Domain;stored_head:Head|null;
   records:ChangeRow[];next_before:Cursor|null;truncated:boolean};
@@ -26,7 +26,8 @@ export type Affect=PrivateStamp&{version:string;baseline:Mood;persistent_mood:Mo
   expression_status:"NOT_RECORDED";tentative_user_affect:Estimate|null;appraisals:Appraisal[];appraisals_truncated:boolean;
   reactions:Reaction[];reactions_truncated:boolean};
 export type Preference={preference_key:string;scope_key:string;preference_value:string;status:string;version:string;
-  source_turn_id:string;updated_at:string};
+  source_turn_id:string;updated_at:string;event_id:string|null;previous_version:string|null;previous_value:string|null;
+  previous_event_id:string|null;previous_source_turn_id:string|null};
 export type Interaction={observation_id:string;source_turn_id:string;source_event_id:string;event_id:string;
   source_turn_at:string;recorded_at:string;feedback:string|null;interaction_count:string|null;
   previous_count:string|null;previous_event_id:string|null};
