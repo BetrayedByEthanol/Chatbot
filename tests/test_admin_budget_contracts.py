@@ -19,7 +19,7 @@ def test_rule_edit_identity_and_zero_limit_preserve_other_settings():
     spec = BudgetSpec(rules=(first,second),profiles=(profile,))
     replaced = first.model_copy(update={"hard_limit":0,"p0_reserved":0})
     changed = apply_edit(spec,edit({"action":"UPSERT_RULE","rule":replaced.model_dump()}))
-    assert len(changed.rules)==2 and replaced in changed.rules and second in changed.rules
+    assert changed.rules==(replaced,second)
     assert changed.profiles==spec.profiles
     identity = RuleKey(scope=first.scope,metric=first.metric,window_seconds=first.window_seconds)
     removed = apply_edit(changed,edit({"action":"REMOVE_RULE","identity":identity.model_dump()}))
