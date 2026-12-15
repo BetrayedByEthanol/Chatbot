@@ -492,6 +492,10 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
     def persona_reflections(body: persona_state.ReflectionRequest, request: Request):
         return turn_read(request, persona_state.read_reflections, body)
 
+    @app.post(PREFIX + "/persona-state/access", response_model=persona_state.Access)
+    def persona_private_access(body: persona_state.AccessRequest, request: Request):
+        return turn_read(request, persona_state.check_private_display, body)
+
     @app.get(PREFIX + "/persona-state/affect", response_model=persona_state.AffectView)
     def persona_affect(request: Request):
         return turn_read(request, persona_state.read_affect)
