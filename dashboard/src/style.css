@@ -42,3 +42,9 @@ th { color: #a5b1c6; font-size: 11px; letter-spacing: .03em; white-space: nowrap
 tr:last-child td { border-bottom: none; }
 .identifier { overflow-wrap: anywhere; min-width: 125px; font-family: ui-monospace, monospace; font-size: 11px; }
 @media (max-width: 720px) { .shell { display: block; } aside { border-right: none; border-bottom: 1px solid #2d384c; gap: 12px; } nav { display: flex; flex-wrap: wrap; } .scope { margin: 0; } .login { margin: 20px; } dl { grid-template-columns: 1fr; gap: 5px; } dd { margin-bottom: 8px; } }
+
+select { font: inherit; color: #e5e9f1; background: #0e131d; border: 1px solid #485773; border-radius: 6px; padding: 9px; }
+select:focus-visible { outline: 2px solid #8ebaff; outline-offset: 3px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.confirmation { border-left: 3px solid #f0c489; padding: 12px; margin-top: 16px; }
+.workspace .panel { margin-bottom: 16px; overflow-x: auto; }
