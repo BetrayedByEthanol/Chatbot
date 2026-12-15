@@ -58,6 +58,7 @@ class WorkerView(RegisteredRole):
     revision: str = Field(strict=True, pattern=REVISION_PATTERN)
     state: WorkerState
     process_alive: StrictBool
+    last_drain_timed_out: StrictBool = False
     drain_remaining_seconds: float | None = Field(default=None, ge=0, le=DRAIN_SECONDS)
     retry_after_seconds: float | None = Field(default=None, ge=0, le=60)
     # This is the existing supervisor's rolling start-attempt count, not
