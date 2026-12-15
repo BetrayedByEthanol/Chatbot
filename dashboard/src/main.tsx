@@ -8,6 +8,7 @@ import type { Session, InspectionSession, LifecycleSession } from "./api";
 import { RuntimeManagement } from "./runtime";
 import { LifecycleManagement } from "./lifecycle";
 import { CredentialManagement } from "./credentials";
+import { ModelConfiguration } from "./model_configuration";
 import "./style.css";
 
 type Instance = {
@@ -49,7 +50,7 @@ function Login({ onLogin, busy, onBusy }: {
         setKind(event.target.value as Session["kind"]); setError(""); if (input.current) input.current.value = "";
       }}>
         <option value="operator">Local operator · runtime controls</option>
-        <option value="configuration">Local configuration · model credentials</option>
+        <option value="configuration">Local configuration · models and credentials</option>
         <option value="inspection">Inspection · metadata & diagnostics</option>
         <option value="lifecycle">Application · persona selection & presence</option>
       </select>
@@ -212,6 +213,7 @@ function Dashboard({session, logout, onDenied, onSession}: {
   session: Session; logout: () => void; onDenied: () => void; onSession: (s: LifecycleSession) => void;
 }) {
   const [page, setPage] = useState<"overview" | "diagnostics">("overview");
+  const [configurationPage, setConfigurationPage] = useState<"credentials" | "models">("models");
   const feed = useRef(initialFeed());
   return <div className="shell">
     <aside><div className="brand"><span className="mark">P</span><div>Persona<small>Local administration</small></div></div>
@@ -222,14 +224,17 @@ function Dashboard({session, logout, onDenied, onSession}: {
         </>}
         {session.kind === "operator" && <button aria-current="page">Runtime management</button>}
         {session.kind === "lifecycle" && <button aria-current="page">Persona selection</button>}
-        {session.kind === "configuration" && <button aria-current="page">Model credentials</button>}
+        {session.kind === "configuration" && <>
+          <button aria-current={configurationPage === "models" ? "page" : undefined} onClick={() => setConfigurationPage("models")}>Model registry</button>
+          <button aria-current={configurationPage === "credentials" ? "page" : undefined} onClick={() => setConfigurationPage("credentials")}>Model credentials</button>
+        </>}
       </nav><div className="scope"><span>{session.kind === "operator" ? "Local operator" :
           session.kind === "lifecycle" ? "Application lifecycle" : session.kind === "configuration" ? "Local configuration" : "Inspection"} session</span>
         <code>{session.instance_id ?? "Configured local deployment"}</code>
         <button className="secondary" onClick={logout}>Disconnect / change authority</button></div>
     </aside>
     <main className="workspace">{session.kind === "operator" ? <RuntimeManagement onDenied={onDenied}/> :
-      session.kind === "configuration" ? <CredentialManagement instanceId={session.instance_id} onDenied={onDenied}/> :
+      session.kind === "configuration" ? (configurationPage === "models" ? <ModelConfiguration instanceId={session.instance_id} onDenied={onDenied}/> : <CredentialManagement instanceId={session.instance_id} onDenied={onDenied}/>) :
       session.kind === "lifecycle" ? <LifecycleManagement session={session} onSession={onSession} onDenied={onDenied}/> :
       page === "overview" ? <Overview session={session} onDenied={onDenied}/> :
       <Diagnostics session={session} feedRef={feed} onDenied={onDenied}/>}</main>
