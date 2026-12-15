@@ -491,3 +491,124 @@ def read_budgets(connection,token,instance_id,request:BudgetRequest):
                 if k!="soft_limit_findings"},soft_limit_findings=len(r["budget_findings"])) for r in d["records"]],
             dispatches_truncated=d["truncated"])
     return _read(connection,token,instance_id,query)
+
+
+class AlignmentRequest(Contract):
+    epoch: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    after_task: UUID | None = None
+
+
+class AlignmentCheck(Contract):
+    task_id: UUID
+    task_version: str
+    goal_id: UUID
+    procedure_run_id: UUID | None
+    procedure_run_version: str | None
+    decision: str
+    reason: str
+    priority_rank: int
+    verified_at: datetime
+    observed_task_version: str | None
+    observed_run_version: str | None
+    task_version_matches: bool | None
+    run_version_matches: bool | None
+    recorded_goal_versions_match: bool
+    dependency_pins_recorded: bool
+
+
+class CriticalUpdate(Contract):
+    conversation_id: UUID
+    source_turn_id: UUID
+    source_sequence: str
+    domain: str
+    status: str
+    decided_at: datetime | None
+    created_at: datetime
+
+
+class PreparationRange(Contract):
+    conversation_id: UUID
+    target_sequence: str
+    summary_watermark: str
+    cognitive_watermark: str
+    critical_committed_watermark: str
+    critical_scan_sequence: str
+
+
+class StageEvent(Contract):
+    event_id: UUID
+    recorded_at: datetime
+    previous_stage: str | None
+    stage: str | None
+    reason: str | None
+
+
+class Alignment(Contract):
+    instance_id: UUID
+    observed_at: datetime
+    background_epoch: str
+    checks: list[AlignmentCheck] = Field(max_length=32)
+    next_after_task: UUID | None
+    truncated: bool
+    critical: list[CriticalUpdate] = Field(max_length=20)
+    critical_truncated: bool
+    conversations: list[PreparationRange] = Field(max_length=32)
+    conversations_truncated: bool
+    stages: list[StageEvent] = Field(max_length=32)
+    stages_truncated: bool
+    execution_authorized: Literal[False] = False
+
+
+def read_alignment(connection,token,instance_id,request:AlignmentRequest):
+    epoch=int(request.epoch)
+    if epoch>2**63-1:
+        raise ValueError("invalid epoch")
+    from .subsystem_inspection import _alignment_projection
+    from .memory_read_policy import capture_historical_read_fence, require_historical_read_fence
+    from .conversation_contracts import StaleConversation
+    from .runtime import VersionConflict
+
+    def query(cur,identity,now):
+        scope=(identity.user_id,identity.instance_id,epoch)
+        try:
+            fence=capture_historical_read_fence(cur,*scope[:2])
+            p=_alignment_projection(cur,identity,epoch,PAGE,request.after_task)
+            cur.execute("""SELECT b.conversation_id,b.target_sequence,b.critical_scan_sequence,
+                c.summary_watermark,c.cognitive_watermark,c.critical_committed_watermark
+                FROM background_preparation_conversations b JOIN conversations c
+                ON c.user_id=b.user_id AND c.instance_id=b.instance_id AND c.conversation_id=b.conversation_id
+                WHERE b.user_id=%s AND b.instance_id=%s AND b.background_epoch=%s
+                ORDER BY b.conversation_id LIMIT 33""",scope)
+            ranges=cur.fetchall()
+            cur.execute("""SELECT event_id,recorded_at,payload->'previous_stage' AS previous_stage,
+                payload->'stage' AS stage,payload->'reason' AS reason
+                FROM events WHERE user_id=%s AND instance_id=%s
+                AND event_type='background.preparation.stage_changed.v1'
+                AND payload->>'background_epoch'=%s
+                ORDER BY recorded_at DESC,event_id DESC LIMIT 33""",(*scope[:2],str(epoch)))
+            stage_rows=cur.fetchall()
+            require_historical_read_fence(cur,*scope[:2],fence)
+        except (StaleConversation,VersionConflict):
+            raise PermissionDenied("alignment evidence changed") from None
+        stages=("SUMMARIZE","EVALUATE","CRITICAL_PENDING","ALIGNMENT_PENDING","READY","BLOCKED")
+        # Only known coordinator-generated reasons; never expose arbitrary
+        # exception text, owner_ref, or the complete event payload.
+        reasons={"PERSONA_ROLE_REVISION_RETIRED","frozen critical input range has missing turns",
+            "incomplete frozen conversation snapshot",
+            *(f"{stage}: {status} operation" for stage in ("SUMMARIZE","EVALUATE")
+                for status in ("FAILED","CANCELLED","BLOCKED","OUTCOME_UNKNOWN"))}
+        return Alignment(instance_id=scope[1],observed_at=now,background_epoch=str(epoch),
+            checks=[AlignmentCheck(**stringify(r,{"task_version","procedure_run_version",
+                "observed_task_version","observed_run_version"})) for r in p["records"]],
+            next_after_task=p["next_after_task"],truncated=p["truncated"],
+            critical=[CriticalUpdate(**{k:number(r[k]) if k=="source_sequence" else r[k]
+                for k in CriticalUpdate.model_fields}) for r in p["critical_updates"]],
+            critical_truncated=p["critical_truncated"],
+            conversations=[PreparationRange(**stringify(r,{"target_sequence","critical_scan_sequence",
+                "summary_watermark","cognitive_watermark","critical_committed_watermark"})) for r in ranges[:32]],
+            conversations_truncated=len(ranges)>32,
+            stages=[StageEvent(event_id=r["event_id"],recorded_at=r["recorded_at"],
+                previous_stage=_mode(r["previous_stage"],stages),stage=_mode(r["stage"],stages),
+                reason=_mode(r["reason"],reasons)) for r in reversed(stage_rows[:32])],
+            stages_truncated=len(stage_rows)>32)
+    return _read(connection,token,instance_id,query)
