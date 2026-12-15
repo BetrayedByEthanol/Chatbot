@@ -17,7 +17,7 @@ from persona_agent.model_admission import release_stopped_dispatch
 from persona_agent.model_probe import probe_model,PROBE_MESSAGES,STRUCTURED_MESSAGES
 from persona_agent.model_registry import replace_registry
 from persona_agent.model_registry_contracts import RegistrySpec
-from persona_agent.registered_model_gateway import credential_environment_name
+from credential_fixture import provisioned_backend
 from persona_agent.runtime import PermissionDenied,StaleSelection,VersionConflict
 from persona_agent.runtime_model_routing import RegistryRuntime,bind_conversation
 from test_p35_f3a_model_contracts import fixture_spec
@@ -259,7 +259,7 @@ def test_inflight_cloud_probe_retains_revision_and_revocation_blocks_next(dsn,mo
     ref=cloud.credential
     profile=spec.profiles[2]
     call(dsn,replace_registry,operator(uid),replace_command(iid,spec))
-    env={credential_environment_name(uid,ref):"synthetic-test-secret"}
+    backend=provisioned_backend(uid,ref,"synthetic-test-secret")
     seen=[]
     def transport(req,timeout):
         assert req.full_url=="https://api.openai.com/v1/chat/completions"
@@ -278,10 +278,10 @@ def test_inflight_cloud_probe_retains_revision_and_revocation_blocks_next(dsn,mo
         return FakeHTTPResponse(json.dumps({"choices":[{"finish_reason":"stop",
             "message":{"content":'{"ok":true}' if structured else "OK"}}]}).encode())
     monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",transport)
-    result=call(dsn,probe_model,operator(uid),iid,profile_id=profile.profile_id,structured=structured,env=env)
+    result=call(dsn,probe_model,operator(uid),iid,profile_id=profile.profile_id,structured=structured,backend=backend)
     assert result.outcome=="SUCCESS" and result.registry_revision==1 and len(seen)==1
     assert call(dsn,probe_model,operator(uid),iid,profile_id=profile.profile_id,
-                structured=structured,env=env).outcome=="UNAVAILABLE"
+                structured=structured,backend=backend).outcome=="UNAVAILABLE"
     row,=dispatch_rows(dsn,uid,iid)
     assert row["registry_revision"]==1 and row["status"]=="SUCCEEDED"
     assert row["data_class"]=="SYNTHETIC" and row["owner_result_id"] is None
