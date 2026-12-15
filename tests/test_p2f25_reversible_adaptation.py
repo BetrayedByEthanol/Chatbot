@@ -21,6 +21,13 @@ from test_p2f24_feedback_attribution import read as read_feedback
 from workflow_evidence_helpers import link_memory,invalidate
 
 
+# Keep the real owner/observer and rollback tests, without unrelated
+# suite history inflating suitability queries and outbox processing.
+@pytest.fixture(scope="module")
+def dsn(isolated_module_dsn):
+    return isolated_module_dsn
+
+
 REQUEST="Explain rain."
 HOWTO="How do I plant basil?"
 HINT="Optional tentative presentation guidance for this exact request"
@@ -135,6 +142,110 @@ def learned(dsn,*,request=REQUEST,report="That was the right length.",
     revision=inspect(dsn,user,instance)[0]
     assert revision["choice"] is not None and revision["usable"]
     return consumers,user,instance,other,first,second,revision
+
+
+def test_candidate_query_uses_point_validation():
+    from scripts.ci_suitability_profile import query_pair, runtime_candidate_query, OLD, NEW
+    queries=query_pair()
+    assert runtime_candidate_query()==queries["point"]
+    assert queries["point"].count(NEW)==1 and OLD not in queries["point"]
+    assert queries["point"].replace(NEW,OLD,1)==queries["canonical"]
+
+
+def test_candidate_rows_preserve_order_and_live_eligibility(dsn):
+    """Compare complete ordered results against the canonical view.
+
+    Use real attributed feedback; never filter invalid rows before the
+    latest-pair selection. Each comparison uses one read-only snapshot,
+    with sources far from time-dependent expiry boundaries.
+    """
+    from psycopg.rows import dict_row
+    from scripts.ci_suitability_profile import query_pair
+    from persona_agent.approach_suitability import CANDIDATE_LIMIT
+
+    consumers,user,instance,other=start(dsn)
+    held,_=unadapted(dsn,user,instance,"Rain can fall from many types of clouds.")
+    first=episode(dsn,consumers,user,instance,"Rain falls from clouds.")
+    second=episode(dsn,consumers,user,instance,"Water droplets fall.")
+    queries=query_pair()
+    with psycopg.connect(dsn,autocommit=True,row_factory=dict_row) as conn:
+        generation=conn.execute(
+            "SELECT reset_generation FROM relationship_approach_feedback WHERE feedback_turn_id=%s",
+            (second[2].turn_id,)).fetchone()["reset_generation"]
+
+        def compare(uid=user,iid=instance):
+            args=(uid,iid,generation,"RESPONSE_LENGTH",CANDIDATE_LIMIT+1,
+                  request_context(REQUEST)[0],REQUEST)
+            with conn.transaction():
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                original=conn.execute(queries["canonical"],args,prepare=False).fetchall()
+                actual=conn.execute(queries["point"],args,prepare=False).fetchall()
+                assert actual==original
+                return actual
+
+        def check(ids,flags,count):
+            rows=compare()
+            assert [r["feedback_turn_id"] for r in rows]==ids
+            assert [r["current"] for r in rows]==flags
+            assert all(r["candidate_count"]==count for r in rows)
+            return rows
+
+        pair=[second[2].turn_id,first[2].turn_id]
+        check(pair,[True,True],2)
+        assert compare(iid=other)==[]
+        foreign,_,_=seed(dsn)
+        assert compare(uid=foreign)==[]
+
+        later=feedback(dsn,user,instance,held,"That answer was both too long and too short.")
+        assert tick(dsn,consumers).retry_pending==0
+        ids=[later.turn_id,second[2].turn_id]
+        rows=check(ids,[True,True],3)
+        assert rows[0]["attribution_status"]=="CONTRADICTORY"
+        assert inspect(dsn,user,instance)[0]["choice"] is None
+
+        set_enabled(dsn,user,instance,1,False)
+        check(ids,[False,False],3)
+        set_enabled(dsn,user,instance,2,True)
+        check(ids,[True,True],3)
+
+        # The invalid newest raw candidate remains first; the older valid
+        # report must not slide into its place.
+        saved=link_memory(dsn,user,instance,later.conversation_id,later.turn_id)
+        invalidate(dsn,user,instance,saved,"RETRACT")
+        check(ids,[False,True],3)
+        saved=link_memory(dsn,user,instance,second[0].conversation_id,second[0].turn_id)
+        invalidate(dsn,user,instance,saved,"EXPIRE")
+        check(ids,[False,False],3)
+        assert prepare(dsn,user,instance)[1].approach_projection is None
+
+        # Reset must invalidate a previously eligible raw candidate, not
+        # merely recheck two that have already lost their evidence.
+        fourth=episode(dsn,consumers,user,instance,"Cloud droplets fall to the ground.")
+        ids=[fourth[2].turn_id,later.turn_id]
+        check(ids,[True,False],4)
+        reset(dsn,user,instance,3)
+        check(ids,[False,False],4)
+
+
+def test_candidate_overflow_suppresses_even_a_favorable_pair(dsn,monkeypatch):
+    from persona_agent import approach_suitability
+    consumers,user,instance,_=start(dsn)
+    held,_=unadapted(dsn,user,instance,"Rain is made of falling water.")
+    episode(dsn,consumers,user,instance,"Rain falls from clouds.")
+    episode(dsn,consumers,user,instance,"Water droplets fall.")
+    assert inspect(dsn,user,instance)[0]["usable"]
+    # Exercise the actual owner overflow branch with three independent
+    # positive reports instead of constructing 65 artificial rows.
+    assert approach_suitability.CANDIDATE_LIMIT==64
+    monkeypatch.setattr(approach_suitability,"CANDIDATE_LIMIT",2)
+    later=feedback(dsn,user,instance,held)
+    assert tick(dsn,consumers).retry_pending==0
+    newest=inspect(dsn,user,instance)[0]
+    assert newest["version"]==3 and newest["choice"] is None
+    assert newest["newest_feedback_id"]==later.turn_id
+    assert newest["second_feedback_id"] is None
+    assert not any(row["usable"] for row in inspect(dsn,user,instance))
+    assert prepare(dsn,user,instance)[1].approach_projection is None
 
 
 def test_real_owner_revisions_and_controlled_output(dsn):

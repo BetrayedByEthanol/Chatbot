@@ -12,6 +12,10 @@ on:
         options: [parallel, serial]
         default: parallel
         required: true
+      profile_suitability:
+        description: "Capture isolated suitability query diagnostics (not acceptance)"
+        type: boolean
+        default: false
 
 jobs:
   postgres-shard:
@@ -216,6 +220,59 @@ jobs:
           python -m pip uninstall -y psycopg psycopg-binary
           python -m pytest -q tests/test_contracts.py
           python -m pytest -q
+
+  # Independent, bounded diagnostic. Never changes the regression gate or
+  # its timing measurements. Temporary automatic trigger for PR #303's branch.
+  suitability-profile:
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.head_ref == 'ci/ci-opt-01-reversible-adaptation-isolation') ||
+      (github.event_name == 'workflow_dispatch' && inputs.profile_suitability)
+    runs-on: ubuntu-latest
+    timeout-minutes: 27
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: suitability_profile
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d suitability_profile"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/suitability_profile
+      CI_SUITABILITY_PROFILE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install runtime and tests
+        run: python -m pip install -e ".[test]"
+      - name: Capture focused tests and same-database SQL profiles
+        timeout-minutes: 23
+        run: python scripts/ci_suitability_profile.py
+      - name: Save PostgreSQL auto_explain and lock-wait logs
+        if: always()
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          mkdir -p artifacts/suitability-profile
+          docker logs --timestamps "$POSTGRES_CONTAINER" > artifacts/suitability-profile/postgres.log 2>&1
+      - name: Upload suitability profiling evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-opt-01-suitability-profile
+          path: artifacts/suitability-profile/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
   # Keep the original required job name as the aggregate success gate.
   postgres-contracts:
