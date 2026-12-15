@@ -196,3 +196,37 @@ def test_probe_timeout_report_does_not_retry(dsn, configured, monkeypatch):
     assert len(seen)==1
     assert client.post(PATH+"/probes/run",json={**p,"confirmed":True}).status_code==409
     assert len(seen)==1
+
+
+def test_workload_probe_uses_configured_local_order_and_denies_no_candidate(dsn, configured, monkeypatch):
+    uid,iid,backend,admin,client=configured
+    spec=fixture_spec()
+    call(dsn,replace_registry,operator(uid),replace_command(iid,spec))
+    assert login(client,"configuration",CONFIG).status_code==200
+    primary,summary,cloud=spec.profiles
+    seen=[]
+    def transport(req,timeout):
+        import json
+        body=json.loads(req.data)
+        seen.append(body["model"])
+        return FakeHTTPResponse(b'{"message":{"content":"OK"},"done_reason":"stop"}')
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",transport)
+    def run(workload,revision):
+        p=client.post(PATH+"/probes/preview",json={"instance_id":str(iid),
+            "expected_revision":revision,"workload":workload})
+        assert p.status_code==200,p.text
+        result=client.post(PATH+"/probes/run",json={**p.json(),"confirmed":True})
+        assert result.status_code==200,result.text
+        return result.json()
+    assert run("CONVERSATION","1")["profile_id"]==str(primary.profile_id)
+    assert run("LONG_SUMMARY","1")["profile_id"]==str(summary.profile_id)
+    assert seen==[primary.model,summary.model]
+    changed=preview(client,"1",{"action":"UPSERT_PROFILE","profile":{
+        **primary.model_dump(mode="json"),"enabled":False}})
+    commit(client,changed)
+    assert run("CONVERSATION","2")["outcome"]=="UNAVAILABLE"
+    assert seen==[primary.model,summary.model]
+    # The historical dispatch records retain the original registry identities.
+    rows=dispatch_rows(dsn,uid,iid)
+    assert [(r["profile_id"],r["registry_revision"]) for r in rows]==[
+        (primary.profile_id,1),(summary.profile_id,1)]
