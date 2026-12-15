@@ -142,16 +142,23 @@ def read_history(connection,token,instance_id,request:HistoryRequest):
         )
         SELECT c.event_id,c.event_type,c.recorded_at,c.stream_sequence,
             coalesce(a.source_event_id,o.source_event_id,da.source_event_id,c.causation_id) AS evidence_event_id,
-            prior.event_id AS previous_event_id,
+            coalesce(prior.event_id,pa.event_id) AS previous_event_id,
             coalesce(a.source_turn_id,o.source_turn_id,p.source_turn_id,da.source_turn_id,rf.evidence_turn_id,cmp.outcome_turn_id) AS source_turn_id,
             coalesce(a.appraisal_id,o.observation_id,d.appraisal_id,r.reflection_id,m.object_id,j.operation_id,cmp.comparison_id) AS object_id,
-            coalesce(prior.version,m.previous_version,aa.expected_version) AS previous_version,
+            coalesce(prior.version,pa.state_version,m.previous_version,aa.expected_version) AS previous_version,
             coalesce(a.state_version,p.version,r.review_version,m.final_version,aa.result_version) AS current_version,
             prior.status AS previous_status,
-            coalesce(p.status,CASE WHEN r.reflection_id IS NOT NULL THEN 'REJECTED' END,
+            coalesce(p.status,CASE WHEN a.applied THEN 'APPLIED' WHEN a.appraisal_id IS NOT NULL THEN 'NOT_APPLIED' END,
+                CASE WHEN r.reflection_id IS NOT NULL THEN 'REJECTED' END,
                 CASE WHEN d.appraisal_id IS NOT NULL THEN 'DISMISSED' END,m.outcome) AS current_status
         FROM candidates c
         LEFT JOIN emotion_appraisals a ON a.event_id=c.event_id AND a.user_id=%s AND a.instance_id=%s
+        LEFT JOIN LATERAL (
+            SELECT event_id,state_version FROM emotion_appraisals previous
+            WHERE a.applied AND previous.applied AND previous.user_id=a.user_id AND previous.instance_id=a.instance_id
+                AND previous.state_version=a.state_version-1
+            ORDER BY previous.created_at DESC,previous.appraisal_id DESC LIMIT 1
+        ) pa ON true
         LEFT JOIN relationship_observations o ON o.event_id=c.event_id AND o.user_id=%s AND o.instance_id=%s
         LEFT JOIN relationship_preference_revisions p ON p.event_id=c.event_id AND p.user_id=%s AND p.instance_id=%s
         LEFT JOIN relationship_preference_revisions prior ON prior.user_id=p.user_id AND prior.instance_id=p.instance_id
@@ -413,6 +420,18 @@ def read_affect(connection,token,instance_id):
               THEN reaction_hint END AS reaction_hint FROM candidates
             ORDER BY generated_at DESC,response_id DESC""",(uid,iid))
         reactions=cur.fetchall()
+        # A retained response lineage can have its own earlier expiry.
+        # Order publication before that exact boundary as well as the
+        # shared Memory expiry and tentative cue deadline.
+        response_ids={r["response_id"] for r in reactions[:PAGE] if r["reaction_hint"] is not None}
+        for item in (p["immediate_reaction"],p["last_delivery_evidence"]):
+            if item is not None:
+                response_ids.add(item["response_id"])
+        if response_ids:
+            cur.execute("""SELECT min(next_expiry) AS next_expiry FROM conversation_response_lineage
+                WHERE user_id=%s AND instance_id=%s AND response_id=ANY(%s::uuid[])""",
+                (uid,iid,sorted(response_ids)))
+            fence=fence_with_expiry(fence,cur.fetchone()["next_expiry"])
         return AffectView(instance_id=iid,observed_at=now,evidence_revision=str(fence.revision),display_until=_display_until(fence,now),
             version=str(p["version"]),baseline=p["baseline"],persistent_mood=p["persistent_mood"],
             mood_status=p["mood_status"],last_source_at=p["last_source_at"],stored_sample=sample,
