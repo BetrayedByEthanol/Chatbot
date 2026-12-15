@@ -107,6 +107,7 @@ def read_monitor(connection,token,instance_id):
             JOIN events e ON e.user_id=o.user_id AND e.instance_id=o.instance_id
                 AND e.payload->>'operation_id'=o.operation_id::text
                 AND e.event_type='operation.queued.v1' AND e.source_id='background.autonomous.dispatch'
+                AND e.trust_level='TRUSTED_PLATFORM'
             WHERE o.user_id=%s AND o.instance_id=%s AND o.origin='GOAL'
                 AND o.priority_class='P2' AND o.background_epoch IS NOT NULL
             UNION ALL
@@ -132,13 +133,23 @@ def read_monitor(connection,token,instance_id):
                 AND d.operation_id::text=e.payload->'priority_arbitration'->>'displaced_operation_id'
             JOIN events p ON p.user_id=e.user_id AND p.instance_id=e.instance_id
                 AND p.event_id::text=e.payload->'priority_arbitration'->>'event_id'
-            WHERE e.user_id=%s AND e.instance_id=%s AND e.event_type='operation.claimed.v1'
+            WHERE e.user_id=%s AND e.instance_id=%s AND e.event_type='operation.claimed.v1' AND e.trust_level='TRUSTED_PLATFORM'
                 AND e.payload->'priority_arbitration'->>'kind' IN ('TASK_PREFER_OVER','GOAL_RESOURCE_PREFERENCE')
             ORDER BY e.recorded_at DESC,e.event_id DESC LIMIT 33""",scope)
         arbitration=cur.fetchall()
         cur.execute("""SELECT e.event_id,o.operation_id,e.event_type,e.stream_sequence,e.recorded_at,
-            CASE WHEN e.event_type IN ('operation.recovered.v1','operation.reconciled.v1')
-                THEN e.payload->>'status' END AS recorded_status
+            CASE e.event_type
+                WHEN 'operation.cancel_requested.v1' THEN 'CANCEL_REQUESTED'
+                WHEN 'operation.cancelled.v1' THEN 'CANCELLED'
+                WHEN 'operation.suspend_requested.v1' THEN 'SUSPEND_REQUESTED'
+                WHEN 'operation.suspended.v1' THEN 'SUSPENDED'
+                WHEN 'operation.resumed.v1' THEN 'QUEUED'
+                WHEN 'operation.retry_wait.v1' THEN 'RETRY_WAIT'
+                WHEN 'operation.outcome_unknown.v1' THEN 'OUTCOME_UNKNOWN'
+                WHEN 'operation.failed.v1' THEN 'FAILED'
+                WHEN 'operation.blocked.v1' THEN 'BLOCKED'
+                WHEN 'operation.recovered.v1' THEN e.payload->>'status'
+                WHEN 'operation.reconciled.v1' THEN e.payload->>'status' END AS recorded_status
             FROM events e JOIN operations o ON o.user_id=e.user_id AND o.instance_id=e.instance_id
                 AND o.operation_id::text=e.payload->>'operation_id'
             WHERE e.user_id=%s AND e.instance_id=%s AND e.event_type=ANY(%s::text[])
