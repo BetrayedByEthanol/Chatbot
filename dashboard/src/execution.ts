@@ -83,3 +83,15 @@ export function queueState(op:Operation):string{
   if(op.status==="QUEUED"||op.status==="RETRY_WAIT")return "Waiting; actual claim eligibility not established";
   return "Stored owner state";
 }
+
+
+// Visualize only complete, known accounting against a positive hard limit.
+// Shared-scope or incomplete totals never imply free capacity.
+export function budgetPercent(w:BudgetWindow):number|null{
+  const limit=w.rule.hard_limit;
+  if(!w.scope_complete||w.accounted_unknown||limit===null||limit<=0)return null;
+  const raw=w.totals[w.rule.metric==="TOKENS"?"tokens":"requests"];
+  if(raw==null||!/^\d+$/.test(raw))return null;
+  const used=BigInt(raw),cap=BigInt(limit);
+  return Number((used>cap?cap:used)*10000n/cap)/100;
+}
