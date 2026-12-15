@@ -12,6 +12,7 @@ import { ModelConfiguration } from "./model_configuration";
 import { BudgetConfiguration } from "./budget_configuration";
 import { TurnDiagnostics } from "./turn_diagnostics";
 import { ExecutionDiagnostics } from "./execution_view";
+import { OperationalControls } from "./operational_controls";
 import "./style.css";
 
 type Instance = {
@@ -56,6 +57,7 @@ function Login({ onLogin, busy, onBusy }: {
         <option value="configuration">Local configuration · models, credentials and budgets</option>
         <option value="inspection">Inspection · metadata & diagnostics</option>
         <option value="lifecycle">Application · persona selection & presence</option>
+        <option value="application">Application · operational controls</option>
       </select>
       <p className="muted">{kind === "operator" ? "Use the credential displayed in the dashboard launcher terminal." :
         kind === "configuration" ? "Use the separate configuration credential from an explicitly enabled launcher." :
@@ -230,19 +232,21 @@ function Dashboard({session, logout, onDenied, onSession}: {
         </>}
         {session.kind === "operator" && <button aria-current="page">Runtime management</button>}
         {session.kind === "lifecycle" && <button aria-current="page">Persona selection</button>}
+        {session.kind === "application" && <button aria-current="page">Operational controls</button>}
         {session.kind === "configuration" && <>
           <button aria-current={configurationPage === "models" ? "page" : undefined} onClick={() => setConfigurationPage("models")}>Model registry</button>
           <button aria-current={configurationPage === "credentials" ? "page" : undefined} onClick={() => setConfigurationPage("credentials")}>Model credentials</button>
           <button aria-current={configurationPage === "budgets" ? "page" : undefined} onClick={() => setConfigurationPage("budgets")}>Budgets & usage</button>
         </>}
       </nav><div className="scope"><span>{session.kind === "operator" ? "Local operator" :
-          session.kind === "lifecycle" ? "Application lifecycle" : session.kind === "configuration" ? "Local configuration" : "Inspection"} session</span>
+          session.kind === "lifecycle" ? "Application lifecycle" : session.kind === "application" ? "Application controls" : session.kind === "configuration" ? "Local configuration" : "Inspection"} session</span>
         <code>{session.instance_id ?? "Configured local deployment"}</code>
         <button className="secondary" onClick={logout}>Disconnect / change authority</button></div>
     </aside>
     <main className="workspace">{session.kind === "operator" ? <RuntimeManagement onDenied={onDenied}/> :
       session.kind === "configuration" ? (configurationPage === "models" ? <ModelConfiguration instanceId={session.instance_id} onDenied={onDenied}/> : configurationPage === "budgets" ? <BudgetConfiguration instanceId={session.instance_id} onDenied={onDenied}/> : <CredentialManagement instanceId={session.instance_id} onDenied={onDenied}/>) :
       session.kind === "lifecycle" ? <LifecycleManagement session={session} onSession={onSession} onDenied={onDenied}/> :
+      session.kind === "application" ? <OperationalControls session={session} onDenied={onDenied}/> :
       page === "overview" ? <Overview session={session} onDenied={onDenied}/> :
       page === "turns" ? <TurnDiagnostics session={session} initialTurn={selectedTurn} onDenied={onDenied}/> :
       page === "execution" ? <ExecutionDiagnostics session={session} onDenied={onDenied}/> :

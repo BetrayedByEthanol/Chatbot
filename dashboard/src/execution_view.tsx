@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { denied, request } from "./api";
 import type { InspectionSession } from "./api";
+import { AutonomyMonitor } from "./autonomy_monitor";
+import type { Monitor } from "./execution_actions";
 import { duration, UUID_PATTERN } from "./turns";
 import { budgetPercent, budgetRemaining, lifecycleLabel, queueState, reservationLabel } from "./execution";
 import type { Alignment, Budgets, Cursor, Epoch, OperationDetail, Overview, QueuePage } from "./execution";
@@ -136,7 +138,7 @@ function ResourceView({overview,budgets,next}:{overview:Overview;budgets:Budgets
       {bound(budgets.dispatches_truncated)}<p className="muted">Rejected attempts do not count as consumption. Admission, provider-reported usage and physical compute are distinct.</p></div></>;
 }
 
-type Mode="queue"|"lifecycle"|"resources";
+type Mode="queue"|"lifecycle"|"resources"|"monitor";
 type Props={session:InspectionSession;onDenied:()=>void};
 export function ExecutionDiagnostics({session,onDenied}:Props){
   const [mode,setMode]=useState<Mode>("queue");
@@ -153,6 +155,7 @@ export function ExecutionDiagnostics({session,onDenied}:Props){
   const [overview,setOverview]=useState<Overview|null>(null);
   const [alignment,setAlignment]=useState<Alignment|null>(null);
   const [budgets,setBudgets]=useState<Budgets|null>(null);
+  const [monitor,setMonitor]=useState<Monitor|null>(null);
   const [revision,setRevision]=useState(0);
   const [busy,setBusy]=useState(true);
   const [notice,setNotice]=useState("");
@@ -160,7 +163,7 @@ export function ExecutionDiagnostics({session,onDenied}:Props){
     let live=true;
     const controller=new AbortController();
     let timer:ReturnType<typeof setTimeout>;
-    const clear=()=>{setQueue(null);setDetail(null);setOverview(null);setAlignment(null);setBudgets(null);};
+    const clear=()=>{setQueue(null);setDetail(null);setOverview(null);setAlignment(null);setBudgets(null);setMonitor(null);};
     clear();setBusy(true);setNotice("");
     async function read<T extends {instance_id:string}>(path:string,body?:unknown):Promise<T>{
       const value=await request<T>("/execution"+path,{signal:controller.signal,
@@ -179,6 +182,10 @@ export function ExecutionDiagnostics({session,onDenied}:Props){
             if(!live)return;
             if(op.operation.operation_id!==selected)throw new Error("operation mismatch");}
           setQueue(page);setDetail(op);
+        }else if(mode==="monitor"){
+          const value=await read<Monitor>("/monitor");
+          if(!live)return;
+          setMonitor(value);
         }else{
           const head=await read<Overview>("/overview");
           if(!live)return;
@@ -208,8 +215,8 @@ export function ExecutionDiagnostics({session,onDenied}:Props){
   return <section><p className="eyebrow">AUTHORIZED INSPECTION</p><h1>Execution diagnostics</h1>
     <p className="muted">Read-only snapshots of actual scheduler and owner state. Refresh automatically every five seconds after each successful read; different reads may observe concurrent changes.</p>
     <div className="actions">
-      {(["queue","lifecycle","resources"] as const).map(m=><button key={m} className="secondary"
-        aria-pressed={mode===m} onClick={()=>{setMode(m);setRevision(n=>n+1);}}>{m==="queue"?"Queue & operations":m==="lifecycle"?"Lifecycle & alignment":"Resources & budgets"}</button>)}
+      {(["queue","lifecycle","resources","monitor"] as const).map(m=><button key={m} className="secondary"
+        aria-pressed={mode===m} onClick={()=>{setMode(m);setRevision(n=>n+1);}}>{m==="queue"?"Queue & operations":m==="lifecycle"?"Lifecycle & alignment":m==="monitor"?"Autonomy & recovery":"Resources & budgets"}</button>)}
       <button className="secondary" onClick={()=>setRevision(n=>n+1)}>Refresh</button></div>
     {busy&&<p role="status">Reading scoped execution records…</p>}{notice&&<p className="notice" role="status">{notice}</p>}
     {mode==="queue"&&<>
@@ -238,6 +245,7 @@ export function ExecutionDiagnostics({session,onDenied}:Props){
         <p className="muted">32 records per page ordered by updated time, not actual scheduler order. Tasks are owner workflow records, not P0/P1/P2 operations. Historical status is not proof of current evidence.</p></div>}
       {detail&&<OperationView value={detail} onInspect={inspect}/>}
     </>}
+    {mode==="monitor"&&monitor&&<AutonomyMonitor value={monitor} onInspect={id=>{setKind("OPERATIONS");setMode("queue");setCursor(null);inspect(id);}}/>}
     {mode==="lifecycle"&&overview&&<><LifecycleView value={overview} inspectEpoch={e=>{setEpoch(e);setAfterTask(null);setRevision(n=>n+1);}}/>
       {alignment&&<AlignmentView value={alignment} next={()=>{if(alignment.next_after_task)setAfterTask(alignment.next_after_task);}}/>}</>}
     {mode==="resources"&&overview&&budgets&&<><ResourceView overview={overview} budgets={budgets}

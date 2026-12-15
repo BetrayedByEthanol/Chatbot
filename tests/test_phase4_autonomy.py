@@ -988,6 +988,19 @@ def test_p0_revalidates_current_goal_priority_for_already_queued_background_oper
             assert "priority_arbitration" not in event
         else:
             assert event["priority_arbitration"]["event_id"]==str(recorded.event_id)
+        from persona_agent.admin_execution_monitor import read_monitor
+        from test_p35_f2a_developer_cli import credential
+        token=credential(dsn,user,instance)
+        monitor=call(dsn,read_monitor,token.token,instance)
+        proof=[p for p in monitor.arbitration if p.operation_id==expected]
+        if withdraw_after_enqueue:
+            assert not proof
+        else:
+            observed,=proof
+            assert observed.kind=="GOAL_RESOURCE_PREFERENCE"
+            assert observed.preference_event_id==recorded.event_id
+            assert observed.displaced_operation_id==later
+
         remaining=call(dsn,run_one_agent_step,worker_id="p2-priority-nonexclusive")
         assert remaining.operation_id==later
         assert call(dsn,reconcile_agent_step,

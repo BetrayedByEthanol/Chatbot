@@ -479,6 +479,71 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
     def execution_budgets(body: BudgetRequest, request: Request):
         return turn_read(request, read_budgets, body)
 
+    from .admin_execution_monitor import Monitor, read_monitor
+    from . import admin_execution_actions as actions
+
+    @app.get(PREFIX + "/execution/monitor", response_model=Monitor)
+    def execution_monitor(request: Request):
+        return turn_read(request, read_monitor)
+
+    action_calls = BoundedSemaphore(2)
+
+    def action_call(request, payload, project):
+        session = session_for(request, "application")
+        if not action_calls.acquire(blocking=False):
+            raise HTTPException(429, "ADMIN_CAPACITY")
+        try:
+            raw = send(session, payload(session))
+            if sessions.get(request.cookies.get(COOKIE)) is not session:
+                raise HTTPException(401, "SESSION_REQUIRED")
+            try:
+                return project(raw, session)
+            except (ValueError, KeyError, TypeError):
+                raise HTTPException(503, "INVALID_OWNER_RESPONSE") from None
+        finally:
+            action_calls.release()
+
+    @app.post(PREFIX + "/execution/actions/target", response_model=actions.Target)
+    def execution_target(body: actions.TargetRequest, request: Request):
+        def project(raw, session):
+            if (raw.get("type") != "operational_admin_target" or raw.get("kind") != body.kind
+                    or raw.get("execution_authorized") is not False):
+                raise ValueError("unexpected owner target")
+            return actions.target_projection(raw["target"], body.kind, body.target_id)
+        return action_call(request, lambda session: {"action":"operational_admin_read",
+            **body.model_dump(mode="json")}, project)
+
+    @app.post(PREFIX + "/execution/actions/preview", response_model=actions.Preview | actions.Receipt)
+    def execution_preview(body: actions.PreviewRequest, request: Request):
+        return action_call(request, lambda session: {"action":"operational_admin_preview",
+            "request_id":str(body.request_id),"change":body.change.owner_change().model_dump(mode="json")},
+            lambda raw,session: actions.preview_projection(raw,body,instance_id,binding_key,session.nonce))
+
+    def action_payload(session,body,action):
+        expected=actions.action_binding(binding_key,session.nonce,body.request_id,body.change,body.approval_sha256)
+        if not hmac.compare_digest(expected,body.preview_binding):
+            raise HTTPException(403,"PREVIEW_REQUIRED")
+        payload={"action":action,"request_id":str(body.request_id)}
+        if action=="operational_admin_approve":
+            if not body.confirmed:
+                raise HTTPException(403,"CONFIRMATION_REQUIRED")
+            payload["approval_sha256"]=body.approval_sha256
+        return payload
+
+    @app.post(PREFIX + "/execution/actions/approve", response_model=actions.Receipt)
+    def execution_approve(body: actions.ApproveRequest, request: Request):
+        def project(raw,session):
+            value=actions.receipt_projection(raw,body)
+            if not isinstance(value,actions.Receipt):
+                raise ValueError("approval did not return a receipt")
+            return value
+        return action_call(request,lambda session: action_payload(session,body,"operational_admin_approve"),project)
+
+    @app.post(PREFIX + "/execution/actions/receipt", response_model=actions.Receipt | actions.Pending)
+    def execution_receipt(body: actions.ReceiptRequest, request: Request):
+        return action_call(request,lambda session: action_payload(session,body,"operational_admin_receipt"),
+            lambda raw,session: actions.receipt_projection(raw,body))
+
     @app.post(PREFIX + "/rename/preview", response_model=PreviewView | ReceiptView)
     def preview(body: RenamePreview, request: Request):
         session = session_for(request, "application")
