@@ -73,7 +73,7 @@ class LifecycleReceipt(Contract):
     change: LifecycleChange
     source_instance_id: UUID
     source_generation: int
-    status: Literal["PENDING", "COMMITTED"]
+    status: Literal["PENDING", "COMMITTED", "EXPIRED"]
     expires_at: datetime
     execution_authorized: Literal[False]
     replayed: StrictBool
