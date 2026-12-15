@@ -503,11 +503,11 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
                     or successor.conversation_id != value.successor_conversation_id
                     or successor.expires_at != value.successor_expires_at):
                 raise HTTPException(503, "INVALID_OWNER_RESPONSE")
-            # Verify actual owner selection under the successor before adoption.
-            # Do not expose its bearer in any HTTP response or browser storage.
-            lifecycle_list(successor.token, value.instance_id)
+            # The owner issued this exact successor in the committed transaction.
+            # The next owner call reauthenticates it. Avoid losing the one-time
+            # bearer to an extra transport failure before adopting it.
             adopted = sessions.adopt_successor(request.cookies.get(COOKIE), session,
-                                               successor.token, value.instance_id)
+                                               successor.token.get_secret_value(), value.instance_id)
         elif change.action == "SWITCH" and not value.replayed:
             raise HTTPException(503, "INVALID_OWNER_RESPONSE")
         return LifecycleApproval(receipt=value, successor_adopted=adopted,
