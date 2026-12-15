@@ -89,7 +89,7 @@ def _audit(connection,actor,instance_id,result,*,started=False,profile=None,plan
         return "ADMITTED" if started else "RECORDED"
 
 
-def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,structured=False,env=None):
+def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,structured=False,env=None,backend=None):
     """Only trusted platform provisioning may cause this explicit call.
 
     No caller prompt, credentials, URL or model selection supplied by a user
@@ -129,7 +129,7 @@ def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,str
                 provider.credential.credential_id in snapshot.spec.revoked_credentials):
             continue
         try:
-            gateway=_build_gateway(actor.user_id,provider,p,env=env,probe=True)
+            gateway=_build_gateway(actor.user_id,provider,p,env=env,probe=True,backend=backend)
         except ModelUnavailable:
             # Fallback only before any provider dispatch; a policy explicitly
             # orders eligible synthetic candidates. Never retry a failed call.
