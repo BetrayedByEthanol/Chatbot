@@ -64,7 +64,7 @@ def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, 
         print(bootstrap, file=terminal, flush=True)
         del bootstrap
         if configuration_bootstrap is not None:
-            print("Local configuration credential (model credentials only):", file=terminal)
+            print("Local configuration credential (model registry and credentials):", file=terminal)
             print(configuration_bootstrap, file=terminal, flush=True)
         del configuration_bootstrap
         if start_runtime:
@@ -100,7 +100,7 @@ def main(argv=None):
     parser.add_argument("--start-runtime", action="store_true",
         help="explicitly start or connect to the existing supervisor before serving")
     parser.add_argument("--enable-credentials", action="store_true",
-        help="enable separate credential configuration authority using trusted PERSONA_ADMIN_* settings")
+        help="enable separate model configuration authority using trusted PERSONA_ADMIN_* settings")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args(argv)
     try:
