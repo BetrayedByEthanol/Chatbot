@@ -11,7 +11,8 @@ from test_admin_models import configured, login, CONFIG, OPERATOR
 from test_p35_f3a_model_registry import operator, replace_command
 from test_phase1_conversation import seed, call
 from test_p35_f3b_runtime_routing import install_models, dispatch_rows
-from test_p35_f4c_budget_enforcement import probe, reply, turn, respond
+from test_p35_f4c_budget_enforcement import probe, reply, turn, respond, configure, rule
+from test_mvp07a_application import provision
 from test_phase1_model_gateway import FakeHTTPResponse
 from test_p35_f2a_developer_cli import credential
 
@@ -64,6 +65,8 @@ def test_budget_approval_authorities_target_validation_and_two_revision_fences(d
     assert client.get(PATH+"/usage").status_code==403
     assert login(client,"inspection",credential(dsn,uid,iid).token).status_code==200
     assert client.get(PATH).status_code==403
+    assert client.get(PATH+"/usage").status_code==403
+    assert login(client,"application",provision(dsn,uid,iid).token).status_code==200
     assert client.get(PATH+"/usage").status_code==403
     assert login(client,"configuration",CONFIG).status_code==200
     assert revision(client)=={"expected_revision":"0","expected_registry_revision":"1"}
@@ -190,8 +193,7 @@ def test_window_pages_and_exact_revisions(dsn,configured):
     uid,iid,backend,admin,client=configured
     assert login(client,"configuration",CONFIG).status_code==200
     # Multiple bounded windows, no provider calls.
-    for i in range(17):
-        commit(client,preview(client,{"action":"UPSERT_RULE","rule":request_rule(window_seconds=60+i)}))
+    configure(dsn,uid,iid,*(rule(**request_rule(window_seconds=60+i)) for i in range(17)))
     first=windows(client)
     assert len(first["records"])==16 and first["next_offset"]==16
     last=windows(client,16)
