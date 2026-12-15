@@ -203,15 +203,11 @@ def test_unknown_external_quarantine_not_retryable(dsn,monkeypatch):
     assert not gateway.calls
 
 
-def test_monitor_actual_goal_stage_and_task_selection(dsn,monkeypatch):
+def test_monitor_actual_goal_stage(dsn,monkeypatch):
     # Reuse actual approved Goal/P2 and Procedure/ALIGN-01 test factories.
     from test_mvp03a4_goal_autonomy import closed_goal,stage_actor,OpportunityModel
-    from test_phase4_autonomy import ready,prepare_approval,producer
+    from test_phase4_autonomy import ready
     from persona_agent.goal_autonomy import schedule_goal_evaluation,run_one_goal_evaluation
-    from persona_agent.background_autonomy import dispatch_one_background_step
-    from persona_agent.procedure_agent_state import authorize_background_agent_step,run_one_agent_step,reconcile_agent_step
-    from test_phase4_preparation import _close_fixture_turns,user_actor
-    from test_phase3_agent_operations import staged
     uid,iid,root=closed_goal(dsn,monkeypatch)
     ready(dsn,uid,iid)
     job=invoke(dsn,schedule_goal_evaluation,stage_actor(uid),iid,1)
@@ -230,6 +226,14 @@ def test_monitor_actual_goal_stage_and_task_selection(dsn,monkeypatch):
         invoke(dsn,run_one_goal_evaluation,model,worker_id="adm4b-goal")
         assert model.calls==1
         assert monitor(client)["selections"][0]["job_status"]=="NO_PROPOSAL"
+
+
+def test_monitor_actual_task_selection(dsn,monkeypatch):
+    from test_phase4_autonomy import ready,prepare_approval,producer
+    from persona_agent.background_autonomy import dispatch_one_background_step
+    from persona_agent.procedure_agent_state import authorize_background_agent_step,run_one_agent_step,reconcile_agent_step
+    from test_phase4_preparation import _close_fixture_turns,user_actor
+    from test_phase3_agent_operations import staged
     _close_fixture_turns(dsn,monkeypatch)
     user,instance,conv,goal,task,run=staged(dsn)
     grant=prepare_approval(dsn,user,instance,conv,run)
