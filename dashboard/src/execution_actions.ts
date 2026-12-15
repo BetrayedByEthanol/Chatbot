@@ -25,8 +25,10 @@ export function actionHint(target:Target,action:Action):string{
   return "Re-admission only for eligible suspended, undispatched generic work. Existing owner checks, version fences and attempt budget remain. No automatic retry.";
 }
 export function receiptLabel(r:Receipt):string{
-  if(r.result_status==="OUTCOME_UNKNOWN"||r.current_status==="OUTCOME_UNKNOWN")
+  if(r.current_status==="OUTCOME_UNKNOWN")
     return "External outcome unknown; quarantine remains. No retry or reconciliation authorized here.";
+  if(r.result_status==="OUTCOME_UNKNOWN")
+    return "Historical unknown-outcome receipt; current owner state is "+r.current_status+". No renewed authority.";
   if(r.action==="CANCEL_TASK")return "Task cancellation recorded; linked operations are not automatically stopped.";
   if(r.action==="RESUME_OPERATION")return "Re-admission recorded; subsequent claim and execution are not authorized by this receipt.";
   if(r.operation_stop_confirmed)return "Owner currently records CANCELLED; not independent proof of physical stop.";
