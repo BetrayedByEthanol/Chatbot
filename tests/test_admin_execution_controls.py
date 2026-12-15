@@ -254,3 +254,25 @@ def test_monitor_actual_task_selection(dsn,monkeypatch):
         assert lease.operation_id==grant.operation_id
         invoke(dsn,reconcile_agent_step,platform(user),grant.operation_id)
         assert monitor(client)["selections"][0]["operation_status"]=="COMPLETED"
+
+
+def test_task_cancel_does_not_cancel_linked_work_or_grant_execution(dsn,monkeypatch):
+    from test_phase3_tasks import make_goal,make_task
+    uid,iid=seed(dsn)
+    token=provision(dsn,uid,iid)
+    gid=make_goal(dsn,uid,iid,token.conversation_id)
+    tid,created,_=make_task(dsn,uid,iid,token.conversation_id,gid,1)
+    client,gateway=owner_client(dsn,iid,monkeypatch)
+    with client:
+        assert login(client,"application",token.token).status_code==200
+        target=client.post(ACTIONS+"/target",json={"kind":"TASK","target_id":str(tid)})
+        assert target.status_code==200 and target.json()["status"]=="PLANNED"
+        p=preview(client,"CANCEL_TASK",tid,created.version)
+        assert "TASK_STATE_ONLY" in p["semantics"]
+        result=confirm(client,p)
+        assert result.status_code==200,result.text
+        assert result.json()["result_status"]=="CANCELLED"
+        assert not result.json()["operation_stop_confirmed"] and not result.json()["execution_authorized"]
+        assert confirm(client,p).json()["replayed"]
+        assert client.post(ACTIONS+"/target",json={"kind":"TASK","target_id":str(tid)}).json()["status"]=="CANCELLED"
+    assert not gateway.calls
