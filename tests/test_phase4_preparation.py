@@ -1049,6 +1049,14 @@ def test_align01_unaffected_approved_agent_task_is_eligible_other_needs_review(d
         task:("ELIGIBLE","VALIDATED"),
         extra:("REVIEW","MISSING_APPROVED_RUN"),
     }
+    from persona_agent.admin_execution_monitor import read_monitor
+    from test_p35_f2a_developer_cli import credential
+    token=credential(dsn,user,instance)
+    monitor=call(dsn,read_monitor,token.token,instance)
+    rejected,=[r for r in monitor.alignment_rejections if r.task_id==extra]
+    assert rejected.decision=="REVIEW" and rejected.reason=="MISSING_APPROVED_RUN"
+    assert not any(r.task_id==task for r in monitor.alignment_rejections)
+
     assert check(dsn,
         """SELECT checked_tasks,eligible_tasks,blocked_tasks,review_tasks
            FROM background_alignment_certificates WHERE user_id=%s""",(user,),
