@@ -435,7 +435,9 @@ def read_relationship(connection,token,instance_id):
             # Do not expose historical free-text topic scope values.
             cur.execute("""SELECT newer.event_id,older.version AS previous_version,
                 older.event_id AS previous_event_id,older.source_turn_id AS previous_source_turn_id,
-                CASE WHEN newer.preference_key IN ('RESPONSE_LENGTH','EMOJI_USE','PROACTIVE_MESSAGES')
+                CASE WHEN ((newer.preference_key='RESPONSE_LENGTH' AND older.preference_value IN ('SHORT','NORMAL','DETAILED'))
+                           OR (newer.preference_key='EMOJI_USE' AND older.preference_value IN ('ON','OFF'))
+                           OR (newer.preference_key='PROACTIVE_MESSAGES' AND older.preference_value IN ('ALLOW','DISALLOW')))
                       AND older.status='ACTIVE' AND newer.status='ACTIVE'
                       AND dialogue_turn_current(older.user_id,older.instance_id,
                             older.source_conversation_id,older.source_turn_id)
@@ -454,9 +456,10 @@ def read_relationship(connection,token,instance_id):
                 (uid,iid,pref["preference_key"],pref["scope_key"],pref["version"]))
             row=cur.fetchone()
             if row is None:
-                # The current owner projection may be a legacy record or
-                # change during the read; never publish mismatched values.
-                raise PermissionDenied("preference revision unavailable or changed")
+                # Legacy missing revision provenance remains unknown. The
+                # existing historical fence still rejects a changed slot.
+                row=dict(event_id=None,previous_version=None,previous_value=None,
+                         previous_event_id=None,previous_source_turn_id=None)
             preferences.append(Preference(**{**pref,"version":str(pref["version"])},
                 event_id=row["event_id"],previous_version=number(row["previous_version"]),
                 previous_value=row["previous_value"],previous_event_id=row["previous_event_id"],
