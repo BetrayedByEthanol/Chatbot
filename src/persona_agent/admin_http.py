@@ -407,6 +407,32 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
         except PermissionDenied:
             raise HTTPException(403, "NOT_AUTHORIZED") from None
 
+    from .admin_turns import PageRequest as TurnPageRequest, TurnPage, TurnTimeline, read_turn_page, read_turn_timeline
+
+    def turn_read(request, callback, *args):
+        session = session_for(request, "inspection")
+        try:
+            with _connect(dsn) as conn:
+                # The actual scoped inspection read rechecks the bearer and
+                # any bound consent, and writes its existing access audit.
+                value = callback(conn, session.credential, instance_id, *args)
+            # Do not publish a result to a superseded browser handle.
+            if sessions.get(request.cookies.get(COOKIE)) is not session:
+                raise HTTPException(401, "SESSION_REQUIRED")
+            return value
+        except PermissionDenied:
+            raise HTTPException(403, "NOT_AUTHORIZED") from None
+        except ValueError:
+            raise HTTPException(422, "INVALID_REQUEST") from None
+
+    @app.post(PREFIX + "/turns/page", response_model=TurnPage)
+    def turn_page(body: TurnPageRequest, request: Request):
+        return turn_read(request, read_turn_page, body)
+
+    @app.get(PREFIX + "/turns/{turn_id}/timeline", response_model=TurnTimeline)
+    def turn_timeline(turn_id: UUID, request: Request):
+        return turn_read(request, read_turn_timeline, turn_id)
+
     @app.post(PREFIX + "/rename/preview", response_model=PreviewView | ReceiptView)
     def preview(body: RenamePreview, request: Request):
         session = session_for(request, "application")
