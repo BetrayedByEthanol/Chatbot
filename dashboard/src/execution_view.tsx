@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { denied, request } from "./api";
 import type { InspectionSession } from "./api";
 import { duration, UUID_PATTERN } from "./turns";
-import { budgetRemaining, lifecycleLabel, queueState, reservationLabel } from "./execution";
+import { budgetPercent, budgetRemaining, lifecycleLabel, queueState, reservationLabel } from "./execution";
 import type { Alignment, Budgets, Cursor, Epoch, OperationDetail, Overview, QueuePage } from "./execution";
 
 const show=(v:string|number|boolean|null|undefined)=>v==null?"NOT_RECORDED":String(v);
@@ -114,6 +114,7 @@ function ResourceView({overview,budgets,next}:{overview:Overview;budgets:Budgets
       {!budgets.windows.length?<p>No applicable configured budget rules on this page.</p>:budgets.windows.map((w,i)=><article className="panel" key={i}>
         <h3>{w.rule.scope} · {w.rule.metric}</h3><p>{show(w.rule.target_id)} {w.rule.workload??""}</p>
         <p>{w.window_start} – {w.window_end}</p>
+        {budgetPercent(w)!==null&&<p><progress aria-label="Accounted budget against configured hard limit" max={100} value={budgetPercent(w)!}/>{" "}{budgetPercent(w)}% accounted against hard limit (capped display)</p>}
         <dl><dt>Hard / soft limit / P0 reserved</dt><dd>{show(w.rule.hard_limit)} / {show(w.rule.soft_limit)} / {w.rule.p0_reserved}</dd>
           <dt>Scope of totals</dt><dd>{w.scope_complete?"Complete for this rule":"Instance contribution only"}</dd>
           <dt>Accounted {w.rule.metric.toLowerCase()}</dt><dd>{show(w.totals[w.rule.metric==="TOKENS"?"tokens":"requests"])}{w.accounted_unknown?" · incomplete accounting":""}</dd>
