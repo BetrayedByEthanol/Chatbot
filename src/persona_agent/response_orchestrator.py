@@ -12,7 +12,7 @@ from psycopg import Connection
 from psycopg.rows import dict_row
 
 from .contracts import TrustedActor
-from .diagnostics import DiagnosticSpan,DiagnosticDomain,DiagnosticCode,DiagnosticRoute,ProcessingDecision
+from .diagnostics import DiagnosticSpan,DiagnosticDomain,DiagnosticCode,DiagnosticRoute,ProcessingDecision,DiagnosticReason
 from .conversation import respond_to_text, _require_actor
 from .conversation_contracts import TextModelGateway, TextResponseResult
 from .operation_contracts import require_idle
@@ -70,25 +70,34 @@ def respond_to_user_text(
         if span is not None:
             span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.DECISION,
                          route=DiagnosticRoute(route))
+    def direct_reply(route, method, *args, **kwargs):
+        reply=method(*args,**kwargs)
+        # Observe only completed non-replayed direct paths. The selected
+        # route by itself is not evidence that inference was skipped.
+        if span is not None and not reply.replayed:
+            span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.INFERENCE_SKIPPED,
+                route=DiagnosticRoute(route),reason=DiagnosticReason.NOT_REQUIRED,
+                response_id=reply.response_id)
+        return reply
     if decision.route=="PREFERENCE_RECALL":
         dispatched(decision.route)
-        return respond_with_preference_recall(connection,actor,turn_id)
+        return direct_reply(decision.route,respond_with_preference_recall,connection,actor,turn_id)
     if decision.route=="KNOWLEDGE_RECALL":
         dispatched(decision.route)
         from .knowledge_memory import respond_with_knowledge_recall
-        return respond_with_knowledge_recall(connection,actor,turn_id)
+        return direct_reply(decision.route,respond_with_knowledge_recall,connection,actor,turn_id)
     if decision.route=="MEANING_RECALL":
         dispatched(decision.route)
         from .personal_meaning import respond_with_meaning_recall
-        return respond_with_meaning_recall(connection,actor,turn_id)
+        return direct_reply(decision.route,respond_with_meaning_recall,connection,actor,turn_id)
     if decision.route=="PERSONAL_FACT_RECALL":
         dispatched(decision.route)
         from .personal_fact_recall import respond_with_personal_fact_recall
-        return respond_with_personal_fact_recall(connection,actor,turn_id)
+        return direct_reply(decision.route,respond_with_personal_fact_recall,connection,actor,turn_id)
     if decision.route in ("ENTITY_RECALL","ENTITY_REPORT"):
         dispatched(decision.route)
         from .entity_recall import respond_with_entity_recall
-        return respond_with_entity_recall(
+        return direct_reply(decision.route,respond_with_entity_recall,
             connection,actor,turn_id,report=decision.route=="ENTITY_REPORT",
         )
     # A short relation phrase is not a standalone command. Only a previous
@@ -103,17 +112,17 @@ def respond_to_user_text(
             )
         if pending is not None:
             dispatched("ENTITY_CLARIFICATION")
-            return respond_with_entity_recall(connection,actor,turn_id)
+            return direct_reply("ENTITY_CLARIFICATION",respond_with_entity_recall,connection,actor,turn_id)
     if decision.route=="CLOCK":
         dispatched(decision.route)
-        return respond_with_time(
+        return direct_reply(decision.route,respond_with_time,
             connection,actor,turn_id,timezone_name=decision.timezone_name,
         )
     if decision.route=="TEXT_ANALYSIS":
         if actor.application_session_id is not None:
             raise PermissionDenied("asynchronous dispatch is not enabled for application sessions")
         dispatched(decision.route)
-        return respond_to_text_analysis(
+        return direct_reply(decision.route,respond_to_text_analysis,
             connection,actor,SlowTextToolCommand(
                 turn_id=turn_id,max_words=max_words,
             ),await_seconds=await_seconds,
