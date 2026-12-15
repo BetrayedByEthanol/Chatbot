@@ -562,8 +562,9 @@ def respond_to_text_analysis(
     started=time.monotonic_ns() if span is not None else None
     tool=schedule_text_analysis(connection,actor,command)
     if span is not None:
-        span.observe(DiagnosticDomain.TOOL,DiagnosticCode.OPERATION_ADMITTED,
-            route=DiagnosticRoute.TEXT_ANALYSIS,operation_id=tool.operation_id,
+        span.observe(DiagnosticDomain.TOOL,DiagnosticCode.DECISION,
+            route=DiagnosticRoute.TEXT_ANALYSIS,context_category=ContextCategory.CAPABILITY,
+            processing_decision=ProcessingDecision.AUTHORIZED,operation_id=tool.operation_id,
             duration_ms=(time.monotonic_ns()-started)//1_000_000)
     started=time.monotonic_ns() if span is not None else None
     result=_await_result(connection,actor,tool.tool_call_id,await_seconds)
