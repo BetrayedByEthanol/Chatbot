@@ -89,7 +89,8 @@ def _audit(connection,actor,instance_id,result,*,started=False,profile=None,plan
         return "ADMITTED" if started else "RECORDED"
 
 
-def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,structured=False,env=None,backend=None):
+def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,structured=False,env=None,backend=None,
+                expected_revision=None,probe_id=None):
     """Only trusted platform provisioning may cause this explicit call.
 
     No caller prompt, credentials, URL or model selection supplied by a user
@@ -109,7 +110,15 @@ def probe_model(connection,actor,instance_id,*,profile_id=None,workload=None,str
     capability=ModelCapability.STRUCTURED if structured else ModelCapability.TEXT
     messages=STRUCTURED_MESSAGES if structured else PROBE_MESSAGES
     snapshot=read_registry(connection,actor,instance_id)
-    probe_id=uuid4()
+    if probe_id is not None and type(probe_id) is not UUID:
+        raise ValueError("invalid probe id")
+    probe_id=probe_id or uuid4()
+    if expected_revision is not None:
+        if type(expected_revision) is not int or expected_revision<0:
+            raise ValueError("invalid probe revision")
+        if expected_revision!=snapshot.revision:
+            return ProbeResult(probe_id=probe_id,registry_revision=snapshot.revision,
+                profile_id=profile_id,workload=workload,capability=capability,outcome="STALE")
     plan=None
     if workload is not None:
         plan=plan_route(snapshot,RouteRequest(instance_id=instance_id,workload=workload,
