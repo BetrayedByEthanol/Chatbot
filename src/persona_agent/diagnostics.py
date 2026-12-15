@@ -297,6 +297,11 @@ class DiagnosticBuffer:
             self._records.popleft()
             self._expired+=1
 
+    @property
+    def minimum_level(self):
+        with self._lock:
+            return self._minimum
+
     def set_minimum_level(self,level):
         """Trusted operator configuration only, not a client permission."""
         if type(level) is not Severity:
