@@ -10,6 +10,7 @@ import { LifecycleManagement } from "./lifecycle";
 import { CredentialManagement } from "./credentials";
 import { ModelConfiguration } from "./model_configuration";
 import { BudgetConfiguration } from "./budget_configuration";
+import { TurnDiagnostics } from "./turn_diagnostics";
 import "./style.css";
 
 type Instance = {
@@ -112,8 +113,8 @@ function Overview({session, onDenied}: {session: InspectionSession; onDenied: ()
   </section>;
 }
 type FeedRef = MutableRefObject<Feed>;
-function Diagnostics({session, feedRef, onDenied}: {
-  session: InspectionSession; feedRef: FeedRef; onDenied: () => void;
+function Diagnostics({session, feedRef, onDenied, onTurn}: {
+  session: InspectionSession; feedRef: FeedRef; onDenied: () => void; onTurn: (id: string) => void;
 }) {
   const [feed, setFeed] = useState(feedRef.current);
   const [status, setStatus] = useState("Connecting…");
@@ -205,7 +206,7 @@ function Diagnostics({session, feedRef, onDenied}: {
         <td><strong>{row.domain}</strong><br/>{row.code}</td>
         <td>{row.outcome}<br/><span className="muted">{row.reason}</span></td>
         <td>{row.duration_ms === null ? "Not measured" : row.duration_ms + " ms"}</td>
-        <td className="identifier">{row.trace_id}</td>
+        <td className="identifier">{row.trace_id}{row.turn_id&&<><br/><button className="secondary" onClick={()=>onTurn(row.turn_id!)}>Inspect turn</button></>}</td>
       </tr>)}
       </tbody></table></div>}
   </section>;
@@ -213,7 +214,8 @@ function Diagnostics({session, feedRef, onDenied}: {
 function Dashboard({session, logout, onDenied, onSession}: {
   session: Session; logout: () => void; onDenied: () => void; onSession: (s: LifecycleSession) => void;
 }) {
-  const [page, setPage] = useState<"overview" | "diagnostics">("overview");
+  const [page, setPage] = useState<"overview" | "diagnostics" | "turns">("overview");
+  const [selectedTurn,setSelectedTurn]=useState<string|null>(null);
   const [configurationPage, setConfigurationPage] = useState<"credentials" | "models" | "budgets">("models");
   const feed = useRef(initialFeed());
   return <div className="shell">
@@ -222,6 +224,7 @@ function Dashboard({session, logout, onDenied, onSession}: {
         {session.kind === "inspection" && <>
           <button aria-current={page === "overview" ? "page" : undefined} onClick={() => setPage("overview")}>Instance overview</button>
           <button aria-current={page === "diagnostics" ? "page" : undefined} onClick={() => setPage("diagnostics")}>Live diagnostics</button>
+          <button aria-current={page === "turns" ? "page" : undefined} onClick={() => {setSelectedTurn(null);setPage("turns");}}>Turn diagnostics</button>
         </>}
         {session.kind === "operator" && <button aria-current="page">Runtime management</button>}
         {session.kind === "lifecycle" && <button aria-current="page">Persona selection</button>}
@@ -239,7 +242,8 @@ function Dashboard({session, logout, onDenied, onSession}: {
       session.kind === "configuration" ? (configurationPage === "models" ? <ModelConfiguration instanceId={session.instance_id} onDenied={onDenied}/> : configurationPage === "budgets" ? <BudgetConfiguration instanceId={session.instance_id} onDenied={onDenied}/> : <CredentialManagement instanceId={session.instance_id} onDenied={onDenied}/>) :
       session.kind === "lifecycle" ? <LifecycleManagement session={session} onSession={onSession} onDenied={onDenied}/> :
       page === "overview" ? <Overview session={session} onDenied={onDenied}/> :
-      <Diagnostics session={session} feedRef={feed} onDenied={onDenied}/>}</main>
+      page === "turns" ? <TurnDiagnostics session={session} initialTurn={selectedTurn} onDenied={onDenied}/> :
+      <Diagnostics session={session} feedRef={feed} onDenied={onDenied} onTurn={id=>{setSelectedTurn(id);setPage("turns");}}/>}</main>
   </div>;
 }
 function App() {
