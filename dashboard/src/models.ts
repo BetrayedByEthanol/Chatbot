@@ -37,7 +37,7 @@ export type RoutePlan = {registry_revision: number; workload: Workload; mode: Mo
   candidates: {profile_id: string; provider_id: string; reason: string}[]};
 export type ProbeInput = {expected_revision: string; instance_id: string; profile_id: string | null;
   workload: Workload | null; structured: boolean};
-export type ProbePreview = {plan: ProbeInput & {request_id: string}; preview_binding: string};
+export type ProbePreview = {plan: ProbeInput & {request_id: string; reviewed_profile_ids: string[]; cloud_possible: boolean}; preview_binding: string};
 export type ProbeResult = {probe_id: string; registry_revision: number; profile_id: string | null;
   workload: Workload | null; capability: Capability; outcome: string; reason: string; duration_ms: number | null};
 
