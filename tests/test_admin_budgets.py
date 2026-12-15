@@ -201,3 +201,51 @@ def test_window_pages_and_exact_revisions(dsn,configured):
     assert all(r["totals"]["requests"]=="0" and r["hard_remaining"]=="2" for r in first["records"]+last["records"])
     assert client.post(PATH+"/windows",json={**revision(client),"offset":129}).status_code==422
     assert client.post(PATH+"/windows",json={**revision(client),"expected_revision":"0","offset":0}).status_code==409
+
+
+def test_estimated_bounds_and_user_wide_scope_do_not_leak_foreign_user(dsn,monkeypatch):
+    from persona_agent.admin_budgets import BudgetAdmin
+    from persona_agent.admin_configuration import LocalConfigurationAuthority
+    from persona_agent.admin_budget_contracts import WindowsRequest
+    from persona_agent.execution_budgets import inspect_budgets
+
+    uid,iid,sibling=seed(dsn,two=True)
+    foreign,other=seed(dsn)
+    _,profiles=install_models(dsn,uid,iid,{"CONVERSATION":("local-chat",)})
+    _,others=install_models(dsn,foreign,other,{"CONVERSATION":("foreign-chat",)})
+    profile=profiles["local-chat"]
+    configure(dsn,uid,iid,rule(metric="REQUESTS",hard_limit=20))
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",lambda *a,**k:reply())
+    assert probe(dsn,uid,iid,profile).outcome=="SUCCESS"
+    assert probe(dsn,uid,sibling,profile).outcome=="SUCCESS"
+    assert probe(dsn,foreign,other,others["foreign-chat"]).outcome=="SUCCESS"
+    admin=BudgetAdmin(dsn=dsn,authority=LocalConfigurationAuthority(uid,iid,uuid4()))
+    observed=admin.usage()
+    group,=observed.groups
+    assert group.admitted_attempts=="2" and group.input_tokens_reported=="20"
+    assert group.estimated_input_samples=="2" and int(group.estimated_input_reserved)>0
+    assert group.configured_input_reserved is None
+    assert {d.instance_id for d in observed.dispatches}=={iid,sibling}
+    window,=admin.windows(WindowsRequest(expected_revision="1",expected_registry_revision="1")).records
+    assert window.totals.requests=="2" and window.hard_remaining=="18"
+    instance=call(dsn,inspect_budgets,credential(dsn,uid,iid).token,iid)
+    assert instance["rules"][0]["instance_totals"]["requests"]==1
+    assert instance["rules"][0]["hard_remaining"] is None
+    assert str(sibling) not in repr(instance) and str(other) not in repr(observed)
+
+
+def test_registry_fence_is_rechecked_in_owner_transaction(dsn,configured,monkeypatch):
+    from persona_agent.admin_budgets import BudgetAdmin
+    uid,iid,backend,admin,client=configured
+    install_models(dsn,uid,iid,{"CONVERSATION":("local-chat",)})
+    assert login(client,"configuration",CONFIG).status_code==200
+    p=preview(client,{"action":"UPSERT_RULE","rule":request_rule()})
+    original=BudgetAdmin._change
+    def changed(self,plan):
+        result=original(self,plan)
+        registry=call(dsn,read_registry,operator(uid),iid)
+        call(dsn,replace_registry,operator(uid),replace_command(iid,registry.spec,registry.revision))
+        return result
+    monkeypatch.setattr(BudgetAdmin,"_change",changed)
+    assert client.post(PATH+"/apply",json={**p,"confirmed":True}).status_code==409
+    assert revision(client)=={"expected_revision":"0","expected_registry_revision":"2"}
