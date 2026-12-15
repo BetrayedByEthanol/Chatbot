@@ -521,7 +521,8 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             "action": "lifecycle_receipt", "request_id": str(body.request_id)}), session, body.request_id)
 
     if runtime_controller is not None:
-        from .admin_runtime import ActionRequest, ActionView, HealthView, RuntimeView
+        from .admin_runtime import ActionRequest, ActionView, HealthView, RuntimeView, WorkerActionView
+        from .worker_control_contracts import WorkerActionRequest
 
         @app.get(PREFIX + "/runtime/status", response_model=RuntimeView)
         def runtime_status(request: Request):
@@ -539,6 +540,13 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             if body.confirmed is not True:
                 raise HTTPException(403, "CONFIRMATION_REQUIRED")
             return runtime_controller.execute(body.action)
+
+        @app.post(PREFIX + "/runtime/workers/action", response_model=WorkerActionView)
+        def runtime_worker_action(body: WorkerActionRequest, request: Request):
+            session_for(request, "operator")
+            if body.confirmed is not True:
+                raise HTTPException(403, "CONFIRMATION_REQUIRED")
+            return runtime_controller.execute_worker(body.change())
 
     from .admin_stream import install_diagnostic_stream
     if instance_id is not None and dsn:
