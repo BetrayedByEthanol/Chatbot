@@ -31,12 +31,6 @@ def restricted_open(request,*,timeout):
     return build_opener(ProxyHandler({}),NoRedirect()).open(request,timeout=timeout)
 
 
-def credential_environment_name(user_id:UUID,ref:CredentialRef)->str:
-    if type(user_id) is not UUID or type(ref) is not CredentialRef:
-        raise ValueError("invalid credential reference")
-    return "PERSONA_MODEL_KEY_"+user_id.hex.upper()+"_"+ref.credential_id.hex.upper()
-
-
 def resolve_credential(user_id,ref,*,env=None,backend=None):
     """Resolve each invocation; selected protected backend never falls back.
 
