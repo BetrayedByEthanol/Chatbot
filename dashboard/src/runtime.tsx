@@ -51,12 +51,12 @@ export function RuntimeManagement({onDenied}: {onDenied: () => void}) {
       if (!busyRef.current) {
         try {
           const value = await request<Runtime>("/runtime/status", {signal: controller.signal});
-          if (!mounted.current || current !== epoch.current) return;
-          setRuntime(value); setStatus("");
+          if (mounted.current && current === epoch.current) { setRuntime(value); setStatus(""); }
         } catch (e) {
-          if (!mounted.current || current !== epoch.current) return;
-          if (denied(e)) { onDenied(); return; }
-          setRuntime(null); setStatus("Runtime status unavailable; no state inferred.");
+          if (mounted.current && current === epoch.current) {
+            if (denied(e)) { onDenied(); return; }
+            setRuntime(null); setStatus("Runtime status unavailable; no state inferred.");
+          }
         }
       }
       if (mounted.current) timer = setTimeout(read, 5000);
