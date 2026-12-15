@@ -17,9 +17,9 @@ from .admin_model_contracts import (
 )
 from .lifecycle import TrustedPlatformActor
 from .local_admin_core import _connect
-from .model_probe import probe_model
+from .model_probe import probe_model, PROBE_MESSAGES, STRUCTURED_MESSAGES
 from .model_registry import REGISTRY_OPERATOR, read_registry
-from .model_registry_contracts import ReplaceRegistry, RouteRequest, ProviderKind, plan_route
+from .model_registry_contracts import ReplaceRegistry, RouteRequest, ProviderKind, ModelCapability, DataClass, plan_route
 from .runtime import PermissionDenied, VersionConflict
 
 
@@ -127,7 +127,19 @@ class RegistryAdmin:
         if request.profile_id is not None and not any(
                 p.profile_id == request.profile_id for p in snapshot.spec.profiles):
             raise ValueError("probe profile unavailable")
-        return ProbePlan(**request.model_dump(), request_id=uuid4())
+        if request.profile_id is not None:
+            targets = (request.profile_id,)
+        else:
+            messages = STRUCTURED_MESSAGES if request.structured else PROBE_MESSAGES
+            targets = plan_route(snapshot, RouteRequest(instance_id=request.instance_id,
+                workload=request.workload, capability=ModelCapability.STRUCTURED if request.structured else ModelCapability.TEXT,
+                data_class=DataClass.SYNTHETIC, context_chars=sum(len(m.content) for m in messages),
+                output_tokens=1)).eligible
+        cloud_providers = {p.provider_id for p in snapshot.spec.providers if p.kind is ProviderKind.OPENAI}
+        cloud_possible = any(p.profile_id in targets and p.provider_id in cloud_providers
+                             for p in snapshot.spec.profiles)
+        return ProbePlan(**request.model_dump(), request_id=uuid4(),
+                         reviewed_profile_ids=list(targets), cloud_possible=cloud_possible)
 
     def run_probe(self, approval):
         if approval.confirmed is not True:
