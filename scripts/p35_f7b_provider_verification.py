@@ -185,7 +185,7 @@ def verify(conn,model,key,report):
     from persona_agent.budget_contracts import BudgetSpec,BudgetRule,ReplaceBudgets
     from persona_agent.execution_budgets import BUDGET_OPERATOR,replace_budgets
     from persona_agent.model_probe import probe_model
-    from persona_agent.registered_model_gateway import credential_environment_name
+    from persona_agent.credential_backend import CredentialUnavailable
     if not valid_key(key):
         raise Rejected("Missing or invalid test credential.")
     uid,iid=fixture_scope(conn)
@@ -202,7 +202,16 @@ def verify(conn,model,key,report):
         provider_id=str(provider.provider_id),credential_ref_id=str(ref.credential_id),probes=[],
         probe_calls_started=0,reference_revoked=False)
     registered=False
-    scoped_env={credential_environment_name(uid,ref):key}
+    # Explicit, separately authorized synthetic verification only. This
+    # one-use in-process adapter is not a selectable runtime backend.
+    class VerificationCredential:
+        def resolve(self, user_id, reference):
+            if user_id != uid or reference != ref or self.value is None:
+                raise CredentialUnavailable("verification credential unavailable")
+            return self.value
+
+    scoped = VerificationCredential()
+    scoped.value = key
     try:
         report["stage"]="registry"
         snapshot=replace_registry(conn,actor,ReplaceRegistry(instance_id=iid,request_id=uuid4(),
@@ -230,13 +239,13 @@ def verify(conn,model,key,report):
             # Increment before calling; an uncertain result never triggers an
             # automatic retry, fallback or another request after a failure.
             report["probe_calls_started"]+=1
-            result=probe_model(conn,actor,iid,profile_id=profile.profile_id,structured=structured,env=scoped_env)
+            result=probe_model(conn,actor,iid,profile_id=profile.profile_id,structured=structured,backend=scoped)
             report["probes"].append(result.model_dump(mode="json"))
             if result.outcome!="SUCCESS":
                 raise Rejected("Provider probe unsuccessful; no automatic retry.")
         report["stage"]="audit"
     finally:
-        scoped_env.clear()
+        scoped.value=None
         if registered:
             # Disable the disposable registry reference even on timeout,
             # exception or interruption. Does not revoke the actual API key

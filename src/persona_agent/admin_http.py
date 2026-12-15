@@ -39,12 +39,12 @@ class Contract(BaseModel):
 
 
 class Login(Contract):
-    kind: Literal["inspection", "application", "operator", "lifecycle"]
+    kind: Literal["inspection", "application", "operator", "lifecycle", "configuration"]
     credential: SecretStr = Field(min_length=43, max_length=47)
 
 
 class SessionView(Contract):
-    kind: Literal["inspection", "application", "operator", "lifecycle"]
+    kind: Literal["inspection", "application", "operator", "lifecycle", "configuration"]
     instance_id: UUID | None
 
 
@@ -187,7 +187,8 @@ class _Sessions:
 
 def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int = 8765,
                      dashboard_dir: Path | None = None,
-                     runtime_controller=None, operator_digest: bytes | None = None) -> FastAPI:
+                     runtime_controller=None, operator_digest: bytes | None = None,
+                     credential_admin=None, configuration_digest: bytes | None = None) -> FastAPI:
     """Trusted host configuration only. Serve on 127.0.0.1, one process, no proxy.
 
     No issuance routes, no CLI parsing, no global configuration authority.
@@ -196,7 +197,10 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
     if ((type(instance_id) is not UUID and not (instance_id is None and runtime_controller is not None))
             or type(port) is not int or not 1 <= port <= 65535
             or ((runtime_controller is None) != (operator_digest is None))
-            or (operator_digest is not None and (type(operator_digest) is not bytes or len(operator_digest) != 32))):
+            or (operator_digest is not None and (type(operator_digest) is not bytes or len(operator_digest) != 32))
+            or ((credential_admin is None) != (configuration_digest is None))
+            or (configuration_digest is not None and (type(configuration_digest) is not bytes or len(configuration_digest) != 32))
+            or (configuration_digest is not None and configuration_digest == operator_digest)):
         raise ValueError("invalid trusted admin API configuration")
     host = f"127.0.0.1:{port}"
     origin = f"http://{host}"
@@ -288,9 +292,10 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
         return result
 
     def authenticate(kind, credential):
-        if kind == "operator":
-            if (operator_digest is None or not SESSION_TOKEN.fullmatch(credential)
-                    or not hmac.compare_digest(hashlib.sha256(credential.encode("ascii")).digest(), operator_digest)):
+        if kind in ("operator", "configuration"):
+            digest = operator_digest if kind == "operator" else configuration_digest
+            if (digest is None or not SESSION_TOKEN.fullmatch(credential)
+                    or not hmac.compare_digest(hashlib.sha256(credential.encode("ascii")).digest(), digest)):
                 raise HTTPException(403, "NOT_AUTHORIZED")
             return None
         if instance_id is None or not dsn:
@@ -349,19 +354,22 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
     def login(body: Login, request: Request, response: Response):
         credential = body.credential.get_secret_value()
         authenticate(body.kind, credential)
-        token = sessions.create(body.kind, "" if body.kind == "operator" else credential,
-                                request.cookies.get(COOKIE), None if body.kind == "operator" else instance_id)
+        local_authority = body.kind in ("operator", "configuration")
+        scope = (None if body.kind == "operator" else credential_admin.authority.instance_id
+                 if body.kind == "configuration" else instance_id)
+        token = sessions.create(body.kind, "" if local_authority else credential,
+                                request.cookies.get(COOKIE), scope)
         # HTTP loopback only; Secure is intentionally not set on this HTTP origin.
         # Session cookie (no Expires/Max-Age), not the original owner bearer.
         response.set_cookie(COOKIE, token, httponly=True, samesite="strict", path=PREFIX)
-        return SessionView(kind=body.kind, instance_id=None if body.kind == "operator" else instance_id)
+        return SessionView(kind=body.kind, instance_id=scope)
 
     @app.get(PREFIX + "/session", response_model=SessionView)
     def current_session(request: Request):
         session = sessions.get(request.cookies.get(COOKIE))
         if session.kind == "lifecycle":
             lifecycle_list(session.credential, session.instance_id)
-        elif session.kind != "operator":
+        elif session.kind not in ("operator", "configuration"):
             authenticate(session.kind, session.credential)
         return SessionView(kind=session.kind, instance_id=session.instance_id)
 
@@ -547,6 +555,69 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             if body.confirmed is not True:
                 raise HTTPException(403, "CONFIRMATION_REQUIRED")
             return runtime_controller.execute_worker(body.change())
+
+    if credential_admin is not None:
+        from .admin_credentials import (
+            CredentialInventory, CredentialTarget, CredentialCheck, PreviewRequest as CredentialPreviewRequest,
+            Preview as CredentialPreview, ApplyRequest as CredentialApplyRequest,
+            ApplyResult as CredentialApplyResult, CleanupRequest, CleanupResult,
+        )
+        from .admin_configuration import ConfigurationReceipt
+        from .runtime import VersionConflict, IdempotencyConflict
+
+        def credential_call(callback, *args):
+            try:
+                return callback(*args)
+            except PermissionDenied:
+                raise HTTPException(403, "NOT_AUTHORIZED") from None
+            except (VersionConflict, IdempotencyConflict):
+                raise HTTPException(409, "CONFLICT") from None
+            except (ValueError, TypeError):
+                raise HTTPException(422, "INVALID_REQUEST") from None
+
+        def plan_binding(session, plan):
+            # Bind every nonsecret plan field, not just the owner digest.
+            digest = hashlib.sha256(plan.model_dump_json().encode("ascii")).hexdigest()
+            return binding(session, plan.request_id, digest)
+
+        def credential_preview_session(request, body):
+            session = session_for(request, "configuration")
+            if not hmac.compare_digest(plan_binding(session, body.plan), body.preview_binding):
+                raise HTTPException(403, "PREVIEW_REQUIRED")
+            return session
+
+        @app.get(PREFIX + "/credentials", response_model=CredentialInventory)
+        def credential_inventory(request: Request):
+            session_for(request, "configuration")
+            return credential_call(credential_admin.inventory)
+
+        @app.post(PREFIX + "/credentials/check", response_model=CredentialCheck)
+        def credential_check(body: CredentialTarget, request: Request):
+            session_for(request, "configuration")
+            return credential_call(credential_admin.check, body)
+
+        @app.post(PREFIX + "/credentials/preview", response_model=CredentialPreview)
+        def credential_preview(body: CredentialPreviewRequest, request: Request):
+            session = session_for(request, "configuration")
+            plan = credential_call(credential_admin.prepare, body)
+            return CredentialPreview(plan=plan, preview_binding=plan_binding(session, plan))
+
+        @app.post(PREFIX + "/credentials/apply", response_model=CredentialApplyResult)
+        def credential_apply(body: CredentialApplyRequest, request: Request):
+            credential_preview_session(request, body)
+            if body.confirmed is not True:
+                raise HTTPException(403, "CONFIRMATION_REQUIRED")
+            return credential_call(credential_admin.apply, body)
+
+        @app.post(PREFIX + "/credentials/receipt", response_model=ConfigurationReceipt)
+        def credential_receipt(body: CredentialPreview, request: Request):
+            credential_preview_session(request, body)
+            return credential_call(credential_admin.receipt, body.plan)
+
+        @app.post(PREFIX + "/credentials/cleanup", response_model=CleanupResult)
+        def credential_cleanup(body: CleanupRequest, request: Request):
+            session_for(request, "configuration")
+            return credential_call(credential_admin.cleanup, body)
 
     from .admin_stream import install_diagnostic_stream
     if instance_id is not None and dsn:

@@ -14,7 +14,8 @@ import webbrowser
 from .local_transport import LocalUnavailable
 
 
-def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, terminal):
+def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, terminal,
+           enable_credentials=False):
     """Trusted local terminal only; no secrets in argv, browser URL or child env."""
     if not terminal.isatty():
         raise LocalUnavailable("dashboard launcher requires an interactive trusted terminal")
@@ -30,9 +31,22 @@ def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, 
     dsn = env.get("PERSONA_INSPECTION_DSN") or env.get("PERSONA_APPLICATION_DSN") or ""
     bootstrap = secrets.token_urlsafe(32)
     digest = hashlib.sha256(bootstrap.encode("ascii")).digest()
+    credential_admin = None
+    configuration_bootstrap = None
+    configuration_digest = None
+    if enable_credentials:
+        from .admin_credentials import CredentialAdmin
+        from .credential_backend import CredentialUnavailable
+        try:
+            credential_admin = CredentialAdmin.from_env(env)
+        except (ValueError, KeyError, CredentialUnavailable):
+            raise LocalUnavailable("trusted credential administration is not configured") from None
+        configuration_bootstrap = secrets.token_urlsafe(32)
+        configuration_digest = hashlib.sha256(configuration_bootstrap.encode("ascii")).digest()
     app = create_admin_api(dsn=dsn, directory=controller.directory,
         instance_id=instance_id, port=port, dashboard_dir=dashboard_dir,
-        runtime_controller=controller, operator_digest=digest)
+        runtime_controller=controller, operator_digest=digest,
+        credential_admin=credential_admin, configuration_digest=configuration_digest)
     url = f"http://127.0.0.1:{port}/"
     # Bind before any runtime start or printing a credential. Never open an
     # already occupied local port as though it belonged to this launcher.
@@ -49,6 +63,10 @@ def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, 
         print("Local operator credential (runtime controls only):", file=terminal)
         print(bootstrap, file=terminal, flush=True)
         del bootstrap
+        if configuration_bootstrap is not None:
+            print("Local configuration credential (model credentials only):", file=terminal)
+            print(configuration_bootstrap, file=terminal, flush=True)
+        del configuration_bootstrap
         if start_runtime:
             result = controller.execute("start")
             print(f"Runtime start/connect: {result.outcome} ({result.runtime.state})",
@@ -81,12 +99,14 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--start-runtime", action="store_true",
         help="explicitly start or connect to the existing supervisor before serving")
+    parser.add_argument("--enable-credentials", action="store_true",
+        help="enable separate credential configuration authority using trusted PERSONA_ADMIN_* settings")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args(argv)
     try:
         return launch(directory=args.runtime_dir, dashboard_dir=args.dashboard_dir,
             port=args.port, start_runtime=args.start_runtime, open_browser=not args.no_browser,
-            env=os.environ, terminal=sys.stderr)
+            env=os.environ, terminal=sys.stderr, enable_credentials=args.enable_credentials)
     except (OSError, ValueError, LocalUnavailable, ImportError):
         print("Dashboard unavailable. Check Linux runtime directory, local port, "
               "trusted configuration, built assets and admin-web dependency.", file=sys.stderr)

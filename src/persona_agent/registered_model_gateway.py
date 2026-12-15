@@ -5,7 +5,6 @@ No tools, arbitrary origins, environment proxies, redirects, raw usage storage o
 automatic transport retries. Existing owner validation is still required.
 """
 import json
-import os
 from dataclasses import dataclass,field,replace
 from http.client import HTTPException
 from typing import Sequence
@@ -32,24 +31,20 @@ def restricted_open(request,*,timeout):
     return build_opener(ProxyHandler({}),NoRedirect()).open(request,timeout=timeout)
 
 
-def credential_environment_name(user_id:UUID,ref:CredentialRef)->str:
-    if type(user_id) is not UUID or type(ref) is not CredentialRef:
-        raise ValueError("invalid credential reference")
-    return "PERSONA_MODEL_KEY_"+user_id.hex.upper()+"_"+ref.credential_id.hex.upper()
+def resolve_credential(user_id,ref,*,env=None,backend=None):
+    """Resolve each invocation; selected protected backend never falls back.
 
-
-def resolve_credential(user_id,ref,*,env=None):
-    """Protected process environment reference, never a DB secret or argv.
-
-    Rotation uses a new UUID and a newly provisioned process environment.
-    The key itself is never returned by inspection or configuration commands.
+    An explicitly injected backend is a trusted internal verification seam,
+    not a browser/provider/configuration parameter.
     """
-    source=os.environ if env is None else env
-    value=source.get(credential_environment_name(user_id,ref))
-    if (type(value) is not str or not 1<=len(value)<=512
-        or not value.isascii() or any(not 33<=ord(ch)<=126 for ch in value)):
-        raise ModelUnavailable("model credential unavailable")
-    return value
+    from .credential_backend import configured_backend,CredentialUnavailable,valid_secret
+    try:
+        value=(backend if backend is not None else configured_backend(env)).resolve(user_id,ref)
+        if not valid_secret(value):
+            raise CredentialUnavailable("model credential unavailable")
+        return value
+    except Exception:
+        raise ModelUnavailable("model credential unavailable") from None
 
 
 @dataclass(frozen=True)
@@ -159,7 +154,7 @@ def with_usage_observer(gateway,observer:UsageObserver):
     return gateway
 
 
-def _build_gateway(user_id,provider:ProviderConfig,profile:ModelProfile,*,env=None,probe=False):
+def _build_gateway(user_id,provider:ProviderConfig,profile:ModelProfile,*,env=None,probe=False,backend=None):
     """Internal transport construction after the caller's eligibility gate."""
     if not provider.enabled or not profile.enabled or profile.provider_id!=provider.provider_id:
         raise ModelUnavailable("model provider unavailable")
@@ -169,5 +164,5 @@ def _build_gateway(user_id,provider:ProviderConfig,profile:ModelProfile,*,env=No
     if provider.kind is ProviderKind.OLLAMA:
         return OllamaChatGateway(base_url=provider.endpoint,request_opener=restricted_open,**settings)
     if provider.kind is ProviderKind.OPENAI:
-        return OpenAIChatGateway(api_key=resolve_credential(user_id,provider.credential,env=env),**settings)
+        return OpenAIChatGateway(api_key=resolve_credential(user_id,provider.credential,env=env,backend=backend),**settings)
     raise ModelUnavailable("model provider unsupported")

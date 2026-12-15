@@ -115,7 +115,8 @@ def service_environment(env):
     # runtime and child processes. Keep operator DB/provider configuration.
     return {k:v for k,v in env.items() if k!="PERSONA_APPLICATION_TOKEN"
             and not k.startswith(("PERSONA_INSPECTION_","PERSONA_ADMIN_",
-                                  "PERSONA_SESSION_ISSUER_","PERSONA_MODEL_ADMIN_","PERSONA_ROLE_","PERSONA_GLOBAL_HEALTH_"))}
+                                  "PERSONA_SESSION_ISSUER_","PERSONA_MODEL_ADMIN_","PERSONA_ROLE_","PERSONA_GLOBAL_HEALTH_",
+                                  "PERSONA_MODEL_KEY_"))}
 
 
 def _ready(report):

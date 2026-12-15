@@ -7,6 +7,7 @@ import { API, denied, isSession, request } from "./api";
 import type { Session, InspectionSession, LifecycleSession } from "./api";
 import { RuntimeManagement } from "./runtime";
 import { LifecycleManagement } from "./lifecycle";
+import { CredentialManagement } from "./credentials";
 import "./style.css";
 
 type Instance = {
@@ -48,10 +49,12 @@ function Login({ onLogin, busy, onBusy }: {
         setKind(event.target.value as Session["kind"]); setError(""); if (input.current) input.current.value = "";
       }}>
         <option value="operator">Local operator · runtime controls</option>
+        <option value="configuration">Local configuration · model credentials</option>
         <option value="inspection">Inspection · metadata & diagnostics</option>
         <option value="lifecycle">Application · persona selection & presence</option>
       </select>
       <p className="muted">{kind === "operator" ? "Use the credential displayed in the dashboard launcher terminal." :
+        kind === "configuration" ? "Use the separate configuration credential from an explicitly enabled launcher." :
         kind === "inspection" ? "Use an operator-issued inspection credential for the configured instance." :
           "Use an authenticated application credential for the configured selected instance."}</p>
       <label htmlFor="credential">Credential</label>
@@ -219,12 +222,14 @@ function Dashboard({session, logout, onDenied, onSession}: {
         </>}
         {session.kind === "operator" && <button aria-current="page">Runtime management</button>}
         {session.kind === "lifecycle" && <button aria-current="page">Persona selection</button>}
+        {session.kind === "configuration" && <button aria-current="page">Model credentials</button>}
       </nav><div className="scope"><span>{session.kind === "operator" ? "Local operator" :
-          session.kind === "lifecycle" ? "Application lifecycle" : "Inspection"} session</span>
+          session.kind === "lifecycle" ? "Application lifecycle" : session.kind === "configuration" ? "Local configuration" : "Inspection"} session</span>
         <code>{session.instance_id ?? "Configured local deployment"}</code>
         <button className="secondary" onClick={logout}>Disconnect / change authority</button></div>
     </aside>
     <main className="workspace">{session.kind === "operator" ? <RuntimeManagement onDenied={onDenied}/> :
+      session.kind === "configuration" ? <CredentialManagement instanceId={session.instance_id} onDenied={onDenied}/> :
       session.kind === "lifecycle" ? <LifecycleManagement session={session} onSession={onSession} onDenied={onDenied}/> :
       page === "overview" ? <Overview session={session} onDenied={onDenied}/> :
       <Diagnostics session={session} feedRef={feed} onDenied={onDenied}/>}</main>

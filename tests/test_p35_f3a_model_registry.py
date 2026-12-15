@@ -14,7 +14,6 @@ from persona_agent.model_registry_contracts import (
     ReplaceRegistry,RegistrySpec,PersonaRestriction,RouteRequest,Workload,
 )
 from persona_agent.model_probe import probe_model,PROBE_MESSAGES
-from persona_agent.registered_model_gateway import credential_environment_name
 from persona_agent.runtime import PermissionDenied,VersionConflict,IdempotencyConflict
 from persona_agent.conversation_contracts import ModelUnavailable
 from test_phase1_conversation import actor,seed,call,FakeGateway

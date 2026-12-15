@@ -13,7 +13,7 @@ from persona_agent.model_admission import finish_dispatch,release_stopped_dispat
 from persona_agent.model_probe import probe_model
 from persona_agent.model_registry import inspect_models,replace_registry
 from persona_agent.model_registry_contracts import RegistrySpec
-from persona_agent.registered_model_gateway import credential_environment_name
+from credential_fixture import provisioned_backend
 from persona_agent.runtime import PermissionDenied
 from persona_agent.runtime_model_routing import RegistryRuntime
 from persona_agent.inspection_views import trace_turn
@@ -117,13 +117,13 @@ def test_synthetic_openai_usage_preserves_subsets(dsn,monkeypatch):
     cloud=spec.providers[1]
     profile=spec.profiles[2]
     call(dsn,replace_registry,operator(uid),replace_command(iid,spec))
-    env={credential_environment_name(uid,cloud.credential):"synthetic-test-secret"}
+    backend=provisioned_backend(uid,cloud.credential,"synthetic-test-secret")
     monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",
         lambda *a,**k:response({"choices":[{"finish_reason":"stop","message":{"content":"OK"}}],
             "usage":{"prompt_tokens":80,"completion_tokens":25,
                 "prompt_tokens_details":{"cached_tokens":20},
                 "completion_tokens_details":{"reasoning_tokens":10}}}))
-    result=call(dsn,probe_model,operator(uid),iid,profile_id=profile.profile_id,env=env)
+    result=call(dsn,probe_model,operator(uid),iid,profile_id=profile.profile_id,backend=backend)
     assert result.outcome=="SUCCESS"
     row,=dispatch_rows(dsn,uid,iid)
     assert row["dispatch_id"]==result.probe_id and row["data_class"]=="SYNTHETIC"
