@@ -163,6 +163,8 @@ class UsageGroup(Contract):
     configured_input_samples: Count
     estimated_input_reserved: Count | None
     estimated_input_samples: Count
+    unclassified_input_reserved: Count | None
+    unclassified_input_samples: Count
     output_tokens_reserved: Count | None
     output_reserved_samples: Count
     latency_samples: Count
