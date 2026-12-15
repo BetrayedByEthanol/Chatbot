@@ -129,6 +129,7 @@ class _Session:
     expires: float
     nonce: str = field(repr=False)
     instance_id: UUID | None = None
+    used_probes: set[UUID] = field(default_factory=set, repr=False, compare=False)
 
 
 class _Sessions:
@@ -179,6 +180,19 @@ class _Sessions:
             self._items[key] = _Session(source.kind, credential, source.expires,
                                         secrets.token_hex(32), instance_id)
             return True
+
+    def consume_probe(self, token, source, request_id):
+        # A paid/synthetic invocation is a one-use explicit approval, not
+        # a retryable mutation. Bound per-session state; no eviction/replay.
+        with self._lock:
+            self._prune()
+            if self._items.get(self._key(token)) is not source:
+                raise HTTPException(401, "SESSION_REQUIRED")
+            if request_id in source.used_probes:
+                raise HTTPException(409, "PROBE_ALREADY_USED")
+            if len(source.used_probes) >= 32:
+                raise HTTPException(429, "PROBE_SESSION_LIMIT")
+            source.used_probes.add(request_id)
 
     def remove(self, token):
         with self._lock:
@@ -618,6 +632,61 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
         def credential_cleanup(body: CleanupRequest, request: Request):
             session_for(request, "configuration")
             return credential_call(credential_admin.cleanup, body)
+
+        from .admin_model_contracts import (
+            Inventory as ModelInventory, Scopes as ModelScopes, EditRequest, EditPreview,
+            EditApproval, RouteInput, ProbeInput, ProbePreview, ProbeApproval,
+        )
+        from .model_registry_contracts import RoutePlan
+        from .model_probe import ProbeResult
+        registry_admin = credential_admin.registry_admin()
+
+        @app.get(PREFIX + "/models", response_model=ModelInventory)
+        def model_inventory(request: Request):
+            session_for(request, "configuration")
+            return credential_call(registry_admin.inventory)
+
+        @app.get(PREFIX + "/models/scopes", response_model=ModelScopes)
+        def model_scopes(request: Request):
+            session_for(request, "configuration")
+            return credential_call(registry_admin.scopes)
+
+        @app.post(PREFIX + "/models/preview", response_model=EditPreview)
+        def model_preview(body: EditRequest, request: Request):
+            session = session_for(request, "configuration")
+            plan = credential_call(registry_admin.prepare, body)
+            return EditPreview(plan=plan, preview_binding=plan_binding(session, plan))
+
+        @app.post(PREFIX + "/models/apply", response_model=ConfigurationReceipt)
+        def model_apply(body: EditApproval, request: Request):
+            credential_preview_session(request, body)
+            if body.confirmed is not True:
+                raise HTTPException(403, "CONFIRMATION_REQUIRED")
+            return credential_call(registry_admin.apply, body)
+
+        @app.post(PREFIX + "/models/receipt", response_model=ConfigurationReceipt)
+        def model_receipt(body: EditPreview, request: Request):
+            credential_preview_session(request, body)
+            return credential_call(registry_admin.receipt, body.plan)
+
+        @app.post(PREFIX + "/models/route", response_model=RoutePlan)
+        def model_route(body: RouteInput, request: Request):
+            session_for(request, "configuration")
+            return credential_call(registry_admin.route, body)
+
+        @app.post(PREFIX + "/models/probes/preview", response_model=ProbePreview)
+        def model_probe_preview(body: ProbeInput, request: Request):
+            session = session_for(request, "configuration")
+            plan = credential_call(registry_admin.prepare_probe, body)
+            return ProbePreview(plan=plan, preview_binding=plan_binding(session, plan))
+
+        @app.post(PREFIX + "/models/probes/run", response_model=ProbeResult)
+        def model_probe_run(body: ProbeApproval, request: Request):
+            session = credential_preview_session(request, body)
+            if body.confirmed is not True:
+                raise HTTPException(403, "CONFIRMATION_REQUIRED")
+            sessions.consume_probe(request.cookies.get(COOKIE), session, body.plan.request_id)
+            return credential_call(registry_admin.run_probe, body)
 
     from .admin_stream import install_diagnostic_stream
     if instance_id is not None and dsn:
