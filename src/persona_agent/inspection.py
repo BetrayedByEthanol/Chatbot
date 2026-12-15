@@ -206,7 +206,25 @@ def revoke_inspection_session(connection,actor,session_id):
             return True
 
 
-def _authorized_read(connection,token,instance_id,action,query,*,content_scope=None):
+def _bound_consent_expiry(cur,row):
+    """For an ongoing metadata stream, a consent-bound bearer also needs
+    its original grant to remain live. Resolve the content class server-side;
+    this check does not authorize or read any private content.
+    """
+    cur.execute("""SELECT content_scope FROM inspection_consents
+                   WHERE grant_id=%s AND user_id=%s AND instance_id=%s""",
+                (row["sensitive_grant_ref"],row["user_id"],row["instance_id"]))
+    grant=cur.fetchone()
+    if grant is None:
+        return None
+    return lock_live_consent(cur,row["sensitive_grant_ref"],row["user_id"],
+        row["instance_id"],row["principal_id"],row["role"],
+        content_scope=InspectionContent(grant["content_scope"]),
+        not_after=row["expires_at"])
+
+
+def _authorized_read(connection,token,instance_id,action,query,*,content_scope=None,
+                     live_bound_consent=False):
     """Internal fixed query dispatch, not a client callback interface.
 
     Access audit and the read commit together. Denials commit before raising,
@@ -256,6 +274,10 @@ def _authorized_read(connection,token,instance_id,action,query,*,content_scope=N
                         private_capture=action is InspectionAction.CAPTURE_PRIVATE,
                         not_after=row["expires_at"])) is None:
                     reason="PERMISSION_REQUIRED"
+                elif (live_bound_consent and action is InspectionAction.READ_METADATA
+                      and row["sensitive_grant_ref"] is not None
+                      and (sensitive_until:=_bound_consent_expiry(cur,row)) is None):
+                    reason="PERMISSION_REQUIRED"
                 else:
                     identity=InspectionIdentity(row["session_id"],row["principal_id"],
                         row["user_id"],row["instance_id"],InspectionRole(row["role"]))
@@ -267,9 +289,9 @@ def _authorized_read(connection,token,instance_id,action,query,*,content_scope=N
                         # Consent/source/session locks prevent withdrawal during
                         # the query, but time can pass without a database write.
                         # Check expiration again before any private result escapes.
-                        if sensitive_until is not None:
+                        if sensitive_until is not None or live_bound_consent:
                             cur.execute("SELECT clock_timestamp() AS now")
-                            if cur.fetchone()["now"]>=min(sensitive_until,row["expires_at"]):
+                            if cur.fetchone()["now"]>=min(sensitive_until or row["expires_at"],row["expires_at"]):
                                 result=None
                                 reason="EXPIRED"
                             else:

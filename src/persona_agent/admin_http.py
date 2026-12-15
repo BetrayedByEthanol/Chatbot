@@ -1,6 +1,7 @@
 """ADM-1A: loopback-only browser adapter; no runtime, issuer or owner authority."""
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 import hashlib
 import hmac
 import re
@@ -12,7 +13,8 @@ from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, ValidationError
 import psycopg
 
@@ -170,7 +172,8 @@ class _Sessions:
             self._items.pop(self._key(token), None)
 
 
-def create_admin_api(*, dsn: str, directory, instance_id: UUID, port: int = 8765) -> FastAPI:
+def create_admin_api(*, dsn: str, directory, instance_id: UUID, port: int = 8765,
+                     dashboard_dir: Path | None = None) -> FastAPI:
     """Trusted host configuration only. Serve on 127.0.0.1, one process, no proxy.
 
     No issuance routes, no CLI parsing, no global configuration authority.
@@ -238,6 +241,10 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID, port: int = 8765
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; script-src 'self'; style-src 'self'; "
+            f"connect-src 'self' ws://{host}; img-src 'self'; "
+            "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         return response
 
     def authenticate(kind, credential):
@@ -370,4 +377,25 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID, port: int = 8765
         return receipt(send(session, {"action": "operational_admin_receipt",
                                       "request_id": str(body.request_id)}), body.request_id)
 
+    # ADM-1B serves only a trusted, locally built dashboard directory.
+    # No SPA catch-all or client-selected filesystem paths.
+    if dashboard_dir is not None:
+        root = Path(dashboard_dir).resolve(strict=True)
+        index = root / "index.html"
+        if not index.is_file() or not (root / "assets").is_dir():
+            raise ValueError("dashboard build unavailable")
+        app.mount("/assets", StaticFiles(directory=root / "assets"), name="dashboard-assets")
+
+        @app.get("/", include_in_schema=False)
+        def dashboard():
+            return FileResponse(index, media_type="text/html")
+    else:
+        @app.get("/", include_in_schema=False)
+        def dashboard_unavailable():
+            return error(503, "DASHBOARD_NOT_BUILT")
+
+    from .admin_stream import install_diagnostic_stream
+    install_diagnostic_stream(app, prefix=PREFIX, host=host, origin=origin,
+                              cookie=COOKIE, sessions=sessions,
+                              authenticate=authenticate, dsn=dsn, instance_id=instance_id)
     return app
