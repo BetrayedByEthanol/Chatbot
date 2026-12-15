@@ -46,7 +46,7 @@ export type Alignment={instance_id:string;observed_at:string;background_epoch:st
   domain:string;status:string;decided_at:string|null;created_at:string}[];critical_truncated:boolean;
   conversations:{conversation_id:string;target_sequence:string;summary_watermark:string;cognitive_watermark:string;
   critical_committed_watermark:string;critical_scan_sequence:string}[];conversations_truncated:boolean;
-  stages:{event_id:string;recorded_at:string;previous_stage:string|null;stage:string|null;reason:string|null}[];
+  stages:{event_id:string;stream_sequence:string;recorded_at:string;previous_stage:string|null;stage:string|null;reason:string|null}[];
   stages_truncated:boolean;execution_authorized:false};
 export type BudgetRule={scope:string;target_id:string|null;workload:string|null;metric:"REQUESTS"|"TOKENS";
   window_seconds:number;hard_limit:number|null;soft_limit:number|null;p0_reserved:number};
