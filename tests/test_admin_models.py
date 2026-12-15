@@ -1,6 +1,6 @@
 """ADM-2B: real owner transactions, isolated credential backend and fake transport."""
 import hashlib
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 psycopg = pytest.importorskip("psycopg")
@@ -74,7 +74,6 @@ def test_http_registry_authority_revision_receipt_and_removal(dsn, configured):
     edit = {"action":"UPSERT_PROVIDER", "provider_id":pid, "kind":"OLLAMA",
             "endpoint":"http://127.0.0.1:11434", "enabled":True, "timeout_seconds":25}
     p = preview(client, "0", edit)
-    stale = preview(client, "0", {**edit, "provider_id":str(uuid4())})
     assert client.post(PATH+"/apply",json={**p,"confirmed":False}).status_code == 403
     assert client.post(PATH+"/apply",json={**p,"confirmed":1}).status_code == 422
     tampered = {**p, "plan":{**p["plan"], "edit":{**edit,"timeout_seconds":30}}, "confirmed":True}
@@ -90,7 +89,7 @@ def test_http_registry_authority_revision_receipt_and_removal(dsn, configured):
     assert client.post(PATH+"/receipt",json=p).json()["owner_event_id"] == receipt["owner_event_id"]
     assert client.post(PATH+"/apply",json={**stale,"confirmed":True}).status_code == 409
     assert client.post(PATH+"/preview",json={"expected_revision":"1","edit":{**edit,"endpoint":"https://evil.invalid"}}).status_code == 422
-    profile = fixture_spec().profiles[0].model_copy(update={"provider_id":pid})
+    profile = fixture_spec().profiles[0].model_copy(update={"provider_id":UUID(pid)})
     # Validate through JSON, including UUID values converted to strings.
     value = profile.model_dump(mode="json")
     result = commit(client,preview(client,"1",{"action":"UPSERT_PROFILE","profile":value}))
