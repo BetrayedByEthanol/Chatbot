@@ -126,7 +126,13 @@ def test_actual_async_episode_producer_link_not_reconstructed(dsn):
 
 def test_actual_dispatch_decisions_character_allocation_and_budget_denial(dsn,monkeypatch):
     uid,iid=seed(dsn)
-    _,profiles=install_models(dsn,uid,iid,{"CONVERSATION":("local-first","local-second")})
+    from persona_agent.model_registry import replace_registry
+    from persona_agent.model_registry_contracts import RegistrySpec
+    from test_p35_f3a_model_registry import operator as registry_operator, replace_command
+    spec,profiles=install_models(dsn,uid,iid,{"CONVERSATION":("local-first","local-second","local-third")})
+    updated=spec.model_dump(mode="json")
+    updated["profiles"][0]["enabled"]=False
+    call(dsn,replace_registry,registry_operator(uid),replace_command(iid,RegistrySpec.model_validate(updated),1))
     configure(dsn,uid,iid,rule(metric="REQUESTS",hard_limit=1))
     seen=[]
     def transport(req,timeout):
@@ -144,9 +150,9 @@ def test_actual_dispatch_decisions_character_allocation_and_budget_denial(dsn,mo
         value=context(client,first.turn_id)
         d,=value["dispatches"]
         assert d["exact_response_link"] and d["owner_result_id"]==str(response.response_id)
-        assert d["registry_revision"]=="1" and d["workload"]=="CONVERSATION"
-        assert d["routing_mode"]=="FALLBACK" and d["profile_id"]==str(profiles["local-first"].profile_id)
-        assert [x["reason"] for x in d["decisions"]]==["SELECTED","LOWER_PREFERENCE"]
+        assert d["registry_revision"]=="2" and d["workload"]=="CONVERSATION"
+        assert d["routing_mode"]=="FALLBACK" and d["profile_id"]==str(profiles["local-second"].profile_id)
+        assert [x["reason"] for x in d["decisions"]]==["PROFILE_DISABLED","SELECTED","LOWER_PREFERENCE"]
         assert d["allocation"]==dispatch_rows(dsn,uid,iid)[0]["context_allocation"]
         assert d["allocation"]["message_chars"]==sum(len(m["content"]) for m in seen[0]["messages"])
         assert d["input_tokens_reported"]=="10" and d["output_tokens_reported"]=="5"
@@ -154,6 +160,6 @@ def test_actual_dispatch_decisions_character_allocation_and_budget_denial(dsn,mo
         rejected,=context(client,denied.turn_id)["dispatches"]
         assert rejected["status"]=="REJECTED" and rejected["reason"]=="BUDGET"
         assert not rejected["exact_response_link"] and rejected["input_tokens_reported"] is None
-        assert rejected["decisions"][0]["reason"]=="BUDGET"
+        assert rejected["decisions"][1]["reason"]=="BUDGET"
         assert "Explain oak trees." not in repr(value)
     assert len(seen)==1
