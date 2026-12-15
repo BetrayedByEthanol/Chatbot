@@ -183,3 +183,46 @@ def test_scoped_budget_usage_and_actual_denial(dsn,monkeypatch):
         assert client.post(PATH+"/budgets",json={"offset":16}).status_code==422
         assert snapshot(dsn,uid)==before
     assert len(payloads)==1
+
+
+def test_queue_keyset_and_stored_task_history(dsn):
+    from persona_agent.operation_control import CancelOperationCommand,cancel_operation
+    from persona_agent.task_contracts import CancelTaskCommand
+    from persona_agent.task_state import cancel_task
+    import test_phase3_tasks as tasks
+    uid,iid=seed(dsn)
+    key=pool(dsn)
+    commands=[cmd(iid,key) for _ in range(33)]
+    for command in commands:
+        enqueue(dsn,uid,command)
+    try:
+        token=credential(dsn,uid,iid)
+        with client_for(dsn,iid) as client:
+            assert login(client,"inspection",token.token).status_code==200
+            first=read(client,"/queue",{})
+            assert len(first["operations"])==32 and first["truncated"]
+            second=read(client,"/queue",{"before":first["next_before"]})
+            assert len(second["operations"])==1 and not second["truncated"]
+            assert {r["operation_id"] for r in first["operations"]+second["operations"]}=={
+                str(c.operation_id) for c in commands}
+            assert client.post(PATH+"/queue",json={"before":{"at":"2026-01-01T00:00:00","id":str(uuid4())}}).status_code==422
+            conv=uuid4()
+            goal=tasks.make_goal(dsn,uid,iid,conv)
+            task,_,_=tasks.make_task(dsn,uid,iid,conv,goal,1)
+            page=read(client,"/queue",{"kind":"TASKS"})
+            row,=page["tasks"]
+            assert row["task_id"]==str(task) and row["goal_id"]==str(goal)
+            assert row["status"]=="PLANNED" and not page["operations"]
+            source=tasks.turn(dsn,uid,iid,conv,"Cancel my first task.")
+            command=CancelTaskCommand(instance_id=iid,expected_generation=1,idempotency_key=str(uuid4()),
+                conversation_id=conv,evidence_turn_id=source.turn_id,evidence_quote="Cancel my first task",
+                task_id=task,expected_task_version=1)
+            invoke(dsn,cancel_task,tasks.actor(uid),tasks.approve(dsn,uid,iid,command))
+            assert not read(client,"/queue",{"kind":"TASKS"})["tasks"]
+            historical,=read(client,"/queue",{"kind":"TASKS","history":True})["tasks"]
+            assert historical["status"]=="CANCELLED" and historical["version"]=="2"
+            assert "Prepare lunch" not in repr(historical)
+    finally:
+        for command in commands:
+            invoke(dsn,cancel_operation,actor(uid),CancelOperationCommand(
+                operation_id=command.operation_id,expected_version=0,idempotency_key=str(uuid4())))
