@@ -593,7 +593,7 @@ def read_alignment(connection,token,instance_id,request:AlignmentRequest):
         stages=("SUMMARIZE","EVALUATE","CRITICAL_PENDING","ALIGNMENT_PENDING","READY","BLOCKED")
         # Only known coordinator-generated reasons; never expose arbitrary
         # exception text, owner_ref, or the complete event payload.
-        reasons={"PERSONA_ROLE_REVISION_RETIRED","frozen critical input range has missing turns",
+        reasons={"PERSONA_ROLE_REVISION_RETIRED","SOURCE_UNVERIFIED","CRITICAL_UNRESOLVED","frozen critical input range has missing turns",
             "incomplete frozen conversation snapshot",
             *(f"{stage}: {status} operation" for stage in ("SUMMARIZE","EVALUATE")
                 for status in ("FAILED","CANCELLED","BLOCKED","OUTCOME_UNKNOWN"))}
