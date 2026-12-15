@@ -203,11 +203,11 @@ class BudgetAdmin:
         with self._read() as cur:
             budget,registry = self._snapshots(cur)
             self._check(budget,registry,request)
-            cur.execute("SELECT clock_timestamp() AS now")
+            cur.execute("SELECT transaction_timestamp() AS now")
             now=cur.fetchone()["now"]
             records=[]
             for rule in budget.spec.rules[request.offset:request.offset+16]:
-                row=window_projection(cur,budget.user_id,rule,now)
+                row=window_projection(cur,budget.user_id,rule,now,scope_complete=True)
                 totals=row["totals"]
                 records.append(dict(rule=rule,window_start=row["window_start"],window_end=row["window_end"],
                     totals={key:_count(value) for key,value in totals.items()},
@@ -220,7 +220,7 @@ class BudgetAdmin:
     def usage(self):
         with self._read() as cur:
             budget,registry=self._snapshots(cur)
-            cur.execute("SELECT clock_timestamp() AS now")
+            cur.execute("SELECT transaction_timestamp() AS now")
             now=cur.fetchone()["now"]
             groups,truncated=_usage_groups(cur,budget.user_id)
             active,active_truncated=_active_profiles(cur,budget.user_id,registry,budget)
