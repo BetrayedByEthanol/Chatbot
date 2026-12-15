@@ -443,6 +443,16 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
     def turn_timeline(turn_id: UUID, request: Request):
         return turn_read(request, read_turn_timeline, turn_id)
 
+    from .admin_context import ContextView, CandidateContent, read_context_view, read_candidate_content
+
+    @app.get(PREFIX + "/turns/{turn_id}/context", response_model=ContextView)
+    def turn_context(turn_id: UUID, request: Request):
+        return turn_read(request, read_context_view, turn_id)
+
+    @app.get(PREFIX + "/turns/{turn_id}/candidates/{record_id}", response_model=CandidateContent)
+    def turn_candidate(turn_id: UUID, record_id: UUID, request: Request):
+        return turn_read(request, read_candidate_content, turn_id, record_id)
+
     @app.post(PREFIX + "/rename/preview", response_model=PreviewView | ReceiptView)
     def preview(body: RenamePreview, request: Request):
         session = session_for(request, "application")
