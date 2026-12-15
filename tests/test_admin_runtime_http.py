@@ -86,12 +86,21 @@ def test_lifecycle_http_real_owner_depart_return_switch_and_stale_scope(dsn, tmp
         app = admin_http.create_admin_api(dsn=dsn, directory=controller.directory,
             instance_id=first, runtime_controller=controller, operator_digest=DIGEST)
         with TestClient(app, base_url=BASE, headers={"Origin": BASE}) as client:
+            workers = controller.status().worker_control
+            text = next(row for row in workers.workers if row.role == "text")
+            worker_command = {"role": "text", "action": "disable", "confirmed": True,
+                "expected_epoch": str(workers.epoch), "expected_revision": text.revision}
+            worker_path = PREFIX + "/runtime/workers/action"
+            assert login(client, "application", source.token).status_code == 200
+            assert client.post(worker_path, json=worker_command).status_code == 403
             assert login(client, "inspection", inspector.token).status_code == 200
+            assert client.post(worker_path, json=worker_command).status_code == 403
             assert client.get(PREFIX + "/runtime/status").status_code == 403
             assert client.post(PREFIX + "/lifecycle/list", json={}).status_code == 403
             assert snapshot(dsn, uid) == before
             assert login(client, "lifecycle", foreign.token).status_code == 403
             assert login(client, "lifecycle", source.token).status_code == 200
+            assert client.post(worker_path, json=worker_command).status_code == 403
             state = read_state(client)
             assert state["mode"] == "FOREGROUND" and state["generation"] == 1
             assert {r["instance_id"] for r in state["records"]} == {str(first), str(second)}
