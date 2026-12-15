@@ -2427,10 +2427,18 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                 duration_ms=(monotonic_ns()-started)//1_000_000,attempt=attempt+1,**observed_counts(context.messages))
             return reply
 
+        def chosen(category,route=DiagnosticRoute.MODEL):
+            if span is not None:
+                # The actual selected gateway method, not proof of dispatch
+                # or a new numerical processing-depth policy.
+                span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.DECISION,
+                    context_category=category,processing_decision=Decision.SELECTED,
+                    route=route,attempt=attempt+1)
+
         def skipped(route):
             if span is not None:
                 span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.INFERENCE_SKIPPED,
-                             reason=DiagnosticReason.NOT_REQUIRED,route=route)
+                             reason=DiagnosticReason.NOT_REQUIRED,route=route,attempt=attempt+1)
 
         direct=adaptive_meaning_change and context.meaning_change_action is not None
         goal_direct=adaptive_goal_dialogue and context.goal_dialogue_action
@@ -2449,9 +2457,11 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                 from .cognitive_goal_contracts import CognitiveGoalDraft
                 structured=getattr(active_gateway,"generate_structured",None)
                 if callable(structured):
+                    chosen(Category.GOAL_REFLECTION,DiagnosticRoute.GOAL_DIALOGUE)
                     generated=invoke_model(structured,context.messages,schema=CognitiveGoalDraft.model_json_schema(),
                                          max_tokens=256)
                 else:
+                    chosen(Category.OTHER_SYSTEM,DiagnosticRoute.GOAL_DIALOGUE)
                     generated=invoke_model(active_gateway.generate,context.messages)
             else:
                 skipped(DiagnosticRoute.GOAL_DIALOGUE)
@@ -2479,6 +2489,7 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                         delta,max(0,max_context_chars-before_chars)).emit(span,attempt+1)
             if (context.cognitive_goal_source is not None and context.cognitive_goal_source.proactive
                     and callable(proactive)):
+                chosen(Category.PROACTIVE)
                 from .runtime_model_routing import RegistryRuntime
                 if type(gateway) is RegistryRuntime:
                     def restore_ordinary():
@@ -2490,12 +2501,16 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                     generated=invoke_model(proactive,context.messages)
             elif (adaptive_goal_dialogue and callable(suggest)
                     and suggestion_context_eligible(context)):
+                chosen(Category.GOAL_REFLECTION)
                 generated=invoke_model(suggest,context.messages)
             elif (callable(enriched) and context.messages[-1].role=="user"
                     and should_interpret_with_model(context.messages[-1].content)):
+                chosen(Category.INTENT)
                 generated=invoke_model(enriched,context.messages)
             else:
+                chosen(Category.OTHER_SYSTEM)
                 generated=invoke_model(active_gateway.generate,context.messages)
+        commit_started=monotonic_ns() if span is not None else None
         try:
             committed=commit_text_response(connection,actor,context,generated,
                                         model_generated=not (direct or goal_direct or guidance_direct),meaning_change_direct=direct,
@@ -2505,6 +2520,7 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
             if span is not None:
                 span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.RESPONSE_COMMITTED,
                     response_id=committed.response_id,
+                    duration_ms=(monotonic_ns()-commit_started)//1_000_000,
                     reason=DiagnosticReason.REPLAYED if committed.replayed else DiagnosticReason.COMPLETED,
                     attempt=attempt+1)
             return committed
