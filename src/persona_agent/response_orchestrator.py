@@ -6,12 +6,13 @@ remain authoritative over admission, side effects, persistence and recovery.
 """
 
 from uuid import UUID
+from time import monotonic_ns
 
 from psycopg import Connection
 from psycopg.rows import dict_row
 
 from .contracts import TrustedActor
-from .diagnostics import DiagnosticSpan,DiagnosticDomain,DiagnosticCode,DiagnosticRoute
+from .diagnostics import DiagnosticSpan,DiagnosticDomain,DiagnosticCode,DiagnosticRoute,ProcessingDecision
 from .conversation import respond_to_text, _require_actor
 from .conversation_contracts import TextModelGateway, TextResponseResult
 from .operation_contracts import require_idle
@@ -55,9 +56,16 @@ def respond_to_user_text(
     snapshot=item["temporal_context"]
     zone=(snapshot["timezone_name"] or "UTC"
           if snapshot is not None else default_timezone)
-    decision=decide_response(item["input_text"],default_timezone=zone)
     span=(diagnostic_span if type(diagnostic_span) is DiagnosticSpan
           and diagnostic_span.matches(actor.user_id,item["instance_id"],turn_id) else None)
+    started=monotonic_ns() if span is not None else None
+    decision=decide_response(item["input_text"],default_timezone=zone)
+    if span is not None:
+        # Distinguish the rule preflight from the subsequent actual path
+        # (which can change for a grounded entity clarification).
+        span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.DECISION,
+                     route=DiagnosticRoute(decision.route),processing_decision=ProcessingDecision.SELECTED,
+                     duration_ms=(monotonic_ns()-started)//1_000_000)
     def dispatched(route):
         if span is not None:
             span.observe(DiagnosticDomain.CONVERSATION,DiagnosticCode.DECISION,
@@ -109,6 +117,7 @@ def respond_to_user_text(
             connection,actor,SlowTextToolCommand(
                 turn_id=turn_id,max_words=max_words,
             ),await_seconds=await_seconds,
+            **({"diagnostic_span":span} if span is not None else {}),
         )
     dispatched("MODEL")  # dispatch path, not proof of an inference call
     return respond_to_text(connection,actor,turn_id,gateway,
