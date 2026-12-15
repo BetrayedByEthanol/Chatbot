@@ -104,7 +104,10 @@ SPECS={
     "turns":Spec("conversation_turns","turn_id","created_at",
         "turn_id,conversation_id,sequence,status,created_at,updated_at",C.CONVERSATION,
         predicate="raw_context_sources_current(r.user_id,r.instance_id,r.conversation_id,ARRAY[r.turn_id])",
-        related="conversation_id"),
+        related="conversation_id",extras=""", (SELECT q.response_id FROM conversation_responses q
+          WHERE q.user_id=r.user_id AND q.instance_id=r.instance_id AND q.turn_id=r.turn_id) AS response_id,
+          (SELECT q.delivery_status FROM conversation_responses q WHERE q.user_id=r.user_id
+          AND q.instance_id=r.instance_id AND q.turn_id=r.turn_id) AS delivery_status"""),
     "summaries":existing("summaries",related="conversation_id"),
     "summary-jobs":Spec("conversation_summary_jobs","operation_id","created_at",
         "operation_id,conversation_id,expected_generation,admission_attempt,start_sequence,end_sequence,summary_id,created_at",
@@ -152,10 +155,16 @@ SPECS={
           WHERE v.user_id=r.user_id AND v.instance_id=r.instance_id AND v.variant_id=r.variant_id
           AND v.revision=r.current_revision) AS pinned_template_version,
           (SELECT v.event_id FROM personalized_procedure_revisions v WHERE v.user_id=r.user_id
-          AND v.instance_id=r.instance_id AND v.variant_id=r.variant_id AND v.revision=r.current_revision) AS revision_event_id"""),
+          AND v.instance_id=r.instance_id AND v.variant_id=r.variant_id AND v.revision=r.current_revision) AS revision_event_id,
+          (SELECT t.current_version FROM procedure_templates t WHERE t.template_id=r.template_id
+          AND t.persona_id=r.persona_id) AS template_head_version"""),
     "runs":Spec("procedure_runs","run_id","updated_at",
         "run_id,template_id,template_version,variant_id,variant_revision,task_id,status,version,created_event_id,source_turn_id,approval_turn_id,created_at,updated_at",
-        predicate="workflow_run_current(r.user_id,r.instance_id,r.run_id)",related="task_id"),
+        predicate="workflow_run_current(r.user_id,r.instance_id,r.run_id)",related="task_id",
+        extras=""", (SELECT t.current_version FROM procedure_templates t WHERE t.template_id=r.template_id
+          AND t.persona_id=r.persona_id) AS template_head_version,
+          (SELECT v.current_revision FROM personalized_procedures v WHERE v.variant_id=r.variant_id
+          AND v.user_id=r.user_id AND v.instance_id=r.instance_id) AS variant_head_revision"""),
 }
 
 
@@ -300,8 +309,9 @@ def _enrich(cur,identity,request,row,private):
         q=_knowledge(cur,scope,row["document_id"],row["current_version"],private)
         if q:
             row.update(q)
-            if q["private_content"] is not None:
+            if q["qualified"]:
                 expiry=q["version_expires_at"]
+            if q["private_content"] is not None:
                 truncated=True # intentionally one bounded excerpt, never full document
         else:
             row["qualified"]=False
@@ -408,7 +418,7 @@ def _fenced(connection,token,instance_id,project):
         scope=(identity.user_id,identity.instance_id)
         try:
             fence=capture_historical_read_fence(cur,*scope)
-            value,_=project(cur,identity,fence,now)
+            value,fence=project(cur,identity,fence,now)
             require_historical_read_fence(cur,*scope,fence)
             return value
         except (StaleConversation,VersionConflict):
