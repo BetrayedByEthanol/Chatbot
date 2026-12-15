@@ -218,8 +218,13 @@ def test_candidate_rows_preserve_order_and_live_eligibility(dsn):
         check(ids,[False,False],3)
         assert prepare(dsn,user,instance)[1].approach_projection is None
 
+        # Reset must invalidate a previously eligible raw candidate, not
+        # merely recheck two that have already lost their evidence.
+        fourth=episode(dsn,consumers,user,instance,"Cloud droplets fall to the ground.")
+        ids=[fourth[2].turn_id,later.turn_id]
+        check(ids,[True,False],4)
         reset(dsn,user,instance,3)
-        assert not any(row["current"] for row in compare())
+        check(ids,[False,False],4)
 
 
 def test_candidate_overflow_suppresses_even_a_favorable_pair(dsn,monkeypatch):
