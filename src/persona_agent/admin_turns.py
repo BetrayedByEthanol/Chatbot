@@ -153,6 +153,13 @@ class TurnTimeline(Contract):
     passive_policy: Literal["UNAVAILABLE"] = "UNAVAILABLE"
 
 
+def read_turn_access(connection, token, instance_id):
+    """Small periodic reauthorization, without rebuilding a timeline."""
+    return _authorized_read(connection, token, instance_id, InspectionAction.READ_METADATA,
+                            lambda cur,identity: {"instance_id":identity.instance_id},
+                            live_bound_consent=True)
+
+
 def read_turn_page(connection, token, instance_id, request: PageRequest):
     before = PageCursor(request.before.at, request.before.id) if request.before else None
 
@@ -203,11 +210,12 @@ def read_turn_timeline(connection, token, instance_id, turn_id):
                        ref_id=turn_id,turn_id=turn_id,association="TURN")]
         # Real owner timestamps, not timestamps reconstructed from latency.
         cur.execute("""SELECT response_id,generated_at,delivered_at FROM conversation_responses
-                       WHERE user_id=%s AND instance_id=%s AND turn_id=%s""",(*scope,turn_id))
+                       WHERE user_id=%s AND instance_id=%s AND turn_id=%s AND response_id=%s""",
+                    (*scope,turn_id,trace.response_id))
         response=cur.fetchone()
         if response:
             for field,stage in (("generated_at","OUTPUT_READY"),("delivered_at","DELIVERY_ACK")):
-                if response[field] is not None:
+                if response[field] is not None and (field!="delivered_at" or trace.delivered_ms is not None):
                     entries.append(Entry(source="OWNER_TIMESTAMP",stage=stage,at=response[field],
                         ref_id=response["response_id"],response_id=response["response_id"],
                         turn_id=turn_id,association="TURN"))
