@@ -220,14 +220,20 @@ def apply_edit(spec: BudgetSpec, edit: Edit) -> BudgetSpec:
     rules = list(spec.rules)
     profiles = list(spec.profiles)
     if isinstance(edit, UpsertRule):
-        rules = [r for r in rules if r.key != edit.rule.key] + [edit.rule]
+        if any(r.key == edit.rule.key for r in rules):
+            rules = [edit.rule if r.key == edit.rule.key else r for r in rules]
+        else:
+            rules.append(edit.rule)
     elif isinstance(edit, RemoveRule):
         remaining = [r for r in rules if r.key != edit.identity.key]
         if len(remaining) == len(rules):
             raise ValueError("budget rule unavailable")
         rules = remaining
     elif isinstance(edit, UpsertProfile):
-        profiles = [p for p in profiles if p.profile_id != edit.profile.profile_id] + [edit.profile]
+        if any(p.profile_id == edit.profile.profile_id for p in profiles):
+            profiles = [edit.profile if p.profile_id == edit.profile.profile_id else p for p in profiles]
+        else:
+            profiles.append(edit.profile)
     elif isinstance(edit, RemoveProfile):
         remaining = [p for p in profiles if p.profile_id != edit.profile_id]
         if len(remaining) == len(profiles):
