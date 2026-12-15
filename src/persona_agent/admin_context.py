@@ -348,7 +348,7 @@ def read_candidate_content(connection,token,instance_id,turn_id,record_id):
         scope=(identity.user_id,identity.instance_id)
         try:
             fence=capture_historical_read_fence(cur,*scope)
-            cur.execute("""SELECT d.source_type,d.source_id FROM collected_diagnostics d
+            cur.execute("""SELECT d.source_type,d.source_id,d.expires_at FROM collected_diagnostics d
                 JOIN conversation_turns t ON t.turn_id=d.turn_id AND t.user_id=d.user_id
                      AND t.instance_id=d.instance_id
                 WHERE d.user_id=%s AND d.instance_id=%s AND d.turn_id=%s AND d.record_id=%s
@@ -370,6 +370,8 @@ def read_candidate_content(connection,token,instance_id,turn_id,record_id):
             require_historical_read_fence(cur,*scope,fence)
             cur.execute("SELECT clock_timestamp() AS now")
             now=cur.fetchone()["now"]
+            if now>=candidate["expires_at"]:
+                raise PermissionDenied("candidate expired during read")
         except (StaleConversation,VersionConflict):
             raise PermissionDenied("candidate evidence changed") from None
         return CandidateContent(instance_id=scope[1],turn_id=turn_id,record_id=record_id,
