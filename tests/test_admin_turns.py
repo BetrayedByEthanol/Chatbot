@@ -47,7 +47,7 @@ def test_actual_ingress_preflight_context_commit_ack_replay_and_privacy(dsn):
     buffer=DiagnosticBuffer(minimum_level=Severity.DEBUG)
     gateway=FakeGateway("Sensitive reply marker")
     app=AuthenticatedTextApplication(dsn,gateway,diagnostics=buffer)
-    private="I want to learn about private marker."
+    private="I made a private marker yesterday."
     first=submit(app,app_token,private,"one")
     assert first["type"]=="reply",first
     assert ack(app,app_token,first)["type"]=="ack"
