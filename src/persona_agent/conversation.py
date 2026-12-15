@@ -2410,7 +2410,9 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                 ProcessingObservation(Category.OTHER_SYSTEM,Decision.UNRECORDED,
                     budget=max_context_chars).emit(span,attempt+1)
 
+        invoked=False
         def invoke_model(method,messages,**kwargs):
+            nonlocal invoked
             if span is None:
                 return method(messages,**kwargs)
             started=monotonic_ns()
@@ -2425,6 +2427,7 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                 raise
             span.observe(DiagnosticDomain.MODEL,DiagnosticCode.INFERENCE_FINISHED,
                 duration_ms=(monotonic_ns()-started)//1_000_000,attempt=attempt+1,**observed_counts(context.messages))
+            invoked=True
             return reply
 
         def chosen(category,route=DiagnosticRoute.MODEL):
@@ -2523,6 +2526,19 @@ def respond_to_text(connection: Connection, actor: TrustedActor, turn_id: UUID,
                     duration_ms=(monotonic_ns()-commit_started)//1_000_000,
                     reason=DiagnosticReason.REPLAYED if committed.replayed else DiagnosticReason.COMPLETED,
                     attempt=attempt+1)
+                # Record only actually formatted topical evidence in the
+                # final owner context after a successful non-replayed model
+                # response commit. A ranked candidate alone is not use;
+                # a replaced whole block, failed attempt or direct reply
+                # cannot establish this link. No new read or inference.
+                if invoked and not committed.replayed:
+                    from .processing_diagnostics import committed_topic_observations
+                    for o in committed_topic_observations(context.processing_observations):
+                        span.observe(DiagnosticDomain.MEMORY,DiagnosticCode.RETRIEVAL_CANDIDATE,
+                            response_id=committed.response_id,context_category=o.category,
+                            processing_decision=o.decision,source_type=o.source_type,
+                            source_id=o.source_id,context_chars=o.chars,budget_chars=o.budget,
+                            attempt=attempt+1)
             return committed
         except StaleHistoricalContext:
             if span is not None:

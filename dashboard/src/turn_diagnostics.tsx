@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { denied, request } from "./api";
+import { ContextDiagnostics } from "./context_view";
 import type { InspectionSession } from "./api";
 import { duration, metadata, stageLabel, dependencyLabel, isPreflight, isGatewayChoice, isToolAwait, UUID_PATTERN } from "./turns";
 import type { Cursor, TurnPage, Timeline, Entry } from "./turns";
@@ -175,7 +176,7 @@ export function TurnDiagnostics({session,initialTurn,onDenied}:Props){
   return <section>
     <p className="eyebrow">AUTHORIZED INSPECTION</p><h1>Turn diagnostics</h1>
     <p className="muted">Inspect recorded per-turn processing and evidence links. No prompt, response text, model output,
-      hidden reasoning, provider secrets or new inference. Only the authenticated persona instance is visible.</p>
+      hidden reasoning, provider secrets or new inference. Candidate content requires a separate explicit consent-gated read. Only the authenticated persona instance is visible.</p>
     <div className="actions"><button disabled={busy} className="secondary" onClick={()=>setRevision(n=>n+1)}>Refresh observation</button>
       {selected&&<button disabled={busy} className="secondary" onClick={()=>{setSelected(null);setInput("");setDetail(null);}}>Clear selected turn</button>}</div>
     <form onSubmit={e=>{e.preventDefault();if(!busy&&UUID_PATTERN.test(input.trim()))select(input.trim().toLowerCase());}}>
@@ -199,6 +200,6 @@ export function TurnDiagnostics({session,initialTurn,onDenied}:Props){
         }}>Older turns</button></div>
       <p className="muted">32 turns per page, ordered by stored input timestamp and ID. Results can change between reads.</p>
     </div>}
-    {detail&&<Details value={detail}/>}
+    {detail&&<><Details value={detail}/><ContextDiagnostics key={detail.turn_id+":"+detail.response_id} instanceId={session.instance_id} turnId={detail.turn_id} responseId={detail.response_id} onDenied={onDenied}/></>}
   </section>;
 }

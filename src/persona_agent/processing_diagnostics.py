@@ -83,3 +83,24 @@ def retrieval_candidate(observations,row,rank,score,decision,*,budget,chars=0):
             max(0,budget),code=DiagnosticCode.RETRIEVAL_CANDIDATE,
             source_type=RetrievalSource(row["source_type"]),source_id=row["source_id"],
             rank=rank,score_millionths=round(score*1_000_000)))
+
+
+
+def committed_topic_observations(observations):
+    """Bounded actual formatted sources in the retained final assembly.
+
+    A ranked selection is not inclusion; formatting can reject it and the
+    whole topic block can be replaced. The caller must separately establish
+    successful inference and a non-replayed response commit.
+    """
+    retained=any(o.code is DiagnosticCode.CONTEXT_COMPONENT
+        and o.category is Category.TOPIC_RECALL
+        and o.decision in (Decision.INCLUDED,Decision.TRUNCATED)
+        and o.chars>0 for o in observations)
+    if not retained:
+        return ()
+    return tuple(o for o in observations
+        if o.code is DiagnosticCode.RETRIEVAL_CANDIDATE
+        and o.category is Category.TOPIC_RECALL
+        and o.decision in (Decision.INCLUDED,Decision.TRUNCATED)
+        and o.source_id is not None)[:4]
