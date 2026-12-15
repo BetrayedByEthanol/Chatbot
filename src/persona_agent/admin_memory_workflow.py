@@ -74,7 +74,21 @@ SPECS={
             AND v.instance_id=r.instance_id AND v.entity_id=r.entity_id AND v.version=r.version) AS revision_event_id"""),
     "entity-relations":Spec("memory_entity_relationships","relationship_id","source_turn_at",
         "relationship_id,subject_entity_id,object_entity_id,record_status,version,source_conversation_id,source_turn_id,source_turn_at",
-        active="record_status='ACTIVE'",related="subject_entity_id"),
+        C.MEMORY,("relation",),"""r.record_status='ACTIVE'
+          AND raw_context_sources_current(r.user_id,r.instance_id,r.source_conversation_id,ARRAY[r.source_turn_id])
+          AND EXISTS (SELECT 1 FROM memory_entities s JOIN memory_entities o
+             ON o.entity_id=r.object_entity_id AND o.user_id=r.user_id AND o.instance_id=r.instance_id
+             WHERE s.entity_id=r.subject_entity_id AND s.user_id=r.user_id AND s.instance_id=r.instance_id
+               AND s.record_status='ACTIVE' AND s.privacy_class='NORMAL'
+               AND (s.expires_at IS NULL OR s.expires_at>clock_timestamp())
+               AND o.record_status='ACTIVE' AND o.privacy_class='NORMAL'
+               AND (o.expires_at IS NULL OR o.expires_at>clock_timestamp())
+               AND raw_context_sources_current(s.user_id,s.instance_id,s.relation_source_conversation_id,ARRAY[s.relation_source_turn_id])
+               AND raw_context_sources_current(o.user_id,o.instance_id,o.relation_source_conversation_id,ARRAY[o.relation_source_turn_id]))""",
+        active="record_status='ACTIVE'",related="subject_entity_id",
+        extras=""", (SELECT v.event_id FROM memory_entity_relationship_revisions v
+          WHERE v.user_id=r.user_id AND v.instance_id=r.instance_id AND v.relationship_id=r.relationship_id
+          AND v.version=r.version) AS revision_event_id"""),
     # A binding has no timestamp; use its source event timestamp via the
     # specialized bounded metadata page below, not a fabricated date.
     "entity-links":Spec("memory_entity_evidence_links","link_id","recorded_at",
@@ -243,14 +257,19 @@ def _page_rows(cur,identity,request,*,private=False):
         # never publisher identity, source turn, review note or definition.
         where="persona_id=(SELECT persona_id FROM persona_instances WHERE user_id=%s AND id=%s) AND approved"
     elif request.view=="entity-links":
-        source="""(SELECT l.*,e.recorded_at FROM memory_entity_evidence_links l JOIN events e
+        source="""(SELECT l.link_id,l.user_id,l.instance_id,l.entity_id,l.memory_id,l.memory_version,l.episode_id,
+            l.source_conversation_id,l.source_turn_id,l.source_event_id,l.event_id,e.recorded_at FROM memory_entity_evidence_links l JOIN events e
             ON e.event_id=l.event_id AND e.user_id=l.user_id AND e.instance_id=l.instance_id) links"""
     if request.memory_kind is not None:
         where+=" AND memory_kind=%s";params.append(request.memory_kind)
     if request.state!="ALL":
         where+=" AND ("+spec.active+")" if request.state=="ACTIVE" else " AND NOT ("+spec.active+")"
     if request.related_id is not None:
-        where+=" AND "+spec.related+"=%s";params.append(request.related_id)
+        if request.view=="entity-relations":
+            where+=" AND (subject_entity_id=%s OR object_entity_id=%s)"
+            params.extend((request.related_id,request.related_id))
+        else:
+            where+=" AND "+spec.related+"=%s";params.append(request.related_id)
     if request.before:
         where+=f" AND ({spec.at},{spec.id})<(%s,%s)"
         params.extend((request.before.at,request.before.id))
