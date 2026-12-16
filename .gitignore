@@ -212,3 +212,7 @@ __marimo__/
 # MVP-01E: local-only credentials and synthetic traces
 .env.e2e
 artifacts/
+
+# Private local development profile (and atomic write temporary files)
+.env.development
+.env.development.*

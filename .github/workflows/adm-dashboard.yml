@@ -47,6 +47,9 @@ jobs:
         run: |
           python -m pip install -e ".[test]" "playwright==1.56.0"
           python -m playwright install --with-deps chromium
+      - name: Development task configuration and fixed command contracts
+        working-directory: .
+        run: python -m pytest -q tests/dev_tasks_contract.py
       - name: Integrated Chromium, HTTP, Unix IPC and PostgreSQL acceptance
         working-directory: .
         env:

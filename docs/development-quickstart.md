@@ -8,6 +8,97 @@ administration and debugging tools, and run independent disposable tests.
 It consolidates existing entry points; it is not a new installer or a
 production deployment approval.
 
+## Everyday commands with just
+
+Install the [just command runner](https://just.systems/) using your
+distribution's package manager or the official installation instructions.
+It is an optional development convenience, not a runtime dependency.
+From the repository root:
+
+~~~sh
+just install
+# Provision/migrate a new database and synthetic persona first if needed (section 2).
+just guided-env-file-configure
+just doctor
+just run-all
+~~~
+
+Open http://127.0.0.1:8765/ and use the credential displayed in the
+interactive launcher terminal. In separate terminals use `just chat`
+and `just logs`. Run `just` or `just --list` to see the recipes.
+
+| Shortcut | Actual action |
+|---|---|
+| `just install` | Create/reuse .venv, install Python extras, install/build dashboard |
+| `just guided-env-file-configure` | Guided private local configuration, no provisioning |
+| `just run-app` | Start/attach detached runtime only |
+| `just start-admin-ui` | Browser dashboard only, behavioral testing enabled |
+| `just run-all` | Start/attach runtime and open dashboard |
+| `just start-native-admin` | Native UI, including trusted scoped session issuance |
+| `just install-credentials` | Install optional protected-store dependencies |
+| `just start-admin-ui-config` | Dashboard with separate model/budget configuration authority |
+| `just chat` | Persistent authenticated terminal conversation |
+| `just logs` | Scoped diagnostic tail at DEBUG or higher severity |
+| `just doctor`, `just status` | Dependency checks, runtime/worker status |
+| `just stop-app`, `just restart-app` | Existing graceful stop/restart; no forced stop |
+| `just build-dashboard` | Typecheck and rebuild frontend |
+| `just test` | Ordinary pytest without TEST_DATABASE_URL |
+| `just test-dashboard`, `just test-dev-tasks` | Frontend or shortcut contract tests |
+
+### Guided configuration and credentials
+
+The wizard writes a git-ignored `.env.development` (owned mode 0600)
+in the repository root. It asks for the existing local PostgreSQL host
+(loopback IP or local Unix socket directory), port, database, DB role,
+provisioned user/instance/operator UUIDs, routing mode, installed model
+tag, diagnostic level and optional private runtime directory. It does
+not create or migrate a database, select a persona, validate model
+quality, issue credentials or start services. It can be run again to
+update settings; use '-' to clear an optional model or runtime directory.
+Stop the runtime using its old settings before changing deployment/scope.
+
+The file is parsed as a fixed allowlist of simple KEY=value fields by
+[scripts/dev_tasks.py](../scripts/dev_tasks.py), **not sourced as shell code**.
+Do not add passwords, API keys, bearer tokens or DSNs to this file.
+Use local peer authentication or a private libpq pgpass file (0600);
+`PGPASSFILE` may point to a privately managed file. Other ambient PG*
+variables must be cleared, including PGPASSWORD and PGSERVICE. No
+password is read or written by the wizard. For authentication arrangements
+outside this bounded local profile, use the direct manual commands below.
+
+The profile is authoritative for the generated application/inspection
+DSNs, scoped IDs, primary model, routing, diagnostics and runtime
+directory. It derives the connection string without a password. It
+provides trusted admin/issuer scope only to the explicitly selected
+admin recipes; operator responsibility for the actual identity remains
+unchanged. Separately configured role/model-admin/global-health authority
+is intentionally not inherited by these shortcuts; use the corresponding
+direct commands for those trusted scopes. Existing client bearer prompts, OS/session variables, optional
+worker/model environment overrides and restore quarantine are preserved.
+The optional configuration dashboard still requires a working unlocked
+Secret Service backend; `just install-credentials` installs only its
+Python dependency. Registry mode still requires an already configured,
+owner-approved local registry and resource policy. No external API or
+automatic cloud fallback is configured by these shortcuts.
+
+Before opening normal chat or live logs for the first time, use
+`just start-native-admin` and the Credentials page to issue the
+application/inspection bearers as in section 3. Browser operator
+credentials are printed by the launcher; private content requires
+separate consent. No secrets are stored by the shortcut layer.
+
+`just start-admin-ui` and `just start-admin-ui-config` do not start the
+runtime; use `just run-all` or `just run-app` when needed. Closing
+the dashboard or terminal clients is not runtime shutdown. Stop the
+managed runtime before launching a dashboard behavioral test; the same
+owner lock still applies. These recipes never provision/reset data or
+stop PostgreSQL/Ollama/other processes. `just test` deliberately unsets
+TEST_DATABASE_URL; do not enable other live-test opt-ins accidentally.
+Use the isolated regression procedure in section 8 for database tests.
+
+The [justfile](../justfile) is the task inventory. All manual commands
+below remain supported for advanced or nonstandard setups.
+
 ## 1. Prerequisites and installation
 
 - Linux (the local supervisor uses private Unix sockets and same-UID checks).
