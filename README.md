@@ -49,17 +49,30 @@ and a local PostgreSQL/Ollama setup, use the development shortcuts:
 
 ~~~sh
 just install
-# First provision/migrate a development database if needed (quickstart section 2).
-just guided-env-file-configure
+just setup-db
+just migrate-db
+just create-persona
 just doctor
 just run-all
 ~~~
+
+The database commands are for a **new dedicated synthetic development
+deployment**, using local Docker Compose v2 and PostgreSQL 16 on port
+55432. They do not adopt an existing database or issue application
+credentials. The first persona command creates the local profile; use
+`just start-native-admin` to issue the separate application and inspection
+credentials before chat/logging. For an existing externally managed
+database, skip the three database commands and use
+`just guided-env-file-configure` instead.
 
 Use `just chat` and `just logs` in separate terminals, `just status` for
 runtime status and `just stop-app` for graceful shutdown. `just run-app`
 starts the detached runtime only; `just start-admin-ui` opens the dashboard
 without starting it. `just start-native-admin` opens trusted credential
-issuance. `just --list` lists all shortcuts. The wizard stores only local
+issuance. `just db-status` reports managed database/migration state; `just stop-db`
+stops the database only after the runtime and DB clients are stopped.
+The persistent volume is retained. `just --list` lists all shortcuts.
+The wizard stores only local
 non-secret configuration in a private ignored file; database and client
 credentials use existing confidential mechanisms. See the
 [quickstart command guide](docs/development-quickstart.md#everyday-commands-with-just)

@@ -1,0 +1,27 @@
+# Persistent, synthetic local development only. Managed by scripts/dev_db.py.
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ${PERSONA_DEV_PROJECT:?managed project required}-postgres
+    environment:
+      POSTGRES_DB: persona_dev_managed
+      POSTGRES_USER: persona_dev
+      POSTGRES_PASSWORD_FILE: /run/secrets/persona_dev_password
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - data:/var/lib/postgresql/data
+      - type: bind
+        source: ./.dev-db/password
+        target: /run/secrets/persona_dev_password
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "persona_dev", "-d", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  data:

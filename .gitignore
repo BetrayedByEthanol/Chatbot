@@ -216,3 +216,6 @@ artifacts/
 # Private local development profile (and atomic write temporary files)
 .env.development
 .env.development.*
+
+# Managed local development database credentials and recovery metadata
+.dev-db/

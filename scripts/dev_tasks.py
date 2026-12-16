@@ -229,6 +229,17 @@ def environment(profile: dict[str, str], ambient: dict[str, str], action: str) -
 def run(action: str, *, path: Path = CONFIG, root: Path = ROOT) -> None:
     profile = load(path)
     env = environment(profile, dict(os.environ), action)
+    # Managed credentials stay separate from the profile and argv.
+    # Direct script and module invocations use the same small helper.
+    if __package__:
+        from . import dev_db_config as managed
+    else:
+        import dev_db_config as managed
+    if managed.matches(profile):
+        try:
+            env["PGPASSFILE"] = str(managed.passfile(root))
+        except (ValueError, OSError):
+            raise ConfigError("Managed database credentials unavailable; run just setup-db or review recovery.") from None
     program, *args = COMMANDS[action]
     executable = root / ".venv" / "bin" / program
     if not executable.is_file():
