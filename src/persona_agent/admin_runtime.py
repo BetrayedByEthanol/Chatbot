@@ -199,15 +199,15 @@ class RuntimeController:
             before=self.diagnostic_status()
             if before is None:
                 return LevelResult(outcome="UNAVAILABLE",snapshot=None)
-            if before.epoch!=change.expected_epoch or before.revision!=change.expected_revision:
-                return LevelResult(outcome="STALE",snapshot=before)
             try:
                 raw=exchange(self.directory,CONTROL_SOCKET,{"action":"diagnostic-level",
                     "change":change.model_dump(mode="json")},timeout=3)
                 result=LevelResult.model_validate(raw)
-                if result.snapshot is None or result.snapshot.epoch!=before.epoch:
-                    raise ValueError("missing or changed runtime")
-                if result.outcome in ("APPLIED","NO_CHANGE") and result.snapshot.effective_level!=change.level:
+                if result.snapshot is None:
+                    raise ValueError("missing runtime readback")
+                if result.outcome in ("APPLIED","NO_CHANGE") and (
+                    result.snapshot.epoch!=change.expected_epoch or result.snapshot.effective_level!=change.level or
+                    int(result.snapshot.revision)!=int(change.expected_revision)+(result.outcome=="APPLIED")):
                     raise ValueError("level readback mismatch")
                 return result
             except (OSError,ValueError,LocalUnavailable):
