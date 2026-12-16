@@ -226,6 +226,50 @@ def environment(profile: dict[str, str], ambient: dict[str, str], action: str) -
     return env
 
 
+def _session_manager():
+    if __package__:
+        from . import dev_sessions
+    else:
+        # Direct script entry points have scripts/ on sys.path, not
+        # necessarily the checkout root used by the dev_db namespace.
+        sys.path.insert(0, str(ROOT))
+        from scripts import dev_sessions
+    return dev_sessions
+
+
+def _automatic_session(profile, env, action, root):
+    key = {"chat": "PERSONA_APPLICATION_TOKEN", "logs": "PERSONA_INSPECTION_TOKEN"}.get(action)
+    if key is None or env.get(key):
+        return
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise ConfigError("Automatic local sessions require a trusted interactive terminal.")
+    manager = _session_manager()
+    try:
+        env[key] = manager.acquire(root, profile, env,
+                                   "application" if action == "chat" else "inspection")
+    except manager.SessionError as exc:
+        raise ConfigError(str(exc)) from None
+
+
+def recover_local_session(path: Path = CONFIG, root: Path = ROOT):
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise ConfigError("Session recovery requires a trusted interactive terminal.")
+    profile = load(path)
+    env = environment(profile, dict(os.environ), "chat")
+    kind = input("Recover managed application or inspection session [application]: ").strip() or "application"
+    if kind not in ("application", "inspection"):
+        raise ConfigError("Choose application or inspection.")
+    if input("Revoke the previous managed session if present and issue a replacement? [y/N]: ").lower() != "y":
+        print("No changes.")
+        return
+    manager = _session_manager()
+    try:
+        manager.acquire(root, profile, env, kind, recover=True)
+    except manager.SessionError as exc:
+        raise ConfigError(str(exc)) from None
+    print("Managed local session recovered. Reopen just chat or just logs.")
+
+
 def run(action: str, *, path: Path = CONFIG, root: Path = ROOT) -> None:
     profile = load(path)
     env = environment(profile, dict(os.environ), action)
@@ -244,6 +288,8 @@ def run(action: str, *, path: Path = CONFIG, root: Path = ROOT) -> None:
     executable = root / ".venv" / "bin" / program
     if not executable.is_file():
         raise ConfigError("Entry point unavailable; run just install first.")
+    if managed.matches(profile) and action in ("chat", "logs"):
+        _automatic_session(profile, env, action, root)
     # Fixed executable/argv, no shell interpolation or secret command args.
     os.chdir(root)
     os.execve(str(executable), [str(executable), *args], env)
@@ -251,11 +297,13 @@ def run(action: str, *, path: Path = CONFIG, root: Path = ROOT) -> None:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("configure", *COMMANDS))
+    parser.add_argument("action", choices=("configure", "recover-local-session", *COMMANDS))
     args = parser.parse_args(argv)
     try:
         if args.action == "configure":
             configure()
+        elif args.action == "recover-local-session":
+            recover_local_session()
         else:
             run(args.action)
         return 0

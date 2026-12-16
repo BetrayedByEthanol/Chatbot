@@ -51,6 +51,7 @@ and `just logs`. Run `just` or `just --list` to see the recipes.
 | `just start-admin-ui-config` | Dashboard with separate model/budget configuration authority |
 | `just chat` | Persistent authenticated terminal conversation |
 | `just logs` | Scoped diagnostic tail at DEBUG or higher severity |
+| `just recover-local-session` | Explicit replacement of a lost, revoked or stale managed client session |
 | `just doctor`, `just status` | Dependency checks, runtime/worker status |
 | `just stop-app`, `just restart-app` | Existing graceful stop/restart; no forced stop |
 | `just build-dashboard` | Typecheck and rebuild frontend |
@@ -95,11 +96,13 @@ Python dependency. Registry mode still requires an already configured,
 owner-approved local registry and resource policy. No external API or
 automatic cloud fallback is configured by these shortcuts.
 
-Before opening normal chat or live logs for the first time, use
-`just start-native-admin` and the Credentials page to issue the
-application/inspection bearers as in section 3. Browser operator
-credentials are printed by the launcher; private content requires
-separate consent. No secrets are stored by the shortcut layer.
+For the **managed synthetic development database**, `just chat` and
+`just logs` automatically obtain separate scoped application and
+metadata-only inspection credentials. No manual token entry or native
+UI visit is required. Direct clients and other databases still use
+manual credentials (section 3). Browser operator credentials are
+printed by the launcher; browser inspection still uses its existing
+explicit credential login. Private content requires separate consent.
 
 `just start-admin-ui` and `just start-admin-ui-config` do not start the
 runtime; use `just run-all` or `just run-app` when needed. Closing
@@ -211,13 +214,14 @@ renames, reselects or duplicates an existing persona. If the profile
 was lost after bootstrap, a retry can recover the same recorded IDs.
 An existing unrelated profile or untracked persona state is rejected.
 The command does not issue application/inspection credentials, change
-tool grants or configure a model registry. The native Credentials page
-(section 3) is still required. Use the actual selected generation;
-generation 1 applies only to the initial selection.
+tool grants or configure a model registry. The managed chat/logs
+shortcuts issue their respective credentials at launch. For other
+clients, use the native Credentials page (section 3) and the actual
+selected generation; generation 1 applies only to the initial selection.
 
 ~~~sh
 just run-all
-# In separate terminals, after issuing the appropriate credentials:
+# In separate terminals, no manual credential entry for managed development:
 just chat
 just logs
 ~~~
@@ -473,7 +477,75 @@ The procedure and goal-evaluation worker roles are opt-in through
 does not authorize its tasks. Resource/capability setup remains owner
 configuration. See [runtime launcher](p35-f6a-local-runtime-launcher.md).
 
-### Issue application and inspection credentials
+### Automatic managed local sessions
+
+The [local session manager](../scripts/dev_sessions.py) is limited to the
+trusted same-UID interactive development shortcuts and the initial
+synthetic user/instance/principal in the existing managed bootstrap
+receipt. It verifies the local Docker/DB identity, exact migration
+history, profile IDs and restore safety checks before using the existing
+application and inspection owner issuers. It does not create an identity,
+change selection, add a public login endpoint or give the clients direct
+domain mutation authority. An explicitly supplied application/inspection
+token retains the ordinary manual client path.
+
+On the first launch, `just chat` issues a one-hour application session
+for the configured selected Foreground generation and a new conversation.
+`just logs` independently issues a one-hour DEVELOPER metadata-only
+inspection session. It does not confer private read, export, capture or
+administrative mutation rights. It may inspect the configured inactive
+instance as permitted by the existing inspection owner. Neither launch
+records presence or switches personas.
+
+The bearer secrets are held in separate git-ignored
+`.dev-db/local-application.json` and `.dev-db/local-inspection.json` files
+(owned 0600 under the existing private 0700 directory). Only their
+digests are stored by the existing PostgreSQL session owners. The files
+are local plaintext secrets protected by OS permissions, not encrypted
+vaults or production credential storage. They are never printed,
+included in command arguments or stored in .env.development. The chosen
+bearer is passed only through the existing client credential environment
+mechanism. The same-UID OS account and local Docker administrator remain
+trusted; do not share these files or copy them into evidence. A stable,
+separate issuer attribution and database advisory lock serialize each
+kind's issuance and cache publication.
+
+Reopening either shortcut revalidates the owner's current session
+record and reuses a live credential. On expiry, the next launch issues
+a fresh credential; application renewal retains its conversation UUID
+and current generation. It does not adopt arbitrary previously issued
+manual sessions or their conversations. There is no renewal timer,
+background service or silent mid-client retry. If a running client
+expires, close it and reopen the shortcut; do not replay uncertain
+requests with a new key. Use existing status/resume/delivery fences.
+Manual lifecycle switches still follow the existing client handoff
+contract; the configured profile is not silently rewritten.
+
+An explicitly revoked session, a lost/mismatched cache with an existing
+owner record, or changed selection generation blocks automatic renewal.
+To recover intentionally:
+
+~~~sh
+just recover-local-session
+# Choose application or inspection, then confirm the explicit replacement.
+just chat
+# Or reopen just logs for an inspection recovery.
+~~~
+
+This revokes the exact preceding managed session if it is still live
+or unrevoked, then uses the existing owner issuer to replace it.
+Application recovery retains the previous conversation UUID; the
+configured instance must be selected Foreground, with its current
+generation. Recovery does not undo a lifecycle change or access another
+persona. A malformed or unsafe local cache must first be reviewed and
+safely moved aside by the trusted operator; never print its contents.
+Deleting a cache alone is not permission to reissue a revoked session.
+A crash after issuance but before cache publication requires explicit
+recovery. Previously issued manual credentials are not revoked by this
+workflow. Normal production/session-issuer policies and direct clients
+remain unchanged.
+
+### Manual application and inspection credentials
 
 Use the trusted native administration client for existing scoped issuance;
 the browser operator credential does not mint application or inspection
@@ -583,8 +655,9 @@ key fallbacks. For full details:
 
 ## 5. Normal conversation and persistent lifecycle
 
-In a second terminal, activate the same Python environment, use the
-same runtime directory and connect:
+For the managed development deployment, use `just chat` in a second
+terminal. For manual clients, activate the same Python environment,
+use the same runtime directory and connect:
 
 ~~~sh
 persona-local open chat
@@ -649,7 +722,8 @@ the browser dashboard and the developer CLI are the existing entry points.
 
 ### Terminal diagnostics
 
-Use a separate terminal with the virtual environment,
+Use `just logs` for automatic managed metadata-only access. For the
+manual CLI, use a separate terminal with the virtual environment,
 `PERSONA_INSPECTION_DSN` and `PERSONA_INSPECTION_INSTANCE_ID`
 set to the authorized scope. The CLI prompts for the inspection bearer
 (or accepts a privately provided `PERSONA_INSPECTION_TOKEN`).
@@ -817,6 +891,7 @@ output, scoring, ownership and recovery instructions.
 | Database unreachable or incomplete schema | Run persona-local doctor; verify private DSN and migration state. Never initialize over an existing DB. |
 | Restore startup blocked | Investigate restore interlock and schema/evidence; do not bypass quarantine or activation guards. |
 | Ollama unavailable / model not listed | Verify server at loopback 11434, ollama list, exact model tags and configured worker overrides. Registry mode requires owner probes. |
+| Managed chat/logs credential revoked, stale or lost | Review the configured scope; use just recover-local-session only for an intentional replacement. |
 | Browser credential rejected | Check selected authority, configured instance, expiry/revocation and application generation; issue a fresh appropriate credential via trusted owner. |
 | Model registry/budget pages unavailable | Explicitly enable credentials; check trusted PERSONA_ADMIN_* scope and protected backend. Do not use an inspection token or plaintext key workaround. |
 | Empty live logs | Verify both collection UUIDs and startup level, runtime state and matching inspection scope; generate a synthetic turn. |
