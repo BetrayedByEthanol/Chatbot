@@ -122,3 +122,7 @@ The F7 candidate merged with both CI gates and actual live deployment evidence p
 ### F7c administrative closure continuation
 
 [F7c administrative residuals and formal closure ledger](p35-f7c-administrative-closure.md) provides the next bounded owner-path changes and gate-by-gate reconciliation. The original E1–E7 and all independent prior phase requirements remain controlling. Formal exit remains OPEN/BLOCKED; no operator waiver assumed.
+
+### Consolidated closure review (16 December 2026)
+
+See the [post-ADM-7 consolidated review](phase3-5-consolidated-closure-review.md) for verified merged CI, inspected artifact evidence, the updated E1–E7 and US-145–162 reconciliation, and finite remaining closure actions. Automated integrated acceptance passed; formal exit remains OPEN/BLOCKED. No original criterion or independent prior-phase gate is waived.

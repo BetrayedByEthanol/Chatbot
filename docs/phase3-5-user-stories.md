@@ -348,3 +348,7 @@ PR #271 passed both CI gates and its actual deployment artifact was inspected. [
 ### F7c administrative closure continuation
 
 [F7c administrative residuals and formal closure ledger](p35-f7c-administrative-closure.md) records US-157–162 bounded owner paths and residuals. F7c1 adds selected-persona label configuration, Procedure grant withdrawal and trusted quarantine reconciliation; US-104 stable role configuration, other grants, retention and remaining operator evidence stay open. No canonical promotion.
+
+### Consolidated closure review (16 December 2026)
+
+See the [post-ADM-7 consolidated review](phase3-5-consolidated-closure-review.md) for verified merged CI, inspected artifact evidence, the updated E1–E7 and US-145–162 reconciliation, and finite remaining closure actions. Automated integrated acceptance passed; formal exit remains OPEN/BLOCKED. No original criterion or independent prior-phase gate is waived.

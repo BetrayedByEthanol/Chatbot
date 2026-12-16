@@ -93,3 +93,7 @@ F7a PR #272 merged with both CI gates passing; actual target-host measurements r
 ## 9. F7c administrative residuals and closure
 
 F7b PR #273 merged; exact reviewed head Phase 0 48773398294 and Phase 1 48773398318 passed. Actual F7a target and F7b provider/scope decisions still outstanding. [F7c administrative residuals and formal closure ledger](p35-f7c-administrative-closure.md) adds bounded owner paths for selected-persona label, individual Procedure grant withdrawal and trusted unknown-effect reconciliation. Stable role/other grants/retention/health/specialized workflow and target deployment requirements remain explicit. All formal gates unchanged pending evidence and decisions.
+
+### Consolidated closure review (16 December 2026)
+
+See the [post-ADM-7 consolidated review](phase3-5-consolidated-closure-review.md) for verified merged CI, inspected artifact evidence, the updated E1–E7 and US-145–162 reconciliation, and finite remaining closure actions. Automated integrated acceptance passed; formal exit remains OPEN/BLOCKED. No original criterion or independent prior-phase gate is waived.
