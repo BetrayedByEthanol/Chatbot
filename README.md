@@ -44,6 +44,29 @@ ledgers for exact coverage and remaining limitations.
 
 ## Quick launch
 
+With [just](https://just.systems/) installed, Python 3.11+, Node.js 22.16+
+and a local PostgreSQL/Ollama setup, use the development shortcuts:
+
+~~~sh
+just install
+# First provision/migrate a development database if needed (quickstart section 2).
+just guided-env-file-configure
+just doctor
+just run-all
+~~~
+
+Use `just chat` and `just logs` in separate terminals, `just status` for
+runtime status and `just stop-app` for graceful shutdown. `just run-app`
+starts the detached runtime only; `just start-admin-ui` opens the dashboard
+without starting it. `just start-native-admin` opens trusted credential
+issuance. `just --list` lists all shortcuts. The wizard stores only local
+non-secret configuration in a private ignored file; database and client
+credentials use existing confidential mechanisms. See the
+[quickstart command guide](docs/development-quickstart.md#everyday-commands-with-just)
+for prerequisites and optional protected model configuration.
+
+### Manual launch (without just)
+
 For an **already provisioned, migrated development database** and a running
 local Ollama server, use Python 3.11+ and Node.js 22.16+ on Linux:
 
