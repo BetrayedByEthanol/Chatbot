@@ -8,6 +8,7 @@ import type { Domain, Level, LogQuery, LogPage, Export, FailureQuery, Failures, 
 const show=(v:string|number|boolean|null|undefined)=>v==null?"NOT_RECORDED":String(v);
 const post=(body:unknown,signal:AbortSignal):RequestInit=>({method:"POST",body:JSON.stringify(body),signal});
 const prefix="/diagnostics";
+const localTime=(iso:string|null)=>{if(!iso)return "";const date=new Date(iso);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);};
 
 export function DiagnosticLevels({onDenied}:{onDenied:()=>void}){
   const [snapshot,setSnapshot]=useState<LevelSnapshot|null>(null);
@@ -206,7 +207,7 @@ export function DiagnosticTools({session,onDenied,onTurn}:Props){
       {(["trace_id","turn_id","operation_id"] as const).map(k=><label key={k}>{k.replaceAll("_"," ")} (optional)
         <input value={draft[k]??""} maxLength={36} autoComplete="off" spellCheck={false}
           onChange={e=>setDraft({...draft,[k]:e.target.value.trim()||null})}/></label>)}
-      <label>Recorded at or after (optional, local time)<input type="datetime-local"
+      <label>Recorded at or after (optional, local time)<input type="datetime-local" value={localTime(draft.since)}
         onChange={e=>setDraft({...draft,since:e.target.value&&Number.isFinite(Date.parse(e.target.value))?new Date(e.target.value).toISOString():null})}/></label>
       <div className="actions"><button type="submit" disabled={!idsValid||exporting}>Apply exact filters</button>
         <button className="secondary" type="button" onClick={()=>{const q=initialQuery();setDraft(q);applyQuery(q);}}>Reset filters</button></div></form>
