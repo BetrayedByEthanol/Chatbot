@@ -17,11 +17,18 @@ From the repository root:
 
 ~~~sh
 just install
-# Provision/migrate a new database and synthetic persona first if needed (section 2).
-just guided-env-file-configure
+just setup-db
+just migrate-db
+just create-persona
 just doctor
 just run-all
 ~~~
+
+This is the recommended **first-time managed synthetic deployment**.
+The database and persona commands are explicit, not automatically run by
+the application launcher. For an existing external development database,
+skip those three commands and use `just guided-env-file-configure`.
+See [database setup](#2-choose-a-database-persistent-or-disposable) below.
 
 Open http://127.0.0.1:8765/ and use the credential displayed in the
 interactive launcher terminal. In separate terminals use `just chat`
@@ -31,6 +38,11 @@ and `just logs`. Run `just` or `just --list` to see the recipes.
 |---|---|
 | `just install` | Create/reuse .venv, install Python extras, install/build dashboard |
 | `just guided-env-file-configure` | Guided private local configuration, no provisioning |
+| `just setup-db` | Start/create the dedicated persistent PostgreSQL container |
+| `just migrate-db` | Apply pending migrations with exact checksum history |
+| `just create-persona` | Initialize/recover one synthetic persona and private local profile |
+| `just db-status` | Database reachability, volume, migration and initial-persona state |
+| `just stop-db` | Stop the managed database without deleting its volume |
 | `just run-app` | Start/attach detached runtime only |
 | `just start-admin-ui` | Browser dashboard only, behavioral testing enabled |
 | `just run-all` | Start/attach runtime and open dashboard |
@@ -43,7 +55,7 @@ and `just logs`. Run `just` or `just --list` to see the recipes.
 | `just stop-app`, `just restart-app` | Existing graceful stop/restart; no forced stop |
 | `just build-dashboard` | Typecheck and rebuild frontend |
 | `just test` | Ordinary pytest without TEST_DATABASE_URL |
-| `just test-dashboard`, `just test-dev-tasks` | Frontend or shortcut contract tests |
+| `just test-dashboard`, `just test-dev-tasks` | Frontend or shortcut/database contract tests |
 
 ### Guided configuration and credentials
 
@@ -63,7 +75,9 @@ Do not add passwords, API keys, bearer tokens or DSNs to this file.
 Use local peer authentication or a private libpq pgpass file (0600);
 `PGPASSFILE` may point to a privately managed file. Other ambient PG*
 variables must be cleared, including PGPASSWORD and PGSERVICE. No
-password is read or written by the wizard. For authentication arrangements
+password is read or written by the wizard. For the dedicated managed
+database, the shortcuts automatically use the generated private
+`.dev-db/pgpass` instead of an ambient PGPASSFILE. For authentication arrangements
 outside this bounded local profile, use the direct manual commands below.
 
 The profile is authoritative for the generated application/inspection
@@ -91,8 +105,10 @@ separate consent. No secrets are stored by the shortcut layer.
 runtime; use `just run-all` or `just run-app` when needed. Closing
 the dashboard or terminal clients is not runtime shutdown. Stop the
 managed runtime before launching a dashboard behavioral test; the same
-owner lock still applies. These recipes never provision/reset data or
-stop PostgreSQL/Ollama/other processes. `just test` deliberately unsets
+owner lock still applies. The application/dashboard recipes never
+provision/reset data or stop PostgreSQL/Ollama/other processes; database
+setup, migration, persona bootstrap and stop are separate explicit tasks.
+`just test` deliberately unsets
 TEST_DATABASE_URL; do not enable other live-test opt-ins accidentally.
 Use the isolated regression procedure in section 8 for database tests.
 
@@ -103,13 +119,16 @@ below remain supported for advanced or nonstandard setups.
 
 - Linux (the local supervisor uses private Unix sockets and same-UID checks).
 - Python 3.11 or newer; Node.js 22.16 or newer and npm.
-- PostgreSQL (version 16 used in CI) with an operator-provisioned database
-  and a running local Ollama server on 127.0.0.1:11434.
+- PostgreSQL 16 (managed Docker development database below, or an
+  operator-provisioned external local database) and a running local
+  Ollama server on 127.0.0.1:11434.
 - A browser. Tkinter is optional for normal headless runtime operation,
   but needed for the native admin/credential issuance UI described below.
-- Docker with Compose v2 for isolated terminal review/model comparison
-  and dashboard behavioral testing; not required for persistent runtime
-  with an existing PostgreSQL server.
+- Docker with Compose v2 and permission to use the local Docker daemon
+  for managed PostgreSQL, isolated terminal review/model comparison and
+  dashboard behavioral testing; not required for the persistent runtime
+  with an existing PostgreSQL server. Host psql is optional for the
+  managed workflow: the Python helper connects via psycopg.
 - Optional desktop Secret Service, unlocked default collection and a
   session D-Bus connection for browser model configuration/credentials.
 
@@ -153,17 +172,136 @@ later without committing to a final model architecture.
 | Disposable evaluation | Wrapper-owned fresh PostgreSQL container/database | Human review, scenario injection and model comparison |
 | Regression testing | Separate empty PostgreSQL database for each fresh suite run | Contract and integration tests |
 
-Never point a test runner or bootstrap procedure at a populated persona
-database. No launcher creates a database, applies migrations, resets
-state, issues initial user credentials or starts PostgreSQL/Ollama.
-For an already provisioned development database, skip fresh bootstrap
-and use its real authorized IDs and selected generation.
+Never point a test runner or fresh bootstrap procedure at a populated
+persona database. The application launcher does not create/migrate a
+database, reset state, issue initial user credentials or start
+PostgreSQL/Ollama. Use the explicit managed database commands below for
+a new synthetic deployment. For an already provisioned development
+database, skip fresh bootstrap and use its real authorized IDs and
+selected generation.
 
-### First-time persistent synthetic development setup
+### Recommended: dedicated persistent Docker database
 
-The repository has no supported general-purpose provisioning or migration
-CLI. An operator must create a dedicated local database, apply the
-ordered SQL migrations once and provision a user/persona/selection.
+Use [compose.development.yaml](../compose.development.yaml) and the
+[managed database helper](../scripts/dev_db.py) for a new synthetic
+development database. No system PostgreSQL service or host psql is
+required. Start Ollama separately and make sure the chosen local model
+is installed. From the repository root, after `just install`:
+
+~~~sh
+just setup-db
+just migrate-db
+just create-persona
+just db-status
+just doctor
+just start-native-admin
+~~~
+
+`create-persona` prompts for an initial label and an installed local
+model tag, then requires explicit confirmation. It creates one new
+synthetic user/definition/instance with the initial Foreground
+selection, using the existing fixture seed pattern. Initial trusted
+resource pools are configured through the existing owner API:
+tool.readonly capacity 2, cognition.llm capacity 2 with P0 headroom 1.
+These are provisional logical development defaults, not measured GPU
+capacity or production budget settings. Existing pools are not
+overwritten. The command creates the non-secret `.env.development`
+profile and reuses the recorded initial identity on retry; it never
+renames, reselects or duplicates an existing persona. If the profile
+was lost after bootstrap, a retry can recover the same recorded IDs.
+An existing unrelated profile or untracked persona state is rejected.
+The command does not issue application/inspection credentials, change
+tool grants or configure a model registry. The native Credentials page
+(section 3) is still required. Use the actual selected generation;
+generation 1 applies only to the initial selection.
+
+~~~sh
+just run-all
+# In separate terminals, after issuing the appropriate credentials:
+just chat
+just logs
+~~~
+
+**Managed database scope:** PostgreSQL 16 Alpine, loopback
+127.0.0.1:55432, database persona_dev_managed and role persona_dev.
+Docker project and named volume are derived from the absolute checkout
+path. Port 55432 must be available; no existing PostgreSQL service on
+5432 is changed. The helper uses only the local Docker Unix socket and
+its fixed Compose template, not ambient Docker/Compose settings.
+A generated random password and matching pgpass file live in the
+ignored `.dev-db/` directory (0700; files 0600). The generated
+password is read by the container via a read-only file mount, not
+passed in the command line. The matching profile's launcher supplies
+the private pgpass path automatically. Do not copy these files into
+Git, shared logs or chat. This is a trusted local Linux/rootful-Docker
+development convenience; Docker administrators can access local
+container data. It is not production least-privilege provisioning or
+encrypted backup storage.
+
+**Migration contract:** the helper accepts only its own authenticated
+managed Docker container and volume. A new database must have an empty
+application schema; no automatic adoption of a manually migrated
+database. The separate persona_dev_setup schema records the managed
+project identity, each ordered migration filename and SHA-256 digest,
+and the initial bootstrap receipt. Each migration and its journal
+entry commit together; a failed migration rolls back its own
+transaction. A retry applies only the pending suffix. Changed,
+missing, reordered or unknown applied migrations block rather than
+replay or fabricate history. This does not certify external schema
+changes, back up data, or authorize restored database startup.
+The existing restore quarantine and activation guards remain in force.
+Stop the runtime and close other database clients before migration
+or provisioning; the existing runtime/evaluation ownership lock and
+a database advisory lock serialize this managed workflow. These are
+cooperative local protections, not an exclusive database-server lock
+against arbitrary direct SQL or another operator. Do not run
+provisioning/migration/configuration concurrently.
+
+For ordinary subsequent sessions, when the runtime is stopped:
+
+~~~sh
+just setup-db
+just migrate-db
+just doctor
+just run-all
+~~~
+
+No persona recreation or environment wizard is needed. After an update,
+stop the runtime first and review migrations before applying them;
+backup/recovery of valuable local state remains the operator's
+responsibility. To shut down:
+
+~~~sh
+just stop-app
+# Close any other database clients first.
+just stop-db
+just db-status
+~~~
+
+`stop-db` stops only its validated project container, preserves the
+named volume and leaves Ollama and other databases untouched. There is
+no reset, drop, automatic downgrade or volume-removal task. Starting
+again reuses the volume and credentials. Do not move the checkout,
+delete `.dev-db/`, change the Compose project identity or manually
+prune its volume. If setup failed before creating a volume or local
+credential/volume state is missing, the helper deliberately blocks.
+Inspect the specific project with the trusted Docker operator; recover
+the matching volume and private credential files or explicitly review
+a fresh setup in a separate checkout. Do not blindly remove a volume,
+regenerate its password or bypass the identity checks. If the current
+profile belongs to another database, keep using its existing manual
+procedures or set up a separate checkout.
+
+The managed migration journal is for this new development database
+only. Existing manually migrated databases and disposable test
+databases continue to use their separate documented procedures.
+
+### Alternative: manually provision a persistent synthetic development database
+
+For an external local database outside the managed Docker workflow,
+an operator must create a dedicated local database, apply the ordered
+SQL migrations once and provision a user/persona/selection. There is
+no general-purpose production migration or adoption CLI.
 The following **synthetic-only, one-time manual example** follows the
 existing integration fixture's migration and initial seed pattern
 ([migration fixture](../tests/conftest.py),
@@ -610,8 +748,12 @@ unset TEST_DATABASE_URL
 ~~~
 
 The session fixture applies ordered migrations; use a new empty database
-for a fresh test run. The explicit browser/live evaluation acceptance
-files are not collected by normal pytest naming. Their dedicated setup
+for a fresh test run. The explicit browser/live evaluation and managed database acceptance
+files are not collected by normal pytest naming. The driver-free
+shortcut and managed DB contracts are also explicitly invoked by
+`just test-dev-tasks`. The real managed database test runs against a
+separate temporary checkout path and unused loopback port 55432 in
+CI; do not invoke it against a running development deployment. Their dedicated setup
 is documented in the [ADM workflow](../.github/workflows/adm-dashboard.yml)
 and [ADM-7 ledger](p35-adm-7-integrated-acceptance.md).
 

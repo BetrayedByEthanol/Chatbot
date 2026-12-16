@@ -24,6 +24,26 @@ build-dashboard:
 guided-env-file-configure:
     python3 scripts/dev_tasks.py configure
 
+# Start/create dedicated persistent PostgreSQL (no app startup or migration).
+setup-db:
+    .venv/bin/python -m scripts.dev_db setup-db
+
+# Apply only pending checksum-journaled migrations to the managed DB.
+migrate-db:
+    .venv/bin/python -m scripts.dev_db migrate-db
+
+# Initialize/recover one synthetic persona and its local profile.
+create-persona:
+    .venv/bin/python -m scripts.dev_db create-persona
+
+# Database state, reachability and migration journal.
+db-status:
+    .venv/bin/python -m scripts.dev_db db-status
+
+# Stop the managed PostgreSQL container without deleting its volume.
+stop-db:
+    .venv/bin/python -m scripts.dev_db stop-db
+
 # Start/attach to the persistent detached runtime only.
 run-app:
     .venv/bin/python scripts/dev_tasks.py run-app
@@ -74,4 +94,4 @@ test-dashboard:
     cd dashboard && npm test && npm run build
 
 test-dev-tasks:
-    .venv/bin/python -m pytest -q tests/dev_tasks_contract.py
+    .venv/bin/python -m pytest -q tests/dev_tasks_contract.py tests/dev_db_contract.py

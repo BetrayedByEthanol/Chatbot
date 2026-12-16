@@ -50,6 +50,14 @@ jobs:
       - name: Development task configuration and fixed command contracts
         working-directory: .
         run: python -m pytest -q tests/dev_tasks_contract.py
+      - name: Managed development database contracts
+        working-directory: .
+        run: python -m pytest -q tests/dev_db_contract.py
+      - name: Managed persistent Docker PostgreSQL lifecycle
+        working-directory: .
+        env:
+          DEV_DB_ACCEPTANCE_DISPOSABLE: "1"
+        run: python -m pytest -q tests/dev_db_acceptance.py --tb=short
       - name: Integrated Chromium, HTTP, Unix IPC and PostgreSQL acceptance
         working-directory: .
         env:
