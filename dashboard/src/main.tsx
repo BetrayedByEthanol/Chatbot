@@ -15,6 +15,7 @@ import { ExecutionDiagnostics } from "./execution_view";
 import { PersonaState } from "./persona_state_view";
 import { MemoryWorkflow } from "./memory_workflow_view";
 import { OperationalControls } from "./operational_controls";
+import { DiagnosticLevels, DiagnosticTools } from "./diagnostic_tools_view";
 import "./style.css";
 
 type Instance = {
@@ -219,7 +220,8 @@ function Diagnostics({session, feedRef, onDenied, onTurn}: {
 function Dashboard({session, logout, onDenied, onSession}: {
   session: Session; logout: () => void; onDenied: () => void; onSession: (s: LifecycleSession) => void;
 }) {
-  const [page, setPage] = useState<"overview" | "diagnostics" | "turns" | "execution" | "persona" | "memory-workflow">("overview");
+  const [page, setPage] = useState<"overview" | "diagnostics" | "turns" | "execution" | "persona" | "memory-workflow" | "logs">("overview");
+  const [operatorPage,setOperatorPage]=useState<"runtime"|"diagnostics">("runtime");
   const [selectedTurn,setSelectedTurn]=useState<string|null>(null);
   const [configurationPage, setConfigurationPage] = useState<"credentials" | "models" | "budgets">("models");
   const feed = useRef(initialFeed());
@@ -229,12 +231,14 @@ function Dashboard({session, logout, onDenied, onSession}: {
         {session.kind === "inspection" && <>
           <button aria-current={page === "overview" ? "page" : undefined} onClick={() => setPage("overview")}>Instance overview</button>
           <button aria-current={page === "diagnostics" ? "page" : undefined} onClick={() => setPage("diagnostics")}>Live diagnostics</button>
+          <button aria-current={page === "logs" ? "page" : undefined} onClick={()=>setPage("logs")}>Logs &amp; failures</button>
           <button aria-current={page === "turns" ? "page" : undefined} onClick={() => {setSelectedTurn(null);setPage("turns");}}>Turn diagnostics</button>
           <button aria-current={page === "execution" ? "page" : undefined} onClick={()=>setPage("execution")}>Execution diagnostics</button>
           <button aria-current={page === "persona" ? "page" : undefined} onClick={()=>setPage("persona")}>Persona state</button>
           <button aria-current={page === "memory-workflow" ? "page" : undefined} onClick={()=>setPage("memory-workflow")}>Memory &amp; workflow</button>
         </>}
-        {session.kind === "operator" && <button aria-current="page">Runtime management</button>}
+        {session.kind === "operator" && <><button aria-current={operatorPage==="runtime"?"page":undefined} onClick={()=>setOperatorPage("runtime")}>Runtime management</button>
+          <button aria-current={operatorPage==="diagnostics"?"page":undefined} onClick={()=>setOperatorPage("diagnostics")}>Diagnostic configuration</button></>}
         {session.kind === "lifecycle" && <button aria-current="page">Persona selection</button>}
         {session.kind === "application" && <button aria-current="page">Operational controls</button>}
         {session.kind === "configuration" && <>
@@ -247,7 +251,7 @@ function Dashboard({session, logout, onDenied, onSession}: {
         <code>{session.instance_id ?? "Configured local deployment"}</code>
         <button className="secondary" onClick={logout}>Disconnect / change authority</button></div>
     </aside>
-    <main className="workspace">{session.kind === "operator" ? <RuntimeManagement onDenied={onDenied}/> :
+    <main className="workspace">{session.kind === "operator" ? (operatorPage==="diagnostics"?<DiagnosticLevels onDenied={onDenied}/>:<RuntimeManagement onDenied={onDenied}/>) :
       session.kind === "configuration" ? (configurationPage === "models" ? <ModelConfiguration instanceId={session.instance_id} onDenied={onDenied}/> : configurationPage === "budgets" ? <BudgetConfiguration instanceId={session.instance_id} onDenied={onDenied}/> : <CredentialManagement instanceId={session.instance_id} onDenied={onDenied}/>) :
       session.kind === "lifecycle" ? <LifecycleManagement session={session} onSession={onSession} onDenied={onDenied}/> :
       session.kind === "application" ? <OperationalControls session={session} onDenied={onDenied}/> :
@@ -256,6 +260,7 @@ function Dashboard({session, logout, onDenied, onSession}: {
       page === "execution" ? <ExecutionDiagnostics session={session} onDenied={onDenied}/> :
       page === "persona" ? <PersonaState session={session} onDenied={onDenied}/> :
       page === "memory-workflow" ? <MemoryWorkflow session={session} onDenied={onDenied}/> :
+      page === "logs" ? <DiagnosticTools session={session} onDenied={onDenied} onTurn={id=>{setSelectedTurn(id);setPage("turns");}}/> :
       <Diagnostics session={session} feedRef={feed} onDenied={onDenied} onTurn={id=>{setSelectedTurn(id);setPage("turns");}}/>}</main>
   </div>;
 }
