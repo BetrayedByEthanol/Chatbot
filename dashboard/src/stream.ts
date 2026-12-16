@@ -54,14 +54,15 @@ function isRow(row: unknown): row is DiagnosticRow {
     (row.duration_ms === null ||
       (Number.isSafeInteger(row.duration_ms) && Number(row.duration_ms) >= 0));
 }
-export function parseFrame(value: unknown, instanceId: string, after: string): Frame {
+export function parseFrame(value: unknown, instanceId: string, after: string, filtered = 0): Frame {
   if (!isObject(value) || value.type !== "diagnostics" || value.instance_id !== instanceId ||
       !Array.isArray(value.records) || value.records.length > 64 ||
       typeof value.has_more !== "boolean") throw new Error("Invalid diagnostic frame");
   const start = cursor(after), end = cursor(value.next_after), high = cursor(value.high_watermark);
   const missing = cursor(value.unavailable_collected);
-  if (start > end || end > high || missing > end - start ||
-      BigInt(value.records.length) + missing !== end - start ||
+  if (!Number.isSafeInteger(filtered) || filtered < 0 || filtered + value.records.length > 64 ||
+      start > end || end > high || missing > end - start ||
+      BigInt(value.records.length + filtered) + missing !== end - start ||
       value.has_more !== (end < high)) throw new Error("Invalid diagnostic range");
   let previous = start;
   for (const row of value.records) {
