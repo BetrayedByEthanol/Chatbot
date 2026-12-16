@@ -59,17 +59,21 @@ just run-all
 The database commands are for a **new dedicated synthetic development
 deployment**, using local Docker Compose v2 and PostgreSQL 16 on port
 55432. They do not adopt an existing database or issue application
-credentials. The first persona command creates the local profile; use
-`just start-native-admin` to issue the separate application and inspection
-credentials before chat/logging. For an existing externally managed
-database, skip the three database commands and use
+credentials. The first persona command creates the local profile.
+`just chat` and `just logs` automatically obtain their own scoped
+credentials for that managed synthetic persona; no manual token entry
+is required. For an existing externally managed database, skip the
+three database commands and use
 `just guided-env-file-configure` instead.
 
 Use `just chat` and `just logs` in separate terminals, `just status` for
 runtime status and `just stop-app` for graceful shutdown. `just run-app`
 starts the detached runtime only; `just start-admin-ui` opens the dashboard
 without starting it. `just start-native-admin` opens trusted credential
-issuance. `just db-status` reports managed database/migration state; `just stop-db`
+issuance for manual clients and browser inspection. Managed client
+sessions renew at launch after expiry; revoked or lost sessions require
+explicit `just recover-local-session`. `just db-status` reports managed
+database/migration state; `just stop-db`
 stops the database only after the runtime and DB clients are stopped.
 The persistent volume is retained. `just --list` lists all shortcuts.
 The wizard stores only local

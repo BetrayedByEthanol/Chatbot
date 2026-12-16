@@ -173,3 +173,50 @@ def test_recipes_and_compose_boundary():
     assert "POSTGRES_PASSWORD_FILE:" in compose
     assert "POSTGRES_PASSWORD:" not in compose
     assert "create_host_path: false" in compose
+
+def test_local_session_cache_is_private_and_rejects_bad_files(tmp_path):
+    from types import SimpleNamespace
+    from scripts import dev_sessions as sessions
+    managed = db.ManagedDB(tmp_path)
+    managed.prepare_credentials()
+    credential = SimpleNamespace(session_id="00000000-0000-4000-8000-000000000001",
+                                 token="a" * 43)
+    assert sessions.read_cache(managed, "application") is None
+    sessions.write_cache(managed, "application", credential)
+    path = managed.directory / "local-application.json"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert sessions.read_cache(managed, "application") == {
+        "session_id": credential.session_id, "token": credential.token}
+    path.chmod(0o644)
+    with pytest.raises(sessions.SessionError, match="unsafe"):
+        sessions.read_cache(managed, "application")
+    path.chmod(0o600)
+    path.write_text('{"session_id":"bad","token":"bad"}')
+    with pytest.raises(sessions.SessionError, match="invalid"):
+        sessions.read_cache(managed, "application")
+
+
+def test_automatic_client_dispatch_only_when_no_explicit_token(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    calls = []
+    def acquire(root, profile, env, kind):
+        calls.append((root, kind))
+        return "new-secret"
+    monkeypatch.setattr(tasks, "_session_manager", lambda: SimpleNamespace(
+        acquire=acquire, SessionError=ValueError))
+    monkeypatch.setattr(tasks.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(tasks.sys.stdout, "isatty", lambda: True)
+    env = {"PERSONA_APPLICATION_TOKEN": "explicit"}
+    tasks._automatic_session({}, env, "chat", tmp_path)
+    tasks._automatic_session({}, env, "run-app", tmp_path)
+    assert calls == [] and env["PERSONA_APPLICATION_TOKEN"] == "explicit"
+    tasks._automatic_session({}, env, "logs", tmp_path)
+    assert calls == [(tmp_path, "inspection")]
+    assert env["PERSONA_INSPECTION_TOKEN"] == "new-secret"
+    del env["PERSONA_APPLICATION_TOKEN"]
+    tasks._automatic_session({}, env, "chat", tmp_path)
+    assert calls[-1] == (tmp_path, "application")
+    assert env["PERSONA_APPLICATION_TOKEN"] == "new-secret"
+    monkeypatch.setattr(tasks.sys.stdin, "isatty", lambda: False)
+    with pytest.raises(tasks.ConfigError, match="interactive"):
+        tasks._automatic_session({}, {}, "chat", tmp_path)

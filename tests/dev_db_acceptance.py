@@ -14,6 +14,7 @@ import pytest
 
 from scripts import dev_db as db
 from scripts import dev_tasks as tasks
+from scripts import dev_sessions as sessions
 
 
 def test_managed_database_lifecycle(monkeypatch):
@@ -73,6 +74,76 @@ def test_managed_database_lifecycle(monkeypatch):
                         FROM execution_resource_pools WHERE resource_key='cognition.llm'""").fetchone() == (2, 1)
                     with pytest.raises(db.DevDBError, match="Other database clients"):
                         managed.stop()
+                # Managed credentials use real owner issuance/authentication.
+                from persona_agent.application_auth import authenticate_application, revoke_application_session
+                from persona_agent.inspection import (check_inspection_access, InspectionAction,
+                    revoke_inspection_session)
+                from persona_agent.lifecycle import TrustedPlatformActor
+                from persona_agent.runtime import PermissionDenied
+                from uuid import UUID
+                user = UUID(first["DEV_USER_ID"])
+                instance = UUID(first["DEV_INSTANCE_ID"])
+                operator = TrustedPlatformActor(user_id=user, source_id="acceptance.operator")
+                app = sessions.acquire(root, first, {}, "application")
+                inspection = sessions.acquire(root, first, {}, "inspection")
+                assert sessions.acquire(root, first, {}, "application") == app
+                assert sessions.acquire(root, first, {}, "inspection") == inspection
+                for kind in sessions.KINDS:
+                    assert (managed.directory / f"local-{kind}.json").stat().st_mode & 0o777 == 0o600
+                with managed.connect() as conn:
+                    original = authenticate_application(conn, app)
+                    observer = check_inspection_access(conn, inspection, instance, InspectionAction.READ_METADATA)
+                    assert original.user_id == observer.user_id == user
+                    assert original.instance_id == observer.instance_id == instance
+                    with pytest.raises(PermissionDenied):
+                        check_inspection_access(conn, inspection, instance, InspectionAction.ADMIN_MUTATION)
+                    # Simulate elapsed TTL in disposable test data only; preserve
+                    # the original schema's expiry-after-creation invariant.
+                    conn.execute("""UPDATE application_sessions SET
+                        created_at=clock_timestamp()-interval '2 hours',
+                        expires_at=clock_timestamp()-interval '1 hour' WHERE session_id=%s""",
+                        (original.session_id,))
+                renewed = sessions.acquire(root, first, {}, "application")
+                assert renewed != app
+                with managed.connect() as conn:
+                    identity = authenticate_application(conn, renewed)
+                    assert identity.conversation_id == original.conversation_id
+                    with pytest.raises(PermissionDenied):
+                        authenticate_application(conn, app)
+                    revoke_application_session(conn, operator, identity.session_id)
+                    revoke_inspection_session(conn, operator, observer.session_id)
+                with pytest.raises(sessions.SessionError, match="revoked"):
+                    sessions.acquire(root, first, {}, "application")
+                with pytest.raises(sessions.SessionError, match="revoked"):
+                    sessions.acquire(root, first, {}, "inspection")
+                # Deleting a local bearer is not permission to reissue it.
+                (managed.directory / "local-application.json").unlink()
+                with pytest.raises(sessions.SessionError, match="revoked"):
+                    sessions.acquire(root, first, {}, "application")
+                recovered = sessions.acquire(root, first, {}, "application", recover=True)
+                recovered_inspection = sessions.acquire(root, first, {}, "inspection", recover=True)
+                with managed.connect() as conn:
+                    assert authenticate_application(conn, recovered).conversation_id == original.conversation_id
+                    assert check_inspection_access(conn, recovered_inspection, instance,
+                        InspectionAction.READ_METADATA).principal_id == UUID(first["DEV_PRINCIPAL_ID"])
+                (managed.directory / "local-inspection.json").unlink()
+                with pytest.raises(sessions.SessionError, match="lost or mismatched"):
+                    sessions.acquire(root, first, {}, "inspection")
+                recovered_inspection = sessions.acquire(root, first, {}, "inspection", recover=True)
+                with pytest.raises(sessions.SessionError, match="not the managed"):
+                    sessions.acquire(root, dict(first, DEV_PRINCIPAL_ID=str(UUID(int=999))), {}, "application")
+                with pytest.raises(sessions.SessionError, match="Restore startup is blocked"):
+                    sessions.acquire(root, first, {"PERSONA_RESTORE_QUARANTINE": "1"}, "application")
+                # Fixture-only selection change exercises the startup fence;
+                # no application code changes a selection automatically.
+                with managed.connect() as conn:
+                    conn.execute("UPDATE persona_selection SET generation=2 WHERE user_id=%s", (user,))
+                with pytest.raises(sessions.SessionError, match="generation changed"):
+                    sessions.acquire(root, first, {}, "application")
+                recovered = sessions.acquire(root, first, {}, "application", recover=True)
+                with managed.connect() as conn:
+                    assert authenticate_application(conn, recovered).generation == 2
+                    assert authenticate_application(conn, recovered).conversation_id == original.conversation_id
                 managed.stop()
                 stopped = managed.status()
                 assert stopped["persistent_volume"] and not stopped["running"]
@@ -80,6 +151,8 @@ def test_managed_database_lifecycle(monkeypatch):
                 assert managed.migrate() == 0
                 assert managed.status()["initial_persona"]
                 assert tasks.load(managed.profile) == first
+                assert sessions.acquire(root, first, {}, "application") == recovered
+                assert sessions.acquire(root, first, {}, "inspection") == recovered_inspection
                 with managed.connect() as conn:
                     assert conn.execute("SELECT count(*) FROM users").fetchone()[0] == 1
                 managed.stop()

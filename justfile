@@ -72,6 +72,10 @@ chat:
 logs:
     .venv/bin/python scripts/dev_tasks.py logs
 
+# Explicit recovery of a lost, revoked or stale managed development session.
+recover-local-session:
+    .venv/bin/python scripts/dev_tasks.py recover-local-session
+
 # Runtime status and dependency checks.
 status:
     .venv/bin/python scripts/dev_tasks.py status
