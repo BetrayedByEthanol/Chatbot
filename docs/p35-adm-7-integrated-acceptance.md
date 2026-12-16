@@ -191,6 +191,10 @@ credential artifact. Existing CI gates, dependencies and migrations are
 unchanged except for the additive acceptance-only browser installation
 and ADM workflow steps/jobs. No new runtime dependency or scheduler.
 
+### First ADM-7 CI correction (PR #320)
+
+[Initial ADM workflow 49764885859](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/49764885859): the live evaluation job passed; the browser job failed during Playwright installation, before browser execution. The hosted `ubuntu-latest` image resolved to Ubuntu 26.04, unsupported by Playwright 1.56.0. Pin only the browser/build job to `ubuntu-24.04`, preserving the pinned Playwright dependency, actual Chromium installation, all acceptance assertions and the separate live-model job. Static review also identified that the execution-diagnostics initial tab issues `POST /execution/queue`; verify that request, then explicitly open Lifecycle & alignment and verify `GET /execution/overview`. [Phase 0 run 49764885777](https://github.com/BetrayedByEthanol/Chatbot/actions/runs/49764885777) succeeded. The corrected browser gate still requires exact-head CI evidence; no browser test pass is claimed.
+
 ## 4. Target-host manual acceptance (not executed)
 
 Perform on the actual intended Linux desktop with a separate synthetic

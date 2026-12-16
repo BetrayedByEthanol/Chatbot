@@ -7,7 +7,9 @@ permissions:
   contents: read
 jobs:
   dashboard:
-    runs-on: ubuntu-latest
+    # Playwright 1.56.0 supports Ubuntu 24.04, not the current ubuntu-latest (26.04).
+    # Keep the browser/OS pair explicit; do not skip browser dependency checks.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
       postgres:

@@ -252,7 +252,11 @@ def test_integrated_dashboard(browser_dsn, tmp_path):
                     assert page.request.get(base + PREFIX + "/instances/" + str(foreign_iid)).status == 403
                     assert page.request.get(base + PREFIX + "/evaluation/status").status == 403
                     navigate(page, "Turn diagnostics", "Turn diagnostics", "/turns/page", "POST")
-                    navigate(page, "Execution diagnostics", "Execution diagnostics", "/execution/overview")
+                    # Execution diagnostics opens the queue tab, not the lifecycle tab.
+                    navigate(page, "Execution diagnostics", "Execution diagnostics", "/execution/queue", "POST")
+                    with page.expect_response(response_for("/execution/overview", "GET")) as overview:
+                        button(page, "Lifecycle & alignment").click()
+                    assert overview.value.status == 200
                     navigate(page, "Persona state", "Persona state", "/persona-state/history", "POST")
                     navigate(page, "Memory & workflow", "Memory & workflow", "/memory-workflow/page", "POST")
                     expect(page.get_by_text(str(saved.memory_id), exact=False).first).to_be_visible()
