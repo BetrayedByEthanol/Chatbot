@@ -538,6 +538,23 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
     def archive_versions(body: archive.VersionsRequest, request: Request):
         return turn_read(request, archive.read_versions, body)
 
+    from . import admin_diagnostic_logs as logs
+
+    @app.post(PREFIX + "/diagnostics/page", response_model=logs.LogPage)
+    def diagnostic_page(body: logs.LogQuery, request: Request):
+        return turn_read(request, logs.read_logs, body)
+
+    @app.post(PREFIX + "/diagnostics/export", response_model=logs.Export)
+    def diagnostic_export(body: logs.ExportRequest, request: Request):
+        session_for(request, "inspection")
+        if body.confirmed is not True:
+            raise HTTPException(403, "CONFIRMATION_REQUIRED")
+        return turn_read(request, logs.export_logs, body.query)
+
+    @app.post(PREFIX + "/diagnostics/failures", response_model=logs.FailurePage)
+    def diagnostic_failures(body: logs.FailureQuery, request: Request):
+        return turn_read(request, logs.read_failures, body)
+
     @app.get(PREFIX + "/execution/monitor", response_model=Monitor)
     def execution_monitor(request: Request):
         return turn_read(request, read_monitor)
@@ -738,6 +755,26 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
     if runtime_controller is not None:
         from .admin_runtime import ActionRequest, ActionView, HealthView, RuntimeView, WorkerActionView
         from .worker_control_contracts import WorkerActionRequest
+
+        from .diagnostic_level_control import LevelSnapshot, LevelRequest, LevelResult
+
+        @app.get(PREFIX + "/runtime/diagnostics", response_model=LevelSnapshot | None)
+        def diagnostic_status(request: Request):
+            session = session_for(request, "operator")
+            value = runtime_controller.diagnostic_status()
+            if sessions.get(request.cookies.get(COOKIE)) is not session:
+                raise HTTPException(401, "SESSION_REQUIRED")
+            return value
+
+        @app.post(PREFIX + "/runtime/diagnostics/action", response_model=LevelResult)
+        def diagnostic_level(body: LevelRequest, request: Request):
+            session = session_for(request, "operator")
+            if body.confirmed is not True:
+                raise HTTPException(403, "CONFIRMATION_REQUIRED")
+            value = runtime_controller.change_diagnostic_level(body.change())
+            if sessions.get(request.cookies.get(COOKIE)) is not session:
+                raise HTTPException(401, "SESSION_REQUIRED")
+            return value
 
         @app.get(PREFIX + "/runtime/status", response_model=RuntimeView)
         def runtime_status(request: Request):

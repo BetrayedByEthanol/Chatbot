@@ -169,12 +169,14 @@ def _send(peer,value):
 
 class Supervisor:
     """One runtime owns all child Popen handles; never kill by saved PID."""
-    def __init__(self,directory,lock_fd,application,settings,dependencies,*,spawn=None):
+    def __init__(self,directory,lock_fd,application,settings,dependencies,*,spawn=None,diagnostics=None):
         self.directory=directory
         self.lock_fd=lock_fd
         self.app=application
         self.settings=settings
         self.dependencies=dependencies
+        from .diagnostic_level_control import RuntimeDiagnosticLevels
+        self.diagnostic_levels=RuntimeDiagnosticLevels(diagnostics,settings.workers)
         self.spawn=spawn or self._spawn
         self.children={}
         self.failures={}
@@ -395,6 +397,16 @@ class Supervisor:
                 request=json.loads(raw)
                 if type(request) is not dict:
                     raise ValueError("invalid control request")
+                if request.get("action")=="diagnostic-level":
+                    if set(request)!={"action","change"}:
+                        raise ValueError("invalid level request")
+                    from .diagnostic_level_control import LevelChange
+                    change=LevelChange.model_validate(request["change"])
+                    _send(peer,self.diagnostic_levels.apply(change,draining=self.draining).model_dump(mode="json"))
+                    return
+                if request=={"action":"diagnostic-status"}:
+                    _send(peer,self.diagnostic_levels.snapshot(draining=self.draining).model_dump(mode="json"))
+                    return
                 if request.get("action")=="worker-control":
                     if set(request)!={"action","change"}:
                         raise ValueError("invalid worker request")
@@ -475,7 +487,7 @@ def serve(directory,settings):
                 stack.enter_context(DiagnosticMaintenance(settings.dsn,buffer,UUID(user),UUID(instance)))
             app_server=stack.enter_context(_listen(directory,APP_SOCKET))
             ctrl_server=stack.enter_context(_listen(directory,CONTROL_SOCKET))
-            supervisor=Supervisor(directory,lock_fd,app,settings,dependencies)
+            supervisor=Supervisor(directory,lock_fd,app,settings,dependencies,diagnostics=buffer)
             # Signal handler only requests a cooperative drain. No process
             # cleanup is delegated to a client closing its connection.
             shutdown=threading.Event()

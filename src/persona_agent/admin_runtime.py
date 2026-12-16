@@ -15,7 +15,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from .local_runtime import Settings, SCHEMA_TABLES, _lock, _ready, check_dependencies, service_environment
-from .local_transport import CONTROL_SOCKET, LocalUnavailable, control, runtime_directory, worker_control
+from .local_transport import CONTROL_SOCKET, LocalUnavailable, control, runtime_directory, worker_control, exchange
 from .local_worker import WORKERS
 from .worker_control_contracts import WorkerChange, WorkerSnapshot, WorkerAction, WorkerOutcome, RegisteredRole
 
@@ -181,6 +181,39 @@ class RuntimeController:
             uptime_seconds=_nonnegative(raw.get("uptime_seconds")),
             workers=workers, startup_dependencies=_dependencies(raw.get("startup_dependencies")),
             worker_control=worker_snapshot, **common)
+
+    def diagnostic_status(self):
+        from .diagnostic_level_control import LevelSnapshot
+        try:
+            return LevelSnapshot.model_validate(control(self.directory,"diagnostic-status",timeout=1))
+        except (OSError,ValueError,LocalUnavailable):
+            return None
+
+    def change_diagnostic_level(self,change):
+        from .diagnostic_level_control import LevelChange,LevelResult
+        if type(change) is not LevelChange:
+            raise ValueError("invalid diagnostic change")
+        if not self._actions.acquire(blocking=False):
+            return LevelResult(outcome="BUSY",snapshot=None)
+        try:
+            before=self.diagnostic_status()
+            if before is None:
+                return LevelResult(outcome="UNAVAILABLE",snapshot=None)
+            try:
+                raw=exchange(self.directory,CONTROL_SOCKET,{"action":"diagnostic-level",
+                    "change":change.model_dump(mode="json")},timeout=3)
+                result=LevelResult.model_validate(raw)
+                if result.snapshot is None:
+                    raise ValueError("missing runtime readback")
+                if result.outcome in ("APPLIED","NO_CHANGE") and (
+                    result.snapshot.epoch!=change.expected_epoch or result.snapshot.effective_level!=change.level or
+                    int(result.snapshot.revision)!=int(change.expected_revision)+(result.outcome=="APPLIED")):
+                    raise ValueError("level readback mismatch")
+                return result
+            except (OSError,ValueError,LocalUnavailable):
+                return LevelResult(outcome="UNKNOWN",snapshot=self.diagnostic_status())
+        finally:
+            self._actions.release()
 
     def health(self):
         settings = self._settings()

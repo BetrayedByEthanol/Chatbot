@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/stream.test.ts src/workers.test.ts src/models.test.ts src/budgets.test.ts src/turns.test.ts src/context_diagnostics.test.ts src/execution.test.ts src/execution_actions.test.ts src/persona_state.test.ts src/memory_workflow.test.ts",
+    "test": "node --experimental-strip-types --test src/stream.test.ts src/workers.test.ts src/models.test.ts src/budgets.test.ts src/turns.test.ts src/context_diagnostics.test.ts src/execution.test.ts src/execution_actions.test.ts src/persona_state.test.ts src/memory_workflow.test.ts src/diagnostic_tools.test.ts",
     "build": "npm run typecheck && vite build"
   },
   "engines": {"node": ">=22.16.0"},
