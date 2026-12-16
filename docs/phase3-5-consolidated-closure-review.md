@@ -125,11 +125,11 @@ requirement specifically demands that observation, resolve it explicitly.
 
 | Gate | Bounded evidence | Complete gate | Remaining condition |
 |---|---|---|---|
-| E1 scope/authority | PASS: real F7 and browser authority separation, actual owner consent/revocation, stale/replay/negative suite; `test_p35_f1_inspection.py` inactive-role and audit failure regressions | NOT RUN | Review complete original criteria including authorized inactive reads, all relevant role/grant surfaces and credential redaction; real desktop protected-store tests under C1/C2 separately. No production erasure required by E1 itself. |
+| E1 scope/authority | PASS: real F7 and browser authority separation, actual owner consent/revocation, stale/replay/negative suite; `test_p35_f1_inspection.py` inactive-role and audit failure regressions | NOT RUN | Review complete original criteria including authorized inactive reads, all relevant role/grant surfaces and credential redaction; real desktop protected-store tests under C4 separately. No production erasure required by E1 itself. |
 | E2 trace/CLI | PASS: F2 trace/query/CLI, F4 dispatch/accounting, F7 actual collected trace and ADM-3A/B and 6A owner regressions | NOT RUN | Representative real CLI text/JSON/filter/correlation and late cognition/tool trace review on final host; resolve specifically required missing instrumentation, no reconstructed reasons. |
 | E3 state inspection | PASS: F2b consent/lineage, F5d correction, ADM-5A/B projections and real browser private withdrawal | NOT RUN | Review representative populated historical and current state across the named domains, including distinct intended versus expressed affect; missing historical values must remain unknown. No forced new emotion inference. |
-| E4 model management | PASS: two local workload profiles and actual registered Ollama, fake OpenAI text/schema, revision/fallback/denial/restart, protected-store contract tests | BLOCKED | Real authorized synthetic OpenAI verification or explicit reviewed local-only decision; actual desktop Secret Service evidence; no claim of cloud live-readiness if deferred. |
-| E5 budgets/responsiveness | PASS: owner reservation/quota/P0 headroom and retry/reconcile tests, CI paired observations | BLOCKED | Preapproved actual target workload/thresholds, F7a run and review. Full tracing on/off, measured provider/model queue and representative registered P0/P1/P2 contention remain unmet; satisfy or explicitly amend measurement contract before accepting. Document remaining scope/metric limits (operation/nonmodel/global/legacy budgets, alerts, rate/currency), not silently waive. |
+| E4 model management | PASS: two local workload profiles and actual registered Ollama, fake OpenAI text/schema, revision/fallback/denial/restart, protected-store contract tests | BLOCKED | Operator selected local-only development scope (C2 below); verify actual configuration and record F7b declaration. Actual desktop Secret Service evidence remains outstanding. Cloud-live NOT RUN, deferred until explicitly enabling a supported provider. |
+| E5 budgets/responsiveness | PASS: owner reservation/quota/P0 headroom and retry/reconcile tests, CI paired observations | BLOCKED | Operator deferred final target-host validation (C3 below); hardware and workload model selection are not final. Preapproved thresholds, F7a run, full tracing on/off, measured provider/model queue and representative registered P0/P1/P2 contention remain unmet; satisfy or explicitly amend measurement contract before accepting. Document remaining scope/metric limits (operation/nonmodel/global/legacy budgets, alerts, rate/currency), not silently waive. |
 | E6 admin/launcher | PASS: actual F7 launcher/goal/receipt/restart/recovery, native smoke, ADM browser/IPC/owner reads and selected controls | BLOCKED | Manual target workflow including goal create/priority/status, configuration, private correction, individual grants/safe retry/health and real worker progress. Browser is not complete native parity; retain native/CLI until required workflows demonstrably available. |
 | E7 regressions/evidence | PASS: #320 Phase 0/ADM, #319 Phase 1 and verified F7/ADM artifacts | BLOCKED | Complete E1–E6, exact final Phase 0/1/ADM evidence, original ADM matrix and dispositions, human review where required, target evidence and explicit scope decisions. Review changed/public files for prohibited data before sign-off. |
 
@@ -154,11 +154,11 @@ authoritative.
 | US-149 | F2/F5, ADM execution and workflow graphs | Representative real background/worker and checkpoint review |
 | US-150 | Installed persona CLI, bounded text/JSON, isolated terminal review | Final host CLI parity/trace verification |
 | US-151 | F6 and F7 actual detached restart/worker recovery; ADM browser close independent | Actual intended deployment/worker health and stop/restart |
-| US-152 | F3/F7 local model, fake cloud; ADM protected credential rotation | F7b provider decision, actual Secret Service |
+| US-152 | F3/F7 local model, fake cloud; ADM protected credential rotation | Local-only scope selected; verify actual config and record F7b declaration; actual Secret Service; future cloud verification deferred |
 | US-153 | Revisioned profile/capability/workload/privacy owner, separate local workload profiles | Configured target policies and negative probes; no implicit TDEV |
 | US-154 | Versioned route modes, eligibility, revision/revocation and restart | Review target fallback/revocation, no adaptive-quality claim |
 | US-155 | F4d and ADM budgets, observed usage vs reserve and context characters | Required rate/currency and per-category token provenance where available, unknown not zero |
-| US-156 | F4 owner reservations and hard limit, P0 headroom, ADM budget controls | E5 target and remaining quota/soft alert scope review |
+| US-156 | F4 owner reservations and hard limit, P0 headroom, ADM budget controls | E5 target deferred by operator; remaining quota/soft alert scope review |
 | US-157 | F5b1/b2 goals and pairwise arbitration; F7 actual approval/readback | Representative admin-origin worker/P0/P2 scheduling and priority UI; browser goal page is read-only |
 | US-158 | F5 config/cancel, F7c2b stable shared role revision, F7c individual Procedure/research/synthesis/publishing withdrawal, bounded specialized retry | Confirm target role/policy, remaining research/synthesis retry ingress and grant renewal decisions; no role permission inferred |
 | US-159 | Native UI + browser foundation, diagnostics, configuration, execution, F7 actual runtime | Target-host workflow and explicit Tkinter retention/retirement decision |
@@ -234,17 +234,22 @@ another indefinite F7c branch.
 | Closure item | Owner / required outcome | Status |
 |---|---|---|
 | C1 Original plan | Retrieve original 58-row ADM plan including G3–G6; review 54 existing mappings and all partial rows; record PASS/FAIL/BLOCKED/NOT RUN and disposition, not inferred wording | BLOCKED — original matrix absent |
-| C2 Provider | Operator chooses F7b authorized synthetic OpenAI text+structured test or explicit local-only deployment scope; verify actual config; no key in chat | BLOCKED — decision/evidence absent |
-| C3 Target protocol | Operator records actual host/model digest and representative workload, approves numerical limits before measuring; use F7a existing inventory/validate/run; resolve actual queue/tracing/P0–P2 measurement gaps | BLOCKED — no approved protocol/target run |
+| C2 Provider | Record operator's local-only development scope with F7b declaration and verify actual configuration; preserve optional future provider onboarding through admin UI | DECISION RECORDED — config/declaration NOT RUN; cloud-live deferred |
+| C3 Target protocol | Reopen when intended hardware and workload models are chosen; approve limits and use F7a inventory/validate/run; resolve actual queue/tracing/P0–P2 measurement gaps | OPERATOR-DEFERRED — target measurement NOT RUN; original E5 remains BLOCKED |
 | C4 Local deployment | Execute original E1–E3 representative checks and ADM-7 M01–M06/M09–M10 (incl. actual desktop keyring, worker progress, role/goal/correction/admin UI/CLI) on intended isolated synthetic host; record gaps | NOT RUN |
 | C5 Behavioral quality | ADM-7 M07/M08: actual full/model-only comparison as required, terminal interactive human/goal injection, two independent blind reviews and adjudication, real in-step cooperative cancel | NOT RUN |
 | C6 Residual decisions | Resolve specific telemetry, quota, retry/grant/priority, data handling and native parity gaps; approve narrow scope only explicitly; preserve erasure safety/retention blockers | BLOCKED — owner decisions and targeted evidence absent |
 | C7 Final gate | Final reviewed commit Phase 0/1/ADM and applicable target benchmark, verify safe artifacts and exact heads, then sign original E1–E7 + ADM ledger with operator | BLOCKED — C1–C6 unresolved |
 
-Recommended order: C2 (one explicit scope decision) and C3 (target
-inventory/protocol) can proceed independently of recovering the original
-plan; run C4/C5 against a dedicated synthetic deployment, then reconcile
-only concrete missing requirements in C1/C6 and perform C7. Do not request
+### Operator decisions — 16 December 2026
+
+- **C2 — local-only development scope.** The operator explicitly chooses to leave OpenAI and other external APIs as optional providers to add later through the administration UI. Preserve the existing provider-neutral registry, restricted OpenAI adapter, protected credentials, revisioned workload routing and budget/privacy/authorization gates. Do not remove implemented support, invoke a cloud API, request a key or enable an automatic cloud fallback. New providers require compatible adapters and individual verification; a generic endpoint field alone does not establish support. Cloud-live stays NOT RUN/deferred; record the existing F7b ACCEPT_LOCAL_ONLY declaration locally and verify the actual development configuration before treating the scope as verified. No production config was changed by this review.
+- **C3 — final hardware acceptance deferred.** The present host is a development machine, not the selected target deployment. The operator will adjust the budget for a new machine later. Do not select hardware, set production latency/throughput/RAM/VRAM thresholds, or run the formal F7a target protocol now. Development-machine measurements may be collected for debugging and comparative experiments, explicitly labelled observational and non-acceptance. Reopen C3 after hardware and representative model configurations are selected; do not retroactively derive approved thresholds from those observations.
+- **Model selection remains experimental.** Various Qwen models have already been used; the operator intends to evaluate newer Qwen models and specialized models for different workloads later. No final model, release timing, quantization, workload assignment, or hardware requirement is approved here. Reuse configurable workload profiles and existing model comparison/review harnesses; no hardcoded model choice or new routing architecture. Model quality and performance claims remain evidence-specific.
+
+These are explicit scope/scheduling decisions, not a PASS for cloud-live or target performance and not approval to amend the original E1–E7 exit criteria or expand P4-F. The F7b local-only decision is recorded in this ledger, not a locally generated protocol/report. C3's deferral does not waive E5/E7. If a distinct development-only exit is desired before target purchase, it requires explicit reviewed acceptance of the revised gate scope and preservation of the original deployment gates.
+
+Recommended order: recover the original ADM plan (C1), complete bounded C4 development-machine manual checks and C5 behavioral comparisons with existing available models as useful, and reconcile concrete C6 limitations. C4/C5 observations on the development host are not final target-host evidence. Record F7b local-only declaration/configuration when feasible; defer C3 target validation and final C7 until applicable gates are resolved or explicitly amended. Do not request
 credentials here, invent target hardware or select latency limits after
 seeing results. F7a is not full queue/tracing/physical-contention proof;
 a bounded measurement acceptance change requires explicit review rather
@@ -253,8 +258,9 @@ inference, destructive operation, architecture changes or production
 tests were performed for this documentation review.
 
 **Final decision: NO-GO for formal Phase 3.5 exit / P4-F expansion.**
-GO for target-host validation, provider scope selection and narrow
-acceptance corrections using existing owners. Preserve all independent
+GO for bounded development-machine validation, model experiments and narrow
+acceptance corrections using existing owners. Final target-host validation
+and live external-provider verification are deferred per operator decision. Preserve all independent
 earlier-phase, B15/G/C07, privacy and TDEV/CAP-OPP gates. A development
 checkpoint can be accepted only by explicitly resolving the controlling
 criteria; merge of this review will not itself change any gate.
