@@ -1,0 +1,307 @@
+"""ADM-7: built React + actual browser/HTTP/WebSocket/Unix IPC + PostgreSQL.
+
+Explicit acceptance entry point (not collected by the general pytest suite).
+Only a new, empty, dedicated loopback CI database may be migrated.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+import secrets
+import socket
+from threading import Thread
+from time import monotonic, sleep
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import psycopg
+from psycopg.conninfo import conninfo_to_dict
+import pytest
+import uvicorn
+from playwright.sync_api import sync_playwright, expect
+
+from conftest import apply_test_migrations
+from credential_fixture import MemoryCredentials
+from persona_agent.admin_configuration import LocalConfigurationAuthority
+from persona_agent.admin_credentials import CredentialAdmin
+from persona_agent.admin_evaluation import EvaluationController
+from persona_agent.admin_http import COOKIE, PREFIX, create_admin_api
+from persona_agent.admin_runtime import RuntimeController
+from persona_agent.application_contracts import InspectionContent
+from persona_agent.application_host import AuthenticatedTextApplication
+from persona_agent.diagnostic_collection import collect_diagnostics
+from persona_agent.diagnostics import (
+    DiagnosticBuffer, DiagnosticCode, DiagnosticDomain, DiagnosticEvent,
+    DiagnosticOutcome, DiagnosticReason, Severity,
+)
+from persona_agent.inspection import revoke_inspection_session
+from persona_agent.inspection_consent import revoke_inspection_consent
+from persona_agent.memory import admit_memory
+from test_mvp07a_application import provision
+from test_p35_f1_inspection import operator
+from test_p35_f2a_developer_cli import credential
+from test_p35_f2b_private_diagnostics import private_token
+from test_p35_f6a_local_runtime import Running
+from test_phase1_conversation import FakeGateway, actor, call, seed
+from test_phase2_memory import candidate, turn
+
+ROOT = Path(__file__).resolve().parents[1]
+LOGIN = "Connect to local administration"
+
+
+@pytest.fixture
+def browser_dsn():
+    assert os.environ.get("ADM_ACCEPTANCE_DISPOSABLE") == "1", (
+        "explicit disposable acceptance environment required"
+    )
+    dsn = os.environ["TEST_DATABASE_URL"]
+    info = conninfo_to_dict(dsn)
+    assert info.get("host") == "127.0.0.1" and info.get("dbname") == "adm_browser_ci"
+    assert not any(key.startswith("PG") for key in os.environ), "clear ambient libpq overrides"
+    assert not {"service", "hostaddr", "options"} & info.keys()
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        assert conn.info.dbname == "adm_browser_ci"
+        assert conn.execute("""SELECT count(*) FROM pg_class c JOIN pg_namespace n
+            ON n.oid=c.relnamespace WHERE n.nspname='public'""").fetchone() == (0,)
+    apply_test_migrations(dsn)
+    return dsn
+
+
+def response_for(path, method):
+    return lambda r: urlsplit(r.url).path == PREFIX + path and r.request.method == method
+
+
+def heading(page, name):
+    return page.get_by_role("heading", level=1, name=name, exact=True)
+
+
+def button(page, name):
+    return page.get_by_role("button", name=name, exact=True)
+
+
+def browser_login(page, kind, token, title):
+    expect(heading(page, LOGIN)).to_be_visible()
+    page.get_by_label("Authority", exact=True).select_option(kind)
+    page.get_by_label("Credential", exact=True).fill(token)
+    with page.expect_response(response_for("/session", "POST")) as response:
+        button(page, "Connect").click()
+    assert response.value.status == 200
+    expect(heading(page, title)).to_be_visible()
+    cookies = [c for c in page.context.cookies() if c["name"] == COOKIE]
+    assert len(cookies) == 1 and cookies[0]["httpOnly"]
+    assert cookies[0]["sameSite"] == "Strict" and cookies[0]["value"] != token
+    assert page.evaluate("localStorage.length + sessionStorage.length") == 0
+    assert token not in page.url
+
+
+def disconnect(page, base):
+    with page.expect_response(response_for("/logout", "POST")) as response:
+        button(page, "Disconnect / change authority").click()
+    assert response.value.status == 204
+    expect(heading(page, LOGIN)).to_be_visible()
+    assert page.request.get(base + PREFIX + "/session").status == 401
+
+
+def navigate(page, label, title, path, method="GET"):
+    with page.expect_response(response_for(path, method)) as response:
+        page.get_by_role("navigation", name="Dashboard pages").get_by_role(
+            "button", name=label, exact=True).click()
+    assert response.value.status == 200, f"page owner request failed: {path}"
+    expect(heading(page, title)).to_be_visible()
+
+
+def collect(dsn, uid, iid, domain):
+    buffer = DiagnosticBuffer()
+    assert buffer.emit(DiagnosticEvent(uid, iid, uuid4(), Severity.INFO,
+        domain, DiagnosticCode.DECISION, DiagnosticOutcome.SUCCESS, DiagnosticReason.COMPLETED))
+    call(dsn, collect_diagnostics, operator(uid), iid, buffer)
+
+
+def test_integrated_dashboard(browser_dsn, tmp_path):
+    dsn = browser_dsn
+    dist = ROOT / "dashboard" / "dist"
+    assert (dist / "index.html").is_file(), "build the production dashboard first"
+    uid, iid, _ = seed(dsn, two=True)
+    foreign_uid, foreign_iid = seed(dsn)
+    inspection = credential(dsn, uid, iid)
+    app_token = provision(dsn, uid, iid)
+    conversation = uuid4()
+    source = turn(dsn, uid, iid, conversation, "My favorite drink is tea.")
+    saved = call(dsn, admit_memory, actor(uid), candidate(iid, conversation, source))
+    collect(dsn, uid, iid, DiagnosticDomain.CONVERSATION)
+    collect(dsn, foreign_uid, foreign_iid, DiagnosticDomain.TOOL)
+
+    gateway = FakeGateway()
+    owner = AuthenticatedTextApplication(dsn, gateway)
+    buffer = DiagnosticBuffer(minimum_level=Severity.INFO)
+    runtime = RuntimeController(tmp_path / "r", env={})
+    evaluation = EvaluationController(runtime.directory, root=tmp_path)
+    credentials = CredentialAdmin(dsn=dsn,
+        authority=LocalConfigurationAuthority(uid, iid, uuid4()), backend=MemoryCredentials())
+    op_token, config_token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    running = Running(runtime.directory, owner, diagnostics=buffer)
+    server = None
+    thread = None
+    try:
+        # Bind the actual socket before serving; no externally accessible host.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(32)
+            port = listener.getsockname()[1]
+            base = f"http://127.0.0.1:{port}"
+            api = create_admin_api(dsn=dsn, directory=runtime.directory, instance_id=iid,
+                port=port, dashboard_dir=dist, runtime_controller=runtime,
+                operator_digest=hashlib.sha256(op_token.encode("ascii")).digest(),
+                credential_admin=credentials,
+                configuration_digest=hashlib.sha256(config_token.encode("ascii")).digest(),
+                evaluation_controller=evaluation)
+            server = uvicorn.Server(uvicorn.Config(api, host="127.0.0.1", port=port,
+                workers=1, proxy_headers=False, access_log=False, log_level="warning",
+                ws="websockets", ws_max_size=1024, ws_max_queue=1,
+                timeout_graceful_shutdown=5))
+            thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            thread.start()
+            until = monotonic() + 10
+            while not server.started and thread.is_alive() and monotonic() < until:
+                sleep(.025)
+            assert server.started
+
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=True)
+                context = browser.new_context()
+                page = context.new_page()
+                page.set_default_timeout(15_000)
+                errors = []
+                page.on("pageerror", lambda _: errors.append("uncaught JavaScript exception"))
+                try:
+                    response = page.goto(base)
+                    assert response and response.status == 200
+                    assert response.headers["cache-control"] == "no-store"
+                    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+                    expect(heading(page, LOGIN)).to_be_visible()
+                    assert page.request.get(base + PREFIX + "/runtime/status").status == 401
+
+                    # Operator authority and real supervisor metadata change.
+                    browser_login(page, "operator", op_token, "Runtime management")
+                    expect(page.get_by_text("RUNNING", exact=True).first).to_be_visible(timeout=15_000)
+                    assert page.request.get(base + PREFIX + "/models").status == 403
+                    assert page.request.get(base + PREFIX + "/instances/" + str(iid)).status == 403
+                    navigate(page, "Diagnostic configuration", "Diagnostic configuration", "/runtime/diagnostics")
+                    page.get_by_label("New application level").select_option("DEBUG")
+                    button(page, "Preview level change").click()
+                    assert buffer.minimum_level == Severity.INFO
+                    with page.expect_response(response_for("/runtime/diagnostics/action", "POST")) as changed:
+                        button(page, "Confirm change").click()
+                    assert changed.value.status == 200
+                    expect(page.get_by_text("Owner readback: DEBUG. APPLIED", exact=True)).to_be_visible()
+                    assert buffer.minimum_level == Severity.DEBUG
+
+                    # Evaluation is visible, but cannot run alongside this owned supervisor.
+                    navigate(page, "Behavioral testing", "Behavioral testing & model comparisons", "/evaluation/status")
+                    expect(button(page, "Start test")).to_be_disabled()
+                    page.get_by_label("I authorize this offline synthetic test workload", exact=False).check()
+                    with page.expect_response(response_for("/evaluation/start", "POST")) as denied:
+                        button(page, "Start test").click()
+                    assert denied.value.status == 409
+                    assert evaluation.status().state == "IDLE"
+                    assert not (tmp_path / "artifacts").exists()
+                    disconnect(page, base)
+
+                    # Configuration authority, actual registry/credential/budget owners.
+                    browser_login(page, "configuration", config_token, "Model registry")
+                    expect(page.get_by_text("revision 0", exact=False).first).to_be_visible(timeout=15_000)
+                    assert page.request.get(base + PREFIX + "/runtime/status").status == 403
+                    navigate(page, "Model credentials", "Protected model credentials", "/credentials")
+                    expect(page.get_by_text("No registered cloud credential references.", exact=False)).to_be_visible()
+                    navigate(page, "Budgets & usage", "Resource budgets & model usage", "/budgets")
+                    expect(page.get_by_text("No configured budget policy.", exact=False)).to_be_visible()
+                    disconnect(page, base)
+
+                    # Real authenticated lifecycle preview/receipt, no implied departure.
+                    browser_login(page, "lifecycle", app_token.token, "Persona selection & presence")
+                    expect(button(page, "Preview departure")).to_be_enabled(timeout=15_000)
+                    button(page, "Preview departure").click()
+                    expect(button(page, "Confirm depart")).to_be_visible()
+                    with psycopg.connect(dsn, autocommit=True) as conn:
+                        assert conn.execute("SELECT mode FROM persona_selection WHERE user_id=%s",
+                            (uid,)).fetchone() == ("FOREGROUND",)
+                    with page.expect_response(response_for("/lifecycle/approve", "POST")) as departed:
+                        button(page, "Confirm depart").click()
+                    assert departed.value.status == 200
+                    expect(button(page, "Preview return")).to_be_enabled(timeout=15_000)
+                    with psycopg.connect(dsn, autocommit=True) as conn:
+                        assert conn.execute("SELECT mode FROM persona_selection WHERE user_id=%s",
+                            (uid,)).fetchone() == ("BACKGROUND",)
+                    button(page, "Preview return").click()
+                    with page.expect_response(response_for("/lifecycle/approve", "POST")) as returned:
+                        button(page, "Confirm return").click()
+                    assert returned.value.status == 200
+                    expect(button(page, "Preview departure")).to_be_enabled(timeout=15_000)
+                    disconnect(page, base)
+
+                    # Application controls are a different session from lifecycle/operator.
+                    browser_login(page, "application", app_token.token, "Operational controls")
+                    assert page.request.get(base + PREFIX + "/runtime/status").status == 403
+                    assert page.request.get(base + PREFIX + "/models").status == 403
+                    disconnect(page, base)
+
+                    # Read all inspection entry points; cross-instance and private reads denied.
+                    browser_login(page, "inspection", inspection.token, "Instance overview")
+                    expect(page.get_by_text("FOREGROUND", exact=True).first).to_be_visible(timeout=15_000)
+                    assert page.request.get(base + PREFIX + "/instances/" + str(foreign_iid)).status == 403
+                    assert page.request.get(base + PREFIX + "/evaluation/status").status == 403
+                    navigate(page, "Turn diagnostics", "Turn diagnostics", "/turns/page", "POST")
+                    navigate(page, "Execution diagnostics", "Execution diagnostics", "/execution/overview")
+                    navigate(page, "Persona state", "Persona state", "/persona-state/history", "POST")
+                    navigate(page, "Memory & workflow", "Memory & workflow", "/memory-workflow/page", "POST")
+                    expect(page.get_by_text(str(saved.memory_id), exact=False).first).to_be_visible()
+                    assert page.get_by_text("tea", exact=True).count() == 0
+                    with page.expect_response(response_for("/memory-workflow/private", "POST")) as private_denied:
+                        button(page, "Read eligible private values").click()
+                    assert private_denied.value.status == 403
+                    assert page.get_by_role("heading", name="Private page", exact=True).count() == 0
+                    navigate(page, "Logs & failures", "Logs & failures", "/diagnostics/page", "POST")
+                    page.get_by_role("navigation", name="Dashboard pages").get_by_role(
+                        "button", name="Live diagnostics", exact=True).click()
+                    expect(heading(page, "Live diagnostics")).to_be_visible()
+                    expect(page.get_by_text("Live · current", exact=True)).to_be_visible(timeout=20_000)
+                    expect(page.locator("tbody tr").filter(has_text="CONVERSATION")).to_have_count(1)
+                    assert page.locator("tbody tr").filter(has_text="TOOL").count() == 0
+                    call(dsn, revoke_inspection_session, operator(uid), inspection.session_id)
+                    expect(heading(page, LOGIN)).to_be_visible(timeout=20_000)
+                    assert page.get_by_role("navigation", name="Dashboard pages").count() == 0
+
+                    # A separate, real consent grant permits an exact private read, then
+                    # withdrawal clears it without a browser reload or a new inference.
+                    _, _, grant, private = private_token(dsn, uid, iid, InspectionContent.MEMORY)
+                    browser_login(page, "inspection", private.token, "Instance overview")
+                    navigate(page, "Memory & workflow", "Memory & workflow", "/memory-workflow/page", "POST")
+                    with page.expect_response(response_for("/memory-workflow/private", "POST")) as read:
+                        button(page, "Read eligible private values").click()
+                    assert read.value.status == 200
+                    expect(page.get_by_role("heading", name="Private page", exact=True)).to_be_visible()
+                    expect(page.get_by_text("tea", exact=True)).to_be_visible()
+                    call(dsn, revoke_inspection_consent, operator(uid), grant.grant_id)
+                    expect(page.get_by_role("heading", name="Private page", exact=True)).to_have_count(0, timeout=15_000)
+                    assert page.get_by_text("tea", exact=True).count() == 0
+                    assert page.evaluate("localStorage.length + sessionStorage.length") == 0
+                    assert not errors, "browser reported uncaught JavaScript exceptions"
+                finally:
+                    context.close()
+                    browser.close()
+            assert running.child.terminated == 0 and runtime.status().state == "RUNNING"
+            assert not gateway.calls, "inspection and admin controls must not invoke inference"
+            with psycopg.connect(dsn, autocommit=True) as conn:
+                assert conn.execute("SELECT mode FROM persona_selection WHERE user_id=%s",
+                    (uid,)).fetchone() == ("FOREGROUND",)
+            server.should_exit = True
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+        assert runtime.status().state == "RUNNING" and running.child.terminated == 0
+    finally:
+        if server is not None:
+            server.should_exit = True
+        if thread is not None:
+            thread.join(timeout=10)
+        running.close()

@@ -8,6 +8,20 @@ permissions:
 jobs:
   dashboard:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: adm_browser_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d adm_browser_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: dashboard
@@ -22,3 +36,75 @@ jobs:
         run: npm test
       - name: Typecheck and build production assets
         run: npm run build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install acceptance-only browser tooling
+        working-directory: .
+        run: |
+          python -m pip install -e ".[test]" "playwright==1.56.0"
+          python -m playwright install --with-deps chromium
+      - name: Integrated Chromium, HTTP, Unix IPC and PostgreSQL acceptance
+        working-directory: .
+        env:
+          ADM_ACCEPTANCE_DISPOSABLE: "1"
+          TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/adm_browser_ci
+        run: python -m pytest -q tests/adm_browser_acceptance.py --tb=short --junitxml=artifacts/adm7-browser.xml
+      - name: Publish browser test evidence (success only)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: adm7-browser
+          path: artifacts/adm7-browser.xml
+          if-no-files-found: error
+          retention-days: 7
+
+  evaluation-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ADM_ACCEPTANCE_DISPOSABLE: "1"
+      ADM_ACCEPTANCE_MODELS: qwen2.5:0.5b,qwen2.5:1.5b
+      ADM_CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install runtime and tests
+        run: python -m pip install -e ".[test]"
+      - name: Start dedicated CPU-only Ollama
+        run: |
+          docker run -d --name adm7-ollama \
+            -p 127.0.0.1:11434:11434 \
+            -e OLLAMA_NUM_PARALLEL=1 -e OLLAMA_MAX_LOADED_MODELS=1 \
+            ollama/ollama:latest
+          for attempt in $(seq 1 90); do
+            if curl --fail --silent http://127.0.0.1:11434/api/tags >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - name: Install two small distinct model tags
+        run: |
+          docker exec adm7-ollama ollama pull qwen2.5:0.5b
+          docker exec adm7-ollama ollama pull qwen2.5:1.5b
+          docker exec adm7-ollama ollama list
+      - name: Real operator evaluation, model comparison and cooperative cancellation
+        run: python -m pytest -q tests/adm_live_evaluation_acceptance.py --tb=short
+      - name: Publish content-free evaluation evidence (success only)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: adm7-live-evaluation
+          path: artifacts/adm7-live-summary.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove only the workflow-owned Ollama container
+        if: always()
+        run: docker rm -f adm7-ollama || true
+
+# Raw evaluation ZIPs, transcripts, prompts, runner logs, credential values and
+# blind-review packets/scorecards must never be uploaded from this workflow.
