@@ -123,7 +123,7 @@ MODEL_REASONS=frozenset(("ADMITTED","COMPLETED","MODEL_UNAVAILABLE","INTERNAL_ER
     "PROVIDER_DISABLED","PROFILE_DISABLED","WORKLOAD_DENIED","CAPABILITY_MISSING","DATA_DENIED",
     "PERSONA_RESTRICTED","CONTEXT_LIMIT","OUTPUT_LIMIT","UNSUPPORTED","CAPACITY","SOURCE_BUSY",
     "STALE_REGISTRY","CONFIRMED_STOPPED","BUDGET"))
-EFFECT_STATUSES=frozenset(("PREPARED","DISPATCHED","CONFIRMED","OUTCOME_UNKNOWN","NONE","CONFIRMED_NOT_APPLIED"))
+EFFECT_STATUSES=frozenset(("PREPARED","DISPATCHED","CONFIRMED","FAILED","UNKNOWN"))
 
 
 def read_failures(connection,token,instance_id,request:FailureQuery):
@@ -133,7 +133,7 @@ def read_failures(connection,token,instance_id,request:FailureQuery):
         scope=(identity.user_id,identity.instance_id)
         cur.execute("""WITH candidates AS MATERIALIZED (
             SELECT operation_id,task_id,status,effect_class,effect_status,attempt_count,max_attempts,
-                created_at,updated_at,claim_generation,error_ref IS NOT NULL AS error_reference_present
+                created_at,updated_at,claim_generation,last_error IS NOT NULL AS error_reference_present
             FROM operations WHERE user_id=%s AND instance_id=%s AND status IN ('FAILED','OUTCOME_UNKNOWN')
                 AND (%s::timestamptz IS NULL OR (updated_at,operation_id)<(%s,%s))
             ORDER BY updated_at DESC,operation_id DESC LIMIT 33)
