@@ -122,7 +122,8 @@ def test_comparison_runs_isolated_jobs_and_generates_blind_packets(tmp_path, mon
     monkeypatch.setattr(comparison, "rating_template", lambda packet, reviewer:
                         {"reviewer_id": reviewer, "ratings": []})
     monkeypatch.setattr(comparison, "read_summary", lambda bundle: {
-        "contract_passed": True, "error_count": 0, "delivered_message_count": 25,
+        "contract_passed": True, "behavioral_checks_passed": True,
+        "error_count": 0, "delivered_message_count": 25,
     })
     output_dir = tmp_path / "comparison"
     result = comparison.compare([
@@ -144,6 +145,7 @@ def test_comparison_runs_isolated_jobs_and_generates_blind_packets(tmp_path, mon
     assert len({cmd[cmd.index("--report") + 1] for cmd in commands}) == 4
     summaries = json.loads((output_dir / "summary.json").read_text())
     assert len(summaries["results"]) == 4
+    assert all(item["behavioral_checks_passed"] is True for item in summaries["results"])
     assert all(item["review_packet"] for item in summaries["results"])
     assert summaries["quality_winner"] is None
     model_map = json.loads((output_dir / "PRIVATE_model_map.json").read_text())
@@ -160,22 +162,36 @@ def test_comparison_runs_isolated_jobs_and_generates_blind_packets(tmp_path, mon
 
 
 def test_contract_failure_never_emits_blind_review(tmp_path, monkeypatch):
-    def fake_run(command, cwd, check):
-        Path(command[command.index("--report") + 1]).write_bytes(b"fake")
-        return SimpleNamespace(returncode=1)
+    # A provider/runner exit of zero is not enough when the recorded
+    # scripted behavioral checks failed. Exercise both negative paths
+    # without changing the existing full-collection test inventory.
+    for contract, behavior, errors, exit_code in (
+        (False, False, 1, 1),
+        (True, False, 0, 0),
+    ):
+        def fake_run(command, cwd, check):
+            Path(command[command.index("--report") + 1]).write_bytes(b"fake")
+            return SimpleNamespace(returncode=exit_code)
 
-    monkeypatch.setattr(comparison.subprocess, "run", fake_run)
-    monkeypatch.setattr(comparison, "read_summary", lambda bundle: {
-        "contract_passed": False, "error_count": 1,
-    })
-    output_dir = tmp_path / "failed"
-    code = comparison.compare([
-        "--models", "one,two", "--scenario", str(SCENARIO_PATH),
-        "--output-dir", str(output_dir),
-    ])
-    assert code == 1
-    assert list(output_dir.glob("*.review.json")) == []
-    assert json.loads((output_dir / "summary.json").read_text())["quality_winner"] is None
+        monkeypatch.setattr(comparison.subprocess, "run", fake_run)
+        monkeypatch.setattr(comparison, "read_summary", lambda bundle: {
+            "contract_passed": contract, "behavioral_checks_passed": behavior,
+            "error_count": errors,
+        })
+        monkeypatch.setattr(comparison, "packet_from_bundle",
+                            lambda bundle: pytest.fail("failed checks must not create review packet"))
+        output_dir = tmp_path / f"failed-{exit_code}"
+        code = comparison.compare([
+            "--models", "one,two", "--scenario", str(SCENARIO_PATH),
+            "--output-dir", str(output_dir),
+        ])
+        assert code == 1
+        assert list(output_dir.glob("*.review.json")) == []
+        summary = json.loads((output_dir / "summary.json").read_text())
+        assert len(summary["results"]) == 2
+        assert all(row["behavioral_checks_passed"] is False
+                   and row["review_packet"] is None for row in summary["results"])
+        assert summary["quality_winner"] is None
 
 
 def test_refuse_overwrite_prior_evidence(tmp_path, monkeypatch):

@@ -35,6 +35,14 @@ from test_phase4_preparation import call,check,user_actor
 from test_phase0_lifecycle import switch_cmd
 
 
+@pytest.fixture(scope="module")
+def dsn(isolated_module_dsn):
+    # These real workers claim globally from shared resource pools. In parallel
+    # CI, keep module-local history but exclude unrelated suite reservations
+    # and queued work; serial/local fixture semantics remain unchanged.
+    return isolated_module_dsn
+
+
 def _opt_in(dsn,user,instance):
     return call(dsn,update_notification_policy,user_actor(user),
                 NotificationPolicyCommand(
