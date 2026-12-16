@@ -246,3 +246,7 @@ Candidate workflows must run and be reviewed. No formal 58/58 acceptance,
 no full Phase 3.5 closure, no Phase 4 promotion, and no merge performed.
 Rollback: revert the new explicit tests, ADM workflow additions and this
 ledger; no production state or schema migration to reverse.
+
+### Consolidated closure review (16 December 2026)
+
+See the [post-ADM-7 consolidated review](phase3-5-consolidated-closure-review.md) for verified merged CI, inspected artifact evidence, the updated E1–E7 and US-145–162 reconciliation, and finite remaining closure actions. Automated integrated acceptance passed; formal exit remains OPEN/BLOCKED. No original criterion or independent prior-phase gate is waived.
