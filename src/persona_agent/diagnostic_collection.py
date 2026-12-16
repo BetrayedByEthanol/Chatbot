@@ -195,7 +195,7 @@ class DiagnosticTailPage:
 
 def tail_collected_diagnostics(connection,token,instance_id,*,after=0,limit=100,
                               minimum_level=Severity.TRACE,domain=None,trace_id=None,
-                              since=None,live_bound_consent=False):
+                              since=None,live_bound_consent=False,turn_id=None,operation_id=None):
     """Scan collected records in scoped commit order, not producer timestamps.
 
     Filters apply after the bounded scan, so a filter cannot hide a cursor
@@ -211,6 +211,8 @@ def tail_collected_diagnostics(connection,token,instance_id,*,after=0,limit=100,
         or type(minimum_level) is not Severity
         or (domain is not None and type(domain) is not DiagnosticDomain)
         or (trace_id is not None and type(trace_id) is not UUID)
+        or (turn_id is not None and type(turn_id) is not UUID)
+        or (operation_id is not None and type(operation_id) is not UUID)
         or (since is not None and (type(since) is not datetime or since.tzinfo is None
                                   or since.utcoffset() is None))):
         raise ValueError("invalid diagnostic tail cursor/filter")
@@ -244,7 +246,9 @@ def tail_collected_diagnostics(connection,token,instance_id,*,after=0,limit=100,
             if r["severity"]>=minimum_level.value
             and (domain is None or r["domain"]==domain.value)
             and (trace_id is None or r["trace_id"]==trace_id)
-            and (since is None or r["recorded_at"]>=since))
+            and (since is None or r["recorded_at"]>=since)
+            and (turn_id is None or r["turn_id"]==turn_id)
+            and (operation_id is None or r["operation_id"]==operation_id))
         return DiagnosticTailPage(records,end,high,more,unavailable,len(scanned)-len(records))
 
     return _authorized_read(connection,token,instance_id,InspectionAction.READ_METADATA,query,
