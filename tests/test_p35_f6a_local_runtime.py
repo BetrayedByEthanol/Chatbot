@@ -57,7 +57,7 @@ def local_dir(tmp_path):
 
 
 class Running:
-    def __init__(self,directory,app):
+    def __init__(self,directory,app,*,diagnostics=None):
         self.directory=directory
         self.lock=_lock(directory)
         self.app_server=_listen(directory,APP_SOCKET)
@@ -66,7 +66,7 @@ class Running:
         self.supervisor=Supervisor(directory,self.lock,app,
             Settings("secret-dsn","test",False,("text",)),
             {"database":"REACHABLE","schema":"FEATURE_SENTINELS_PRESENT","provider":"MODELS_LISTED"},
-            spawn=lambda _:self.child)
+            spawn=lambda _:self.child,diagnostics=diagnostics)
         self.thread=threading.Thread(target=self.supervisor.serve,
             args=(self.app_server,self.ctrl_server),daemon=True)
         self.thread.start()
