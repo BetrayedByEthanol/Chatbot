@@ -38,6 +38,7 @@ function exactRow(row:DiagnosticRow):DiagnosticRow{
     operation_id:row.operation_id,duration_ms:row.duration_ms};
 }
 export function logPage(value:LogPage,instance:string,query:LogQuery):LogPage{
+  if(typeof value.filtered!=="number")throw new Error("missing filtered count");
   const f=parseFrame(value,instance,query.after,value.filtered);
   const expected=value.query;
   if(!expected||expected.after!==query.after||expected.minimum_level!==query.minimum_level||
