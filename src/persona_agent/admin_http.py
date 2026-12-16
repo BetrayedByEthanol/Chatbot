@@ -202,7 +202,8 @@ class _Sessions:
 def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int = 8765,
                      dashboard_dir: Path | None = None,
                      runtime_controller=None, operator_digest: bytes | None = None,
-                     credential_admin=None, configuration_digest: bytes | None = None) -> FastAPI:
+                     credential_admin=None, configuration_digest: bytes | None = None,
+                     evaluation_controller=None) -> FastAPI:
     """Trusted host configuration only. Serve on 127.0.0.1, one process, no proxy.
 
     No issuance routes, no CLI parsing, no global configuration authority.
@@ -212,6 +213,7 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             or type(port) is not int or not 1 <= port <= 65535
             or ((runtime_controller is None) != (operator_digest is None))
             or (operator_digest is not None and (type(operator_digest) is not bytes or len(operator_digest) != 32))
+            or (evaluation_controller is not None and runtime_controller is None)
             or ((credential_admin is None) != (configuration_digest is None))
             or (configuration_digest is not None and (type(configuration_digest) is not bytes or len(configuration_digest) != 32))
             or (configuration_digest is not None and configuration_digest == operator_digest)):
@@ -799,6 +801,39 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             if body.confirmed is not True:
                 raise HTTPException(403, "CONFIRMATION_REQUIRED")
             return runtime_controller.execute_worker(body.change())
+
+    if runtime_controller is not None:
+        from .admin_evaluation import CancelRequest, EvaluationRequest, EvaluationView
+
+        @app.get(PREFIX + "/evaluation/status", response_model=EvaluationView)
+        def evaluation_status(request: Request):
+            session_for(request, "operator")
+            return (evaluation_controller.status() if evaluation_controller is not None
+                    else EvaluationView(enabled=False))
+
+        @app.post(PREFIX + "/evaluation/start", response_model=EvaluationView)
+        def evaluation_start(body: EvaluationRequest, request: Request):
+            session_for(request, "operator")
+            if not body.confirmed:
+                raise HTTPException(403, "CONFIRMATION_REQUIRED")
+            if evaluation_controller is None:
+                raise HTTPException(409, "EVALUATION_DISABLED")
+            try:
+                return evaluation_controller.start(body)
+            except (BlockingIOError, FileExistsError, ValueError):
+                raise HTTPException(409, "EVALUATION_BUSY_OR_CONFLICT") from None
+
+        @app.post(PREFIX + "/evaluation/cancel", response_model=EvaluationView)
+        def evaluation_cancel(body: CancelRequest, request: Request):
+            session_for(request, "operator")
+            if not body.confirmed:
+                raise HTTPException(403, "CONFIRMATION_REQUIRED")
+            if evaluation_controller is None:
+                raise HTTPException(409, "EVALUATION_DISABLED")
+            try:
+                return evaluation_controller.cancel(body)
+            except ValueError:
+                raise HTTPException(409, "EVALUATION_RUN_CONFLICT") from None
 
     if credential_admin is not None:
         from .admin_credentials import (

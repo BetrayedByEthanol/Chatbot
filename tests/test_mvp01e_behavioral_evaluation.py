@@ -712,3 +712,25 @@ def test_e2e_affect_worker_can_be_disabled_explicitly(dsn):
     assert not any(x["checkpoint"]=="after_affect_worker"
                    for x in result["snapshots"])
     assert result["snapshots"][-1]["database"]["relationship_preferences"]["count"]==0
+
+
+def test_cancelled_scenario_preserves_boundary_and_cannot_pass(dsn, tmp_path):
+    class NoModel:
+        def generate(self, messages):
+            pytest.fail("cancelled scenario must not call a model")
+
+    scenario = {"name": "cancel-before-message", "steps": [
+        {"action": "session", "name": "a"},
+        {"action": "message", "text": "Hello"},
+    ]}
+    boundaries = iter([False, True])
+    result = run_scenario(dsn, scenario, NoModel(), cancel_requested=lambda: next(boundaries))
+    assert not result["passed"] and not result["contract_passed"]
+    assert not result["behavioral_checks_passed"]
+    assert [row["action"] for row in result["transcript"]] == ["session"]
+    assert result["errors"][0]["type"] == "CancellationRequested"
+    assert result["errors"][0]["step_index"] == 1
+    saved = write_bundle(result, scenario, tmp_path / "cancelled.zip",
+                         model="test-model", git_sha=None, migration_hashes={})
+    with ZipFile(saved) as archive:
+        assert json.loads(archive.read("errors.json"))[0]["type"] == "CancellationRequested"

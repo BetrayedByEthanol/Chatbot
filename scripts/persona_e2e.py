@@ -109,6 +109,7 @@ def run(argv=None) -> int:
         "--publication-status-file",type=Path,
         help="Private wrapper-owned path marked PUBLISHED only after ZIP publication",
     )
+    parser.add_argument("--cancel-file", type=Path, help="Cooperative stop at scenario boundaries")
     args = parser.parse_args(argv)
     if not args.admin_dsn:
         parser.error("PERSONA_E2E_ADMIN_DSN or --admin-dsn is required")
@@ -144,6 +145,7 @@ def run(argv=None) -> int:
             dsn,scenario,gateway,
             run_model_memory_worker=args.model_memory_worker,
             run_semantic_diagnostics=args.semantic_diagnostics,
+            **({"cancel_requested": args.cancel_file.exists} if args.cancel_file else {}),
         )
     except Exception as exc:
         # Produce a partial evidence bundle even on setup or model failures.

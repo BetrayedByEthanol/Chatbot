@@ -169,6 +169,7 @@ def read_summary(bundle: Path) -> dict:
         "contract_passed": bool(evaluation.get("contract_passed")),
         "behavioral_checks_passed": evaluation.get("behavioral_checks_passed"),
         "error_count": len(errors),
+        "cancelled": any(isinstance(e, dict) and e.get("type") == "CancellationRequested" for e in errors),
         "delivered_message_count": len(replies),
         "avg_response_ms": round(mean(durations), 2) if durations else None,
         "median_response_ms": round(median(durations), 2) if durations else None,
@@ -205,7 +206,8 @@ def build_command(mode: str, model: str, scenario: Path, bundle: Path,
     return command
 
 
-def compare(argv: list[str] | None = None) -> int:
+def compare(argv: list[str] | None = None, *, cancel_file: Path | None = None,
+            owner_lock_fd: int | None = None, child_env: dict[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--models", required=True, help="Comma-separated 2..5 Ollama model IDs")
     parser.add_argument("--scenario", type=Path, default=DEFAULT_SCENARIO)
@@ -225,7 +227,9 @@ def compare(argv: list[str] | None = None) -> int:
         source = validate_scenario(json.loads(args.scenario.read_text(encoding="utf-8")))
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         parser.error(str(exc))
-    if args.direct and not os.getenv("PERSONA_E2E_ADMIN_DSN"):
+    if cancel_file is not None and not args.direct:
+        parser.error("cooperative cancellation requires isolated direct mode")
+    if args.direct and not (os.environ if child_env is None else child_env).get("PERSONA_E2E_ADMIN_DSN"):
         parser.error("--direct requires PERSONA_E2E_ADMIN_DSN for an isolated PostgreSQL server")
     modes = ["model-only", "full"] if args.mode == "both" else [args.mode]
     scenarios = {mode: variant(source, mode) for mode in modes}
@@ -264,7 +268,11 @@ def compare(argv: list[str] | None = None) -> int:
         ],
     })
     outcomes = []
+    cancelled = False
     for alias, identity in mapping.items():
+        if cancel_file is not None and cancel_file.exists():
+            cancelled = True
+            break
         model, mode = identity["model"], identity["mode"]
         scenario_path = destination / f"{alias}.scenario.json"
         bundle = destination / f"{alias}.zip"
@@ -274,7 +282,14 @@ def compare(argv: list[str] | None = None) -> int:
         print(f"Running {alias} ({mode}, {model}); {len(scenarios[mode]['steps'])} steps",
               flush=True)
         try:
-            process = subprocess.run(command, cwd=ROOT, check=False)
+            options = {}
+            if cancel_file is not None:
+                command += ["--cancel-file", str(cancel_file)]
+            if owner_lock_fd is not None:
+                options["pass_fds"] = (owner_lock_fd,)
+            if child_env is not None:
+                options["env"] = child_env
+            process = subprocess.run(command, cwd=ROOT, check=False, **options)
             code = process.returncode
         except OSError as exc:
             code = 127
@@ -294,7 +309,8 @@ def compare(argv: list[str] | None = None) -> int:
                 entry["quality_status"] = "NO_PACKET"
                 # A failed contract trace must never be rated as a successful
                 # natural-dialogue run, even if it contains plausible replies.
-                if code == 0 and entry["contract_passed"] and not entry["error_count"]:
+                if (code == 0 and entry["contract_passed"] and not entry["error_count"]
+                        and entry["behavioral_checks_passed"] is not False):
                     packet = packet_from_bundle(bundle)
                     private_json(destination / f"{alias}.review.json", packet)
                     private_json(destination / f"{alias}.reviewer_a.json",
@@ -331,6 +347,7 @@ def compare(argv: list[str] | None = None) -> int:
         "not_run_case_ids": list(mapping)[len(outcomes):],
         "evaluation": "Unscored. Two independent humans must rate blind packets.",
         "quality_winner": None,
+        "cancelled": cancelled or any(row.get("cancelled") for row in outcomes),
     }
     private_json(destination / "summary.json", summary)
     print(f"Private evidence: {destination}", flush=True)
