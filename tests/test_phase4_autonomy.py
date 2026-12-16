@@ -37,6 +37,14 @@ from test_phase3_agent_operations import staged,isolated_contested_pool
 import test_phase3_procedures as procedure_fixtures
 
 
+@pytest.fixture(scope="module")
+def dsn(isolated_module_dsn):
+    # These real workers claim globally from shared resource pools. In parallel
+    # CI, keep module-local history but exclude unrelated suite reservations
+    # and queued work; serial/local fixture semantics remain unchanged.
+    return isolated_module_dsn
+
+
 def producer(user):
     return TrustedPlatformActor(user_id=user,source_id="background.autonomous.dispatch")
 

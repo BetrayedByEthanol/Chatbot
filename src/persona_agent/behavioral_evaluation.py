@@ -15,7 +15,7 @@ import platform
 from pathlib import Path
 import subprocess
 import sys
-from typing import Any
+from typing import Any, Callable
 from uuid import UUID,uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -348,6 +348,7 @@ def run_scenario(
     run_affect_worker: bool = True, run_model_memory_worker: bool = False,
     run_semantic_diagnostics: bool = False,
     semantic_classifier: SemanticClassifier | None = None,
+    cancel_requested: Callable[[], bool] | None = None,
 ) -> dict:
     """Run ordinary model/tool conversations; return full evidence on failure."""
     scenario = validate_scenario(scenario)
@@ -407,6 +408,12 @@ def run_scenario(
         "model_requests":observed_gateway.requests, "deliveries":harness.deliveries,
     }
     for index, step in enumerate(scenario["steps"]):
+        if cancel_requested is not None and cancel_requested():
+            report["errors"].append({
+                "step_index": index, "type": "CancellationRequested",
+                "message": "Cancellation requested at scenario boundary",
+            })
+            break
         recorded_message = False
         interpretation_before = len(observed_gateway.interpretations)
         try:

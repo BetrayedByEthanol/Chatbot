@@ -58,6 +58,14 @@ from persona_agent.summary_memory import (
 )
 
 
+@pytest.fixture(scope="module")
+def dsn(isolated_module_dsn):
+    # These real workers claim globally from shared resource pools. In parallel
+    # CI, keep module-local history but exclude unrelated suite reservations
+    # and queued work; serial/local fixture semantics remain unchanged.
+    return isolated_module_dsn
+
+
 def dbcall(dsn,fn,*args,**kwargs):
     # Each action uses a fresh connection to exercise durable restoration.
     with psycopg.connect(dsn,autocommit=True) as connection:

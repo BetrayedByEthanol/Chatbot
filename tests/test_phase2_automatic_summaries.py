@@ -37,6 +37,14 @@ from persona_agent.summary_contracts import SUMMARY_CAPABILITY, SUMMARY_OPERATIO
 from persona_agent.summary_memory import run_summary, schedule_summary
 
 
+@pytest.fixture(scope="module")
+def dsn(isolated_module_dsn):
+    # These real workers claim globally from shared resource pools. In parallel
+    # CI, keep module-local history but exclude unrelated suite reservations
+    # and queued work; serial/local fixture semantics remain unchanged.
+    return isolated_module_dsn
+
+
 def call(dsn, fn, *args, **kwargs):
     with psycopg.connect(dsn,autocommit=True) as conn:
         return fn(conn,*args,**kwargs)
