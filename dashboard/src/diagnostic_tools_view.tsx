@@ -213,6 +213,7 @@ export function DiagnosticTools({session,onDenied,onTurn}:Props){
         <button className="secondary" type="button" onClick={()=>{const q=initialQuery();setDraft(q);applyQuery(q);}}>Reset filters</button></div></form>
       {page&&<div className="panel"><h2>Collected diagnostic page</h2>
         <p>Scanned cursor {query.after} → {page.next_after} / watermark {page.high_watermark}. Filtered out {page.filtered}; unavailable collected {page.unavailable_collected}.</p>
+        <p>Applied filters: {query.minimum_level} and above · domain {query.domain??"All"} · trace {query.trace_id??"All"} · turn {query.turn_id??"All"} · operation {query.operation_id??"All"} · since {query.since??"Any retained time"}.</p>
         <p className="muted">A page scans up to 64 retained rows before filtering. Empty filtered pages can have a continuation. Gaps do not measure producer-side loss. New records can arrive later.</p>
         {!page.records.length?<p>No matching retained records in this scan.</p>:<div className="table-wrap"><table><thead><tr>
           <th>Sequence / time</th><th>Severity / domain / code</th><th>Outcome / reason</th><th>Correlation / duration</th></tr></thead><tbody>
