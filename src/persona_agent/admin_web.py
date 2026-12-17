@@ -16,7 +16,7 @@ from .local_transport import LocalUnavailable
 
 def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, terminal,
            enable_credentials=False, enable_evaluation=False, enable_local_models=False,
-           unified_issuer=None, deployment=None, environment_loader=None):
+           unified_issuer=None, deployment=None, environment_loader=None, unified_application_issuer=None):
     """Trusted local terminal only; no secrets in argv, browser URL or child env."""
     if not terminal.isatty():
         raise LocalUnavailable("dashboard launcher requires an interactive trusted terminal")
@@ -56,7 +56,8 @@ def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, 
         runtime_controller=controller, operator_digest=digest,
         credential_admin=credential_admin, configuration_digest=configuration_digest,
         **({"evaluation_controller": evaluation_controller} if enable_evaluation else {}),
-        **({"unified_issuer":unified_issuer,"deployment":deployment} if unified_issuer is not None else {}))
+        **({"unified_issuer":unified_issuer,"deployment":deployment} if unified_issuer is not None else {}),
+        **({"unified_application_issuer":unified_application_issuer} if unified_application_issuer is not None else {}))
     url = f"http://127.0.0.1:{port}/"
     # Bind before any runtime start or printing a credential. Never open an
     # already occupied local port as though it belonged to this launcher.

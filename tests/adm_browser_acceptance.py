@@ -375,15 +375,31 @@ def test_integrated_dashboard(browser_dsn, tmp_path, monkeypatch):
 def test_integrated_unified_dashboard(browser_dsn,tmp_path,monkeypatch):
     dsn=browser_dsn
     uid,iid=seed(dsn)
-    app_token=provision(dsn,uid,iid)
+    from persona_agent.application_auth import issue_application_session,issue_lifecycle_recovery_session
+    from persona_agent.lifecycle import TrustedPlatformActor
+    platform=TrustedPlatformActor(user_id=uid,source_id="test.dashboard-recovery")
     inspection=credential(dsn,uid,iid)
     config=CredentialAdmin(dsn=dsn,authority=LocalConfigurationAuthority(uid,iid,uuid4()),backend=MemoryCredentials())
     runtime=RuntimeController(tmp_path/"u",env={})
     token=secrets.token_urlsafe(32)
     issuance=[]
+    application_issuance=[]
+    issued_recovery=[]
     def issue(ttl):
         issuance.append(ttl)
-        return {"inspection":inspection.token,"application":app_token.token}
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            generation,mode=conn.execute("SELECT generation,mode FROM persona_selection WHERE user_id=%s",(uid,)).fetchone()
+            if mode=="BACKGROUND":
+                recovery=issue_lifecycle_recovery_session(conn,platform,iid,generation,ttl_seconds=ttl)
+                issued_recovery.append(recovery)
+                return {"inspection":inspection.token,"lifecycle":recovery.token}
+            application=issue_application_session(conn,platform,iid,generation,ttl_seconds=ttl)
+            return {"inspection":inspection.token,"application":application.token}
+    def issue_application(ttl,generation):
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            application=issue_application_session(conn,platform,iid,generation,ttl_seconds=ttl)
+            application_issuance.append(application)
+            return application.token
     from persona_agent.admin_deployment import RoutingView
     class Deployment:
         def view(self):
@@ -403,7 +419,7 @@ def test_integrated_unified_dashboard(browser_dsn,tmp_path,monkeypatch):
                 port=port,dashboard_dir=ROOT/"dashboard"/"dist",runtime_controller=runtime,
                 operator_digest=hashlib.sha256(token.encode()).digest(),
                 credential_admin=config,configuration_digest=hashlib.sha256(b"separate-unused").digest(),
-                unified_issuer=issue,deployment=Deployment())
+                unified_issuer=issue,deployment=Deployment(),unified_application_issuer=issue_application)
             server=uvicorn.Server(uvicorn.Config(api,host="127.0.0.1",port=port,
                 workers=1,proxy_headers=False,access_log=False,log_level="warning",
                 timeout_graceful_shutdown=5))
@@ -439,10 +455,45 @@ def test_integrated_unified_dashboard(browser_dsn,tmp_path,monkeypatch):
                     navigate(page,"Persona selection","Persona selection & presence","/lifecycle/list","POST")
                     expect(button(page,"Preview departure")).to_be_enabled(timeout=15_000)
                     assert button(page,"Preview switch").count()==0
+                    # Reconnect after confirmed departure. The new browser
+                    # session has only a permanently restricted recovery bearer.
+                    button(page,"Preview departure").click()
+                    with page.expect_response(response_for("/lifecycle/approve","POST")) as departed:
+                        button(page,"Confirm depart").click()
+                    assert departed.value.status==200
+                    assert departed.value.json()["receipt"]["mode"]=="BACKGROUND"
+                    expect(button(page,"Preview return")).to_be_enabled()
+                    button(page,"Disconnect").click()
+                    expect(heading(page,LOGIN)).to_be_visible()
+                    page.get_by_label("Credential",exact=True).fill(token)
+                    with page.expect_response(response_for("/session","POST")) as reconnected:
+                        button(page,"Connect").click()
+                    assert reconnected.value.status==200 and len(issued_recovery)==1
+                    assert issued_recovery[0].token not in reconnected.value.text
+                    navigate(page,"Persona selection","Persona selection & presence","/lifecycle/list","POST")
+                    expect(button(page,"Preview return")).to_be_enabled(timeout=15_000)
+                    denied=page.request.post(base+PREFIX+"/rename/preview",headers={"Origin":base},
+                        data={"request_id":str(uuid4()),"change":{"action":"RENAME_PERSONA",
+                            "target_id":str(iid),"expected_version":1,"new_label":"Denied"}})
+                    assert denied.status==409 and not application_issuance
+                    button(page,"Preview return").click()
+                    with page.expect_response(response_for("/lifecycle/approve","POST")) as returned:
+                        button(page,"Confirm return").click()
+                    assert returned.value.status==200 and returned.value.json()["receipt"]["mode"]=="FOREGROUND"
+                    expect(button(page,"Preview departure")).to_be_enabled(timeout=15_000)
+                    # Explicit application request after Return acquires a
+                    # different Foreground credential without another login.
+                    allowed=page.request.post(base+PREFIX+"/rename/preview",headers={"Origin":base},
+                        data={"request_id":str(uuid4()),"change":{"action":"RENAME_PERSONA",
+                            "target_id":str(iid),"expected_version":1,"new_label":"Preview only"}})
+                    assert allowed.status==200 and len(application_issuance)==1
+                    assert application_issuance[0].token!=issued_recovery[0].token
+                    assert application_issuance[0].token not in allowed.text
+                    assert page.request.get(base+PREFIX+"/session").json()["kind"]=="admin"
                     nav.get_by_role("button",name="Operational controls",exact=True).click()
                     expect(heading(page,"Operational controls")).to_be_visible()
                     assert page.request.get(base+PREFIX+"/session").json()["kind"]=="admin"
-                    assert issuance==[28800]
+                    assert issuance==[28800,28800]
                     assert page.evaluate("localStorage.length + sessionStorage.length")==0
                     button(page,"Disconnect").click()
                     expect(heading(page,LOGIN)).to_be_visible()

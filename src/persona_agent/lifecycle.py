@@ -464,7 +464,8 @@ def _apply_application_transition(cur,identity,change,request_id,approval_sha256
     current=cur.fetchone()
     if current is None or current["instance_id"]!=identity.instance_id or current["generation"]!=identity.generation:
         raise StaleSelection("application selection changed")
-    check_application_actor(cur,actor,identity.instance_id,identity.generation,identity.conversation_id)
+    check_application_actor(cur,actor,identity.instance_id,identity.generation,identity.conversation_id,
+                            allow_lifecycle_only=change.action in ("DEPART","RETURN"))
     if (change.expected_generation!=identity.generation or
         current["mode"]!=change.expected_mode or current["presence_revision"]!=change.expected_presence_revision):
         raise VersionConflict("lifecycle preview is stale")

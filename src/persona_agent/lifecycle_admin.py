@@ -27,13 +27,13 @@ def _fingerprint(identity,request_id,change):
 
 
 def _identity(cur,token):
-    cur.execute("""SELECT session_id,user_id,instance_id,conversation_id,selection_generation
+    cur.execute("""SELECT session_id,user_id,instance_id,conversation_id,selection_generation,lifecycle_only
                    FROM application_sessions WHERE token_sha256=%s""",(_digest(token),))
     row=cur.fetchone()
     if row is None:
         raise PermissionDenied("invalid application credential")
     return ApplicationIdentity(row["session_id"],row["user_id"],row["instance_id"],
-                               row["conversation_id"],row["selection_generation"])
+                               row["conversation_id"],row["selection_generation"],row["lifecycle_only"])
 
 
 def _selection(cur,identity,*,write=False):
@@ -45,7 +45,8 @@ def _selection(cur,identity,*,write=False):
 
 
 def _live(cur,identity):
-    check_application_actor(cur,identity.actor,identity.instance_id,identity.generation,identity.conversation_id)
+    check_application_actor(cur,identity.actor,identity.instance_id,identity.generation,
+                            identity.conversation_id,allow_lifecycle_only=True)
 
 
 def _selected(identity,current):
@@ -54,8 +55,22 @@ def _selected(identity,current):
         raise StaleSelection("lifecycle requires the selected session generation")
 
 
+def authenticate_lifecycle_session(connection,token):
+    """Check selected scope and live lifecycle authority without a running IPC server."""
+    require_idle(connection)
+    with connection.transaction():
+        with connection.cursor(row_factory=dict_row) as cur:
+            identity=_identity(cur,token)
+            current=_selection(cur,identity)
+            _live(cur,identity)
+            _selected(identity,current)
+            return identity
+
+
 def _validate(cur,identity,current,change):
     _selected(identity,current)
+    if identity.lifecycle_only and change.action=="SWITCH":
+        raise PermissionDenied("lifecycle recovery cannot switch persona")
     if (change.expected_generation!=identity.generation or
             change.expected_presence_revision!=current["presence_revision"] or
             change.expected_mode!=current["mode"]):
@@ -79,8 +94,10 @@ def _validate(cur,identity,current,change):
 def _list(cur,identity,current,request):
     _selected(identity,current)
     cur.execute("""SELECT id,label FROM persona_instances WHERE user_id=%s
+                   AND (NOT %s OR id=%s)
                    AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT %s""",
-                (identity.user_id,request.after_instance,request.after_instance,request.limit+1))
+                (identity.user_id,identity.lifecycle_only,identity.instance_id,
+                 request.after_instance,request.after_instance,request.limit+1))
     rows=cur.fetchall()
     return {"type":"lifecycle_list","instance_id":str(identity.instance_id),
         "generation":identity.generation,"mode":current["mode"],

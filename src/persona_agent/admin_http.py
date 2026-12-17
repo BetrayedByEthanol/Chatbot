@@ -132,6 +132,7 @@ class _Session:
     instance_id: UUID | None = None
     used_probes: set[UUID] = field(default_factory=set, repr=False, compare=False)
     delegates: dict = field(default_factory=dict, repr=False, compare=False)
+    recovery_lock: Lock = field(default_factory=Lock, repr=False, compare=False)
 
 
 class _Sessions:
@@ -181,6 +182,18 @@ class _Sessions:
             self._prune()
             return self._lookup(token,kind)
 
+    def install_application(self,token,source,credential):
+        # A concurrent logout, expiry or relogin must not restore authority
+        # on a different browser handle. Never extend the original lifetime.
+        with self._lock:
+            self._prune()
+            if self._lookup(token) is not source or source.kind!="admin":
+                raise HTTPException(401,"SESSION_REQUIRED")
+            if "application" not in source.delegates:
+                source.delegates["application"]=_Session("application",credential,source.expires,
+                    secrets.token_hex(32),source.instance_id)
+            return source.delegates["application"]
+
     def adopt_successor(self, token, source, credential, instance_id):
         # A concurrent logout/relogin must not restore a removed browser handle.
         # Keep the existing browser lifetime; invalidate all source previews.
@@ -215,7 +228,8 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
                      dashboard_dir: Path | None = None,
                      runtime_controller=None, operator_digest: bytes | None = None,
                      credential_admin=None, configuration_digest: bytes | None = None,
-                     evaluation_controller=None, unified_issuer=None, deployment=None) -> FastAPI:
+                     evaluation_controller=None, unified_issuer=None, deployment=None,
+                     unified_application_issuer=None) -> FastAPI:
     """Trusted host configuration only. Serve on 127.0.0.1, one process, no proxy.
 
     No general issuance routes, CLI parsing or global configuration authority.
@@ -233,7 +247,9 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             or (unified_issuer is not None and (not callable(unified_issuer) or runtime_controller is None
                 or credential_admin is None or instance_id is None
                 or credential_admin.authority.instance_id != instance_id))
-            or (deployment is not None and unified_issuer is None)):
+            or (deployment is not None and unified_issuer is None)
+            or (unified_application_issuer is not None and
+                (unified_issuer is None or not callable(unified_application_issuer)))):
         raise ValueError("invalid trusted admin API configuration")
     host = f"127.0.0.1:{port}"
     origin = f"http://{host}"
@@ -351,7 +367,38 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             raise HTTPException(503, "ADMIN_UNAVAILABLE") from None
 
     def session_for(request, kind):
-        session = sessions.get(request.cookies.get(COOKIE),kind)
+        token=request.cookies.get(COOKIE)
+        try:
+            session=sessions.get(token,kind)
+        except HTTPException as exc:
+            if (exc.status_code!=409 or kind!="application"
+                    or unified_application_issuer is None):
+                raise
+            # A selected Background recovery bearer is never promoted.
+            # Only a separate owner-issued Foreground credential can restore
+            # ordinary controls, on explicit use of an application endpoint.
+            source=sessions.get(token)
+            if source.kind!="admin" or "lifecycle" not in source.delegates:
+                raise
+            with source.recovery_lock:
+                if sessions.get(token) is not source:
+                    raise HTTPException(401,"SESSION_REQUIRED")
+                if "application" in source.delegates:
+                    return sessions.get(token,kind)
+                ttl=int(source.expires-monotonic())
+                if ttl<1:
+                    raise HTTPException(401,"SESSION_REQUIRED")
+                try:
+                    from .lifecycle_admin import authenticate_lifecycle_session
+                    with _connect(dsn) as conn:
+                        identity=authenticate_lifecycle_session(conn,source.delegates["lifecycle"].credential)
+                        if identity.instance_id!=instance_id:
+                            raise PermissionDenied("scope mismatch")
+                    credential=unified_application_issuer(ttl,identity.generation)
+                    authenticate("application",credential)
+                except (PermissionDenied,StaleSelection,ValueError,psycopg.Error,OSError,HTTPException):
+                    raise HTTPException(409,"SCOPED_AUTHORITY_UNAVAILABLE") from None
+                return sessions.install_application(token,source,credential)
         if session.kind != kind:
             raise HTTPException(403, "WRONG_AUTHORITY")
         return session
@@ -400,14 +447,23 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
                 issued=unified_issuer(LOCAL_ADMIN_SECONDS)
                 inspection=issued["inspection"]
                 application=issued.get("application")
+                lifecycle=issued.get("lifecycle",application)
                 authenticate("inspection",inspection)
                 if application is not None:
                     authenticate("application",application)
+                if lifecycle is not None and lifecycle!=application:
+                    from .lifecycle_admin import authenticate_lifecycle_session
+                    with _connect(dsn) as conn:
+                        identity=authenticate_lifecycle_session(conn,lifecycle)
+                        if identity.instance_id!=instance_id or not identity.lifecycle_only:
+                            raise PermissionDenied("invalid recovery scope")
             except Exception:
                 raise HTTPException(503,"SCOPED_AUTHORITY_UNAVAILABLE") from None
             delegates={"operator":"","configuration":"","inspection":inspection}
+            if lifecycle is not None:
+                delegates["lifecycle"]=lifecycle
             if application is not None:
-                delegates.update(application=application,lifecycle=application)
+                delegates["application"]=application
             token=sessions.create("admin","",request.cookies.get(COOKIE),instance_id,credentials=delegates)
             response.set_cookie(COOKIE,token,httponly=True,samesite="strict",path=PREFIX)
             return SessionView(kind="admin",instance_id=instance_id)

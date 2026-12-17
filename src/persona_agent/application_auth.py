@@ -35,6 +35,7 @@ class ApplicationIdentity:
     instance_id:UUID
     conversation_id:UUID
     generation:int
+    lifecycle_only:bool=False
 
     @property
     def actor(self):
@@ -61,6 +62,23 @@ def issue_application_session(connection,actor,instance_id,expected_generation,
     Return the secret only once; operator delivers it over a confidential
     channel. No caller-supplied token, identity claims or capability grants.
     """
+    return _issue_session(connection,actor,instance_id,expected_generation,
+        conversation_id=conversation_id,ttl_seconds=ttl_seconds,lifecycle_only=False)
+
+
+def issue_lifecycle_recovery_session(connection,actor,instance_id,expected_generation,
+                                     *,ttl_seconds=3600):
+    """Trusted provisioning for selected Background presence only.
+
+    The bearer is permanently lifecycle-only, even after Return. It cannot
+    authenticate an application request or switch to another persona.
+    """
+    return _issue_session(connection,actor,instance_id,expected_generation,
+        conversation_id=None,ttl_seconds=ttl_seconds,lifecycle_only=True)
+
+
+def _issue_session(connection,actor,instance_id,expected_generation,*,conversation_id,
+                   ttl_seconds,lifecycle_only):
     require_idle(connection)
     _platform(actor)
     if type(ttl_seconds) is not int or not 1<=ttl_seconds<=86400:
@@ -77,8 +95,9 @@ def issue_application_session(connection,actor,instance_id,expected_generation,
             selected=cur.fetchone()
             if (selected is None or selected["instance_id"]!=instance_id
                     or selected["generation"]!=expected_generation
-                    or selected["mode"]!="FOREGROUND"):
-                raise StaleSelection("session requires selected Foreground persona")
+                    or selected["mode"]!=("BACKGROUND" if lifecycle_only else "FOREGROUND")):
+                raise StaleSelection("session requires selected Background persona" if lifecycle_only
+                                     else "session requires selected Foreground persona")
             cur.execute(
                 "SELECT user_id,instance_id FROM conversations WHERE conversation_id=%s",
                 (conversation_id,),
@@ -89,11 +108,11 @@ def issue_application_session(connection,actor,instance_id,expected_generation,
                 raise PermissionDenied("conversation outside operator-provisioned scope")
             cur.execute(
                 """INSERT INTO application_sessions(session_id,user_id,instance_id,
-                       conversation_id,selection_generation,token_sha256,issued_by,expires_at)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+make_interval(secs=>%s))
+                       conversation_id,selection_generation,token_sha256,issued_by,expires_at,lifecycle_only)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+make_interval(secs=>%s),%s)
                    RETURNING expires_at""",
                 (session_id,actor.user_id,instance_id,conversation_id,expected_generation,
-                 _digest(token),actor.source_id,ttl_seconds),
+                 _digest(token),actor.source_id,ttl_seconds,lifecycle_only),
             )
             expires=cur.fetchone()["expires_at"]
     return ApplicationCredential(session_id,conversation_id,token,expires)
@@ -123,7 +142,7 @@ def revoke_application_session(connection,actor,session_id):
             return True
 
 
-def check_application_actor(cur,actor,instance_id,generation,conversation_id=None):
+def check_application_actor(cur,actor,instance_id,generation,conversation_id=None,*,allow_lifecycle_only=False):
     """Selection lock precedes session lock; revoke waits for short commits.
 
     Called by Conversation and Lifecycle before authoritative writes, never
@@ -134,12 +153,13 @@ def check_application_actor(cur,actor,instance_id,generation,conversation_id=Non
         raise PermissionDenied("invalid application actor")
     cur.execute(
         """SELECT conversation_id,instance_id,selection_generation,
-                  revoked_at,expires_at,clock_timestamp() AS now
+                  revoked_at,expires_at,lifecycle_only,clock_timestamp() AS now
            FROM application_sessions WHERE session_id=%s AND user_id=%s FOR SHARE""",
         (actor.application_session_id,actor.user_id),
     )
     row=cur.fetchone()
     if (row is None or row["revoked_at"] is not None or row["expires_at"]<=row["now"]
+            or (row["lifecycle_only"] and not allow_lifecycle_only)
             or row["instance_id"]!=instance_id or row["selection_generation"]!=generation
             or (conversation_id is not None and row["conversation_id"]!=conversation_id)):
         raise PermissionDenied("application session unavailable")

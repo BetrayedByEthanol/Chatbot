@@ -689,10 +689,16 @@ bearers are held only on the server and never exposed to the browser.
 Login provisions metadata-only inspection and, if the configured
 persona is selected Foreground, a separate application session.
 Presence changes require explicit owner approval; the dashboard never
-automatically selects or activates a persona. A login while Background
-or not selected cannot issue an application bearer, so lifecycle and
-operational commands are unavailable until a trusted foreground
-application path restores selection and the administrator reconnects.
+automatically selects or activates a persona. A login while the configured persona is selected Background instead
+provisions a restricted, generation-bound lifecycle recovery bearer.
+It permits same-persona presence previews, approvals and receipts, not
+ordinary application actions, inspection grants or cross-persona switches.
+Return still requires explicit confirmation. After Return, the next
+application-control request provisions a separate Foreground credential
+within the existing browser session lifetime. The recovery bearer itself
+never becomes an application credential. If another persona is selected,
+neither delegate is issued. Migration 0159 is required before starting
+the updated runtime; run `just migrate-db` with the runtime stopped.
 Cross-persona switches and private inspection grants remain in explicit
 native/manual tooling. No private read/export/capture is granted merely
 by being the local administrator. The dashboard is still loopback-only

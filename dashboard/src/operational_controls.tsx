@@ -62,7 +62,7 @@ export function OperationalControls({session,onDenied}:{session:ApplicationSessi
         // the exact receipt lookup binding; never issue a new approval.
         setNotice("Approval outcome unconfirmed. Read the exact receipt before starting another action.");
       }else if(denied(e)){setNotice("Target or approval not authorized for this session.");}
-      else if(e instanceof RequestError&&e.status===409){setNotice("Owner rejected stale or ineligible work. Read current state before a new preview.");}
+      else if(e instanceof RequestError&&e.status===409){setNotice("Owner rejected stale or ineligible work, or application authority is unavailable. If the persona is Background, return through Persona selection before retrying.");}
       else setNotice("Request unavailable. No new authority inferred.");
     }finally{
       pending.current=false;

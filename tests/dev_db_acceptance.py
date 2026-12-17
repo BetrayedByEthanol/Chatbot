@@ -196,6 +196,35 @@ def test_managed_database_lifecycle(monkeypatch):
                     assert authenticate_application(conn,issued["application"]).user_id==user
                     assert check_inspection_access(conn,issued["inspection"],instance,
                         InspectionAction.READ_METADATA).principal_id==UUID(first["DEV_PRINCIPAL_ID"])
+                # Managed issuer must preserve the Return path on reconnect.
+                from types import SimpleNamespace
+                from persona_agent.application_host import AuthenticatedTextApplication
+                from psycopg.conninfo import make_conninfo
+                from test_phase1_conversation import FakeGateway
+                from test_p35_f6c_authenticated_lifecycle import preview,approve
+                gateway=FakeGateway()
+                launch_env=deployment.env()
+                app=AuthenticatedTextApplication(make_conninfo(launch_env["PERSONA_APPLICATION_DSN"],
+                    passfile=launch_env["PGPASSFILE"]),gateway)
+                original=SimpleNamespace(token=issued["application"])
+                assert approve(app,original,preview(app,original,"DEPART"))["mode"]=="BACKGROUND"
+                restarted=Deployment(managed,tasks.load(managed.profile),{},"run-all")
+                background=restarted.issue(120)
+                assert set(background)=={"inspection","lifecycle"}
+                recovery=SimpleNamespace(token=background["lifecycle"])
+                from persona_agent.runtime import StaleSelection
+                with pytest.raises(StaleSelection):
+                    restarted.issue_application(120,2)
+                assert approve(app,recovery,preview(app,recovery,"RETURN"))["mode"]=="FOREGROUND"
+                with managed.connect() as conn:
+                    with pytest.raises(PermissionDenied):
+                        authenticate_application(conn,recovery.token)
+                with pytest.raises(StaleSelection):
+                    restarted.issue_application(120,1)
+                ordinary=restarted.issue_application(120,2)
+                with managed.connect() as conn:
+                    assert authenticate_application(conn,ordinary).instance_id==instance
+                assert not gateway.calls
                 # Refuse open clients and a live dashboard before publishing intent.
                 with managed.connect() as conn:
                     with pytest.raises(db.DevDBError,match="Other database clients"):

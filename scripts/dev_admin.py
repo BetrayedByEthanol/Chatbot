@@ -83,7 +83,7 @@ class Deployment:
 
     def issue(self,ttl):
         from persona_agent.lifecycle import TrustedPlatformActor
-        from persona_agent.application_auth import issue_application_session
+        from persona_agent.application_auth import issue_application_session,issue_lifecycle_recovery_session
         from persona_agent.inspection import issue_inspection_session,InspectionRole
         from persona_agent.runtime import StaleSelection
         profile=self.profile()
@@ -95,12 +95,31 @@ class Deployment:
                 role=InspectionRole.DEVELOPER,ttl_seconds=ttl)
             result={"inspection":inspection.token}
             selection=conn.execute("SELECT instance_id,generation,mode FROM persona_selection WHERE user_id=%s",(user,)).fetchone()
-            if selection and selection[0]==instance and selection[2]=="FOREGROUND":
+            if selection and selection[0]==instance:
                 try:
-                    result["application"]=issue_application_session(conn,actor,instance,selection[1],ttl_seconds=ttl).token
+                    if selection[2]=="FOREGROUND":
+                        result["application"]=issue_application_session(conn,actor,instance,selection[1],ttl_seconds=ttl).token
+                    elif selection[2]=="BACKGROUND":
+                        result["lifecycle"]=issue_lifecycle_recovery_session(conn,actor,instance,selection[1],ttl_seconds=ttl).token
                 except StaleSelection:
                     pass
             return result
+
+    def issue_application(self,ttl,expected_generation):
+        """Only for an already authenticated administrator's missing application delegate."""
+        from persona_agent.lifecycle import TrustedPlatformActor
+        from persona_agent.application_auth import issue_application_session
+        from persona_agent.runtime import StaleSelection
+        profile=self.profile()
+        env=self.env()
+        with self.managed.connect() as conn:
+            user,instance,principal=dev_sessions._scope(conn,self.managed,profile,env)
+            selection=conn.execute("SELECT instance_id,generation,mode FROM persona_selection WHERE user_id=%s",(user,)).fetchone()
+            if (selection is None or selection[0]!=instance or selection[1]!=expected_generation
+                    or selection[2]!="FOREGROUND"):
+                raise StaleSelection("application session requires selected Foreground persona")
+            actor=TrustedPlatformActor(user_id=user,source_id=f"managed-dashboard:{principal}")
+            return issue_application_session(conn,actor,instance,expected_generation,ttl_seconds=ttl).token
 
 
 def main():
@@ -124,7 +143,7 @@ def main():
                 start_runtime=action=="run-all",open_browser=True,env=env,terminal=sys.stderr,
                 enable_local_models=action!="start-admin-ui-config",enable_credentials=action=="start-admin-ui-config",
                 enable_evaluation=True,unified_issuer=deployment.issue,deployment=deployment,
-                environment_loader=deployment.env)
+                unified_application_issuer=deployment.issue_application,environment_loader=deployment.env)
     except (ValueError,OSError,LocalUnavailable,dev_sessions.SessionError):
         print("Managed dashboard unavailable; check database, private profile, reset status and existing dashboard.",file=sys.stderr)
         return 4
