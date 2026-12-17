@@ -15,7 +15,7 @@ from .local_transport import LocalUnavailable
 
 
 def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, terminal,
-           enable_credentials=False, enable_evaluation=False):
+           enable_credentials=False, enable_evaluation=False, enable_local_models=False):
     """Trusted local terminal only; no secrets in argv, browser URL or child env."""
     if not terminal.isatty():
         raise LocalUnavailable("dashboard launcher requires an interactive trusted terminal")
@@ -34,11 +34,14 @@ def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, 
     credential_admin = None
     configuration_bootstrap = None
     configuration_digest = None
-    if enable_credentials:
+    if enable_credentials and enable_local_models:
+        raise ValueError("choose one configuration mode")
+    if enable_credentials or enable_local_models:
         from .admin_credentials import CredentialAdmin
         from .credential_backend import CredentialUnavailable
         try:
-            credential_admin = CredentialAdmin.from_env(env)
+            credential_admin = (CredentialAdmin.from_env(env,local_models_only=True)
+                                if enable_local_models else CredentialAdmin.from_env(env))
         except (ValueError, KeyError, CredentialUnavailable):
             raise LocalUnavailable("trusted credential administration is not configured") from None
         configuration_bootstrap = secrets.token_urlsafe(32)
@@ -71,6 +74,8 @@ def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, 
         if configuration_bootstrap is not None:
             print("Local configuration credential (model registry, credentials and budgets):", file=terminal)
             print(configuration_bootstrap, file=terminal, flush=True)
+            if enable_local_models:
+                print("Local model configuration only; API key storage and cloud resolution disabled.",file=terminal,flush=True)
         del configuration_bootstrap
         if start_runtime:
             result = controller.execute("start")
@@ -106,6 +111,8 @@ def main(argv=None):
         help="explicitly start or connect to the existing supervisor before serving")
     parser.add_argument("--enable-credentials", action="store_true",
         help="enable separate model configuration authority using trusted PERSONA_ADMIN_* settings")
+    parser.add_argument("--enable-local-models",action="store_true",
+        help="enable separate model configuration without protected credential backend")
     parser.add_argument("--enable-evaluation", action="store_true",
         help="enable explicit offline synthetic tests using local Docker and Ollama; runtime must be stopped")
     parser.add_argument("--no-browser", action="store_true")
@@ -114,7 +121,8 @@ def main(argv=None):
         return launch(directory=args.runtime_dir, dashboard_dir=args.dashboard_dir,
             port=args.port, start_runtime=args.start_runtime, open_browser=not args.no_browser,
             env=os.environ, terminal=sys.stderr, enable_credentials=args.enable_credentials,
-            **({"enable_evaluation": True} if args.enable_evaluation else {}))
+            **({"enable_evaluation": True} if args.enable_evaluation else {}),
+            **({"enable_local_models": True} if args.enable_local_models else {}))
     except (OSError, ValueError, LocalUnavailable, ImportError):
         print("Dashboard unavailable. Check Linux runtime directory, local port, "
               "trusted configuration, built assets and admin-web dependency.", file=sys.stderr)

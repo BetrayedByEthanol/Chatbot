@@ -95,6 +95,18 @@ class SecretServiceBackend:
         return status if status in ("DELETED", "MISSING", "LOCKED", "CONFLICT", "UNAVAILABLE", "UNKNOWN") else "UNKNOWN"
 
 
+class DisabledCredentialBackend:
+    """Configuration-only facade: never resolves, stores or deletes secrets."""
+    def resolve(self,user_id,ref):
+        raise CredentialUnavailable("protected credential backend disabled")
+    def check(self,user_id,ref):
+        return "UNAVAILABLE"
+    def store(self,user_id,ref,secret):
+        return "UNAVAILABLE"
+    def delete(self,user_id,ref):
+        return "UNAVAILABLE"
+
+
 def configured_backend(env=None) -> CredentialBackend:
     source = os.environ if env is None else env
     if source.get(BACKEND_ENV) == "secret-service":

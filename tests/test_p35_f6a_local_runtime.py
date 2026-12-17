@@ -171,7 +171,7 @@ def test_chat_preserves_uncertain_message_key_and_requires_delivery_confirmation
     def confirm(prompt):
         confirmations.append(prompt)
         return False
-    chat=ChatClient(send,output.append,confirm)
+    chat=ChatClient(send,output.append,confirm,manual_ack=True)
     assert chat.execute("Hello")
     assert chat.execute("Do not supersede")
     assert len(sent)==1
@@ -195,7 +195,7 @@ def test_chat_ack_only_after_successful_display():
             return {"type":"reply","text":"Hi","response_id":response_id,"delivery_status":"GENERATED"}
         assert any("Persona: Hi" in s for s in output)
         return {"type":"ack"}
-    chat=ChatClient(send,output.append,lambda _:True)
+    chat=ChatClient(send,output.append,lambda _:pytest.fail("unexpected manual confirmation"))
     chat.execute("Hi")
     assert sent[1]=={"action":"ack","response_id":response_id}
 
@@ -290,3 +290,51 @@ def test_service_environment_does_not_inherit_client_bearers():
             "PERSONA_APPLICATION_DSN":"operator-db"}
     assert service_environment(source)=={"PERSONA_APPLICATION_DSN":"operator-db"}
     assert len(source)==3
+
+def test_auto_ack_flush_failure_and_uncertain_ack_recovery():
+    response_id=str(uuid4())
+    sent=[]
+    output=[]
+    def send(request):
+        sent.append(dict(request))
+        if request["action"]=="message":
+            return {"type":"reply","text":"Hi","response_id":response_id,"delivery_status":"GENERATED"}
+        if request["action"]=="ack":
+            raise TimeoutError("ack outcome uncertain")
+        raise AssertionError(request)
+    def failed_display(text):
+        if text.startswith("Persona:"):
+            raise OSError("flush failed")
+        output.append(text)
+    chat=ChatClient(send,failed_display,lambda _:pytest.fail("unexpected confirmation"))
+    chat.execute("Hi")
+    assert [r["action"] for r in sent]==["message"]
+    chat=ChatClient(send,output.append,lambda _:pytest.fail("unexpected confirmation"))
+    chat.execute("Hi")
+    assert sent[-1]=={"action":"ack","response_id":response_id}
+    assert "Delivery acknowledgment uncertain" in "".join(output)
+    assert response_id in "".join(output)
+    assert chat.pending_message is None
+
+
+def test_auto_ack_does_not_repeat_ack_for_already_delivered_response():
+    output=[]
+    sent=[]
+    def send(request):
+        sent.append(request)
+        return {"type":"reply","text":"Hi","response_id":str(uuid4()),"delivery_status":"DELIVERED"}
+    chat=ChatClient(send,output.append,lambda _:pytest.fail("unexpected confirmation"))
+    chat.execute("Hi")
+    assert len(sent)==1 and output==["Persona: Hi\n"]
+
+
+def test_legacy_startup_validates_only_configured_workloads():
+    base={"PERSONA_APPLICATION_DSN":"secret","PERSONA_APPLICATION_MODEL":"qwen3.5:9b",
+          "PERSONA_LOCAL_WORKERS":"text,summary","PERSONA_CONVERSATION_TIMEOUT_SECONDS":"90",
+          "PERSONA_SUMMARY_THINKING":"off","PERSONA_COGNITION_THINKING":"invalid"}
+    assert not Settings.from_env(base).registry
+    for changes in ({"PERSONA_CONVERSATION_TIMEOUT_SECONDS":"301"},{"PERSONA_SUMMARY_THINKING":"invalid"}):
+        with pytest.raises(LocalUnavailable):
+            Settings.from_env({**base,**changes})
+    assert Settings.from_env({**base,"PERSONA_MODEL_ROUTING":"registry",
+                             "PERSONA_SUMMARY_THINKING":"invalid"}).registry

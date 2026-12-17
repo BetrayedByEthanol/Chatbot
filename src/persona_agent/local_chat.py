@@ -18,12 +18,13 @@ def safe_text(value):
 
 
 class ChatClient:
-    def __init__(self,send,write,confirm,*,adopt_successor=None):
+    def __init__(self,send,write,confirm,*,adopt_successor=None,manual_ack=False):
         from .local_admin_core import LifecycleClient
         self.send=send
         self.write=write
         self.confirm=confirm
         self.pending_message=None
+        self.manual_ack=manual_ack
         self.adopt_successor=adopt_successor
         self.lifecycle=LifecycleClient(send)
 
@@ -97,11 +98,19 @@ class ChatClient:
         if result.get("type")=="reply":
             self.write("Persona: "+safe_text(result["text"])+"\n")
             if result.get("delivery_status")=="GENERATED":
-                # Display succeeded; confirmation is separate from network
-                # receipt, playback, presence and automatic acknowledgement.
-                if self.confirm("Acknowledge this displayed response? [y/N] "):
-                    ack=self.send({"action":"ack","response_id":result["response_id"]})
-                    self.write(safe_text(json.dumps(ack))+"\n")
+                # The writer must return only after successful display/flush.
+                # This is delivery evidence, not proof the human read it.
+                if not self.manual_ack or self.confirm("Acknowledge this displayed response? [y/N] "):
+                    response_id=result["response_id"]
+                    try:
+                        ack=self.send({"action":"ack","response_id":response_id})
+                    except (OSError,ValueError,LocalUnavailable):
+                        self.write("Delivery acknowledgment uncertain. Use /ack "+safe_text(response_id)+" to recover.\n")
+                        return
+                    if self.manual_ack or ack.get("type")!="ack":
+                        self.write(safe_text(json.dumps(ack))+"\n")
+                    if ack.get("type")!="ack":
+                        self.write("Delivery not confirmed. Use /ack "+safe_text(response_id)+" to recover.\n")
             return
         self.write(safe_text(json.dumps(result,ensure_ascii=False,indent=2))+"\n")
 
@@ -170,6 +179,7 @@ class ChatClient:
 def main(argv=None):
     parser=argparse.ArgumentParser(description="Authenticated local persona conversation")
     parser.add_argument("--runtime-dir")
+    parser.add_argument("--manual-ack",action="store_true",help="explicit delivery confirmation for diagnostic testing")
     args=parser.parse_args(argv)
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         sys.stderr.write("Chat requires a private interactive terminal.\n")
@@ -191,7 +201,7 @@ def main(argv=None):
         def adopt(credential):
             nonlocal token
             token=credential.token
-        client=ChatClient(send,write,confirm,adopt_successor=adopt)
+        client=ChatClient(send,write,confirm,adopt_successor=adopt,manual_ack=args.manual_ack)
         write("Local persona chat. /help for commands; /quit closes only this client.\n")
         while client.execute(input("You: ")):
             pass

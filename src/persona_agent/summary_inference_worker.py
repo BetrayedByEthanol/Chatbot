@@ -11,7 +11,6 @@ import threading
 import psycopg
 
 from .conversation_contracts import ModelUnavailable
-from .model_gateway import OllamaChatGateway
 from .runtime_model_routing import configured_gateway,registry_mode_enabled
 from .operation_contracts import StaleOperation
 from .operation_control import fail_operation, reap_stale_operations
@@ -55,7 +54,7 @@ def run_summary_inference_worker(
 ) -> None:
     if not 0.1 <= poll_seconds <= 30:
         raise ValueError("poll_seconds must be 0.1..30")
-    gateway=configured_gateway(model,registry=True) if registry_mode_enabled() else OllamaChatGateway(model=model)
+    gateway=configured_gateway(model,legacy_workload="SUMMARY")
     stopping=stop or threading.Event()
     with configured_worker_diagnostics(dsn) as diagnostics:
         while not stopping.is_set():

@@ -563,8 +563,13 @@ def test_standalone_worker_reaps_expired_operation_claims(dsn,monkeypatch,alread
         lambda *args,**kwargs: auto_module.CognitiveTick(0,0,0,0,0,0),
     )
     call_count=[]
+    # Patch the transport at its current construction boundary, leaving the
+    # actual workload-specific gateway factory and settings path exercised.
+    monkeypatch.setenv("PERSONA_MODEL_ROUTING","legacy")
+    monkeypatch.setenv("PERSONA_COGNITION_TIMEOUT_SECONDS","75")
+    monkeypatch.setenv("PERSONA_COGNITION_THINKING","off")
     monkeypatch.setattr(
-        auto_module,"OllamaChatGateway",
+        "persona_agent.model_gateway.OllamaChatGateway",
         lambda **kw: call_count.append(kw) or object(),
     )
     auto_module.run_cognitive_worker(
@@ -572,7 +577,7 @@ def test_standalone_worker_reaps_expired_operation_claims(dsn,monkeypatch,alread
         stop=stopping,poll_seconds=0.1,
     )
     assert observed==["RETRY_WAIT"]
-    assert len(call_count)==1
+    assert call_count==[{"model":"fake-recovery","timeout_seconds":75,"thinking":False}]
     with psycopg.connect(dsn,autocommit=True) as conn:
         assert conn.execute(
             """SELECT count(*) FROM operation_resource_reservations

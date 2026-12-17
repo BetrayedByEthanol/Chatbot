@@ -49,6 +49,15 @@ class Settings:
         workers=tuple(env.get("PERSONA_LOCAL_WORKERS",",".join(CORE_WORKERS)).split(","))
         if not workers or len(set(workers))!=len(workers) or any(w not in WORKERS for w in workers):
             raise LocalUnavailable("invalid worker selection")
+        if mode=="legacy":
+            from .legacy_inference import legacy_inference_settings
+            for workload,role in (("CONVERSATION",None),("SUMMARY","summary"),
+                                  ("COGNITIVE_REFLECTION","cognition"),("GOAL_EVALUATION","goal-evaluation")):
+                if role is None or role in workers:
+                    try:
+                        legacy_inference_settings(workload,env)
+                    except ValueError:
+                        raise LocalUnavailable("invalid legacy inference configuration") from None
         return cls(dsn,model,mode=="registry",workers)
 
 
@@ -473,7 +482,7 @@ def serve(directory,settings):
         dependencies=check_dependencies(settings)
         if not _ready(dependencies):
             return 4
-        gateway=configured_gateway(settings.model,registry=settings.registry)
+        gateway=configured_gateway(settings.model,registry=settings.registry,legacy_workload="CONVERSATION")
         buffer=DiagnosticBuffer(minimum_level=Severity[os.environ.get("PERSONA_DIAGNOSTIC_LEVEL","INFO").upper()])
         app=AuthenticatedTextApplication(settings.dsn,gateway,diagnostics=buffer)
         with ExitStack() as stack:
@@ -521,6 +530,7 @@ def main(argv=None):
             cmd.add_argument("--force",action="store_true",help="explicit crash-style stop; durable recovery on restart")
         if action=="open":
             cmd.add_argument("client",choices=("chat","admin"))
+            cmd.add_argument("--manual-ack",action="store_true",help="chat delivery testing only")
     args=parser.parse_args(argv)
     try:
         directory=runtime_directory(args.runtime_dir,create=args.action in ("start","restart","_serve","doctor"))
@@ -528,10 +538,12 @@ def main(argv=None):
             return serve(directory,Settings.from_env(os.environ))
         if args.action=="open":
             if args.client=="admin":
+                if args.manual_ack:
+                    raise LocalUnavailable("manual ACK is a chat option")
                 from .local_admin_ui import main as admin
                 return admin(["--runtime-dir",str(directory)])
             from .local_chat import main as chat
-            return chat(["--runtime-dir",str(directory)])
+            return chat(["--runtime-dir",str(directory)]+(["--manual-ack"] if args.manual_ack else []))
         if args.action=="doctor":
             report=check_dependencies(Settings.from_env(os.environ))
             print(json.dumps(report,indent=2))

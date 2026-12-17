@@ -30,6 +30,7 @@ COMMANDS = {
     "run-all": ("persona-admin-web", "--start-runtime", "--enable-evaluation"),
     "start-admin-ui-config": (
         "persona-admin-web", "--enable-credentials", "--enable-evaluation"),
+    "start-model-admin": ("persona-admin-web", "--enable-local-models", "--enable-evaluation"),
     "start-native-admin": ("persona-admin-ui",),
     "chat": ("persona-local", "open", "chat"),
     "logs": ("persona", "debug", "--follow", "--level", "debug"),
@@ -207,7 +208,7 @@ def environment(profile: dict[str, str], ambient: dict[str, str], action: str) -
         if key.startswith(("PERSONA_ADMIN_", "PERSONA_SESSION_ISSUER_",
                            "PERSONA_ROLE_", "PERSONA_MODEL_ADMIN_", "PERSONA_GLOBAL_HEALTH_")):
             del env[key]
-    if action in ("start-native-admin", "start-admin-ui-config"):
+    if action in ("start-native-admin", "start-admin-ui-config", "start-model-admin"):
         env.update(
             PERSONA_ADMIN_DSN=dsn, PERSONA_ADMIN_USER_ID=p["DEV_USER_ID"],
             PERSONA_ADMIN_INSTANCE_ID=p["DEV_INSTANCE_ID"],
@@ -221,6 +222,12 @@ def environment(profile: dict[str, str], ambient: dict[str, str], action: str) -
         )
     if action == "start-admin-ui-config":
         env["PERSONA_CREDENTIAL_BACKEND"] = "secret-service"
+    # Provisional local development defaults; direct clients and registry
+    # routing retain their original semantics. Explicit environment wins.
+    if p["DEV_ROUTING"] == "legacy":
+        env.setdefault("PERSONA_CONVERSATION_TIMEOUT_SECONDS", "90")
+        if p["DEV_MODEL"].startswith("qwen3.5:"):
+            env.setdefault("PERSONA_CONVERSATION_THINKING", "off")
     # Preserve OS/session, existing bearer prompts/explicit client secrets,
     # worker overrides and restore quarantine; do not make cloud calls here.
     return env
