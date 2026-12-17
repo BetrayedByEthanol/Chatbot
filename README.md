@@ -68,12 +68,14 @@ three database commands and use
 
 Use `just chat` and `just logs` in separate terminals, `just status` for
 runtime status and `just stop-app` for graceful shutdown. Text chat automatically
-acknowledges displayed replies. `just start-model-admin` opens registry and
-budget configuration without an API-key keyring. Its Overview shows running
-model bindings, installed Ollama tags and registry workload assignments;
-profiles support persistent timeout and thinking overrides. Use registry
-routing to apply these settings to live inference; `just start-admin-ui-config`
-is still required for protected API credentials. Development legacy chat uses
+acknowledges displayed replies. For managed development, `just run-all`
+opens a unified dashboard with one local administrator credential for
+runtime, model settings, metadata inspection, scoped persona controls
+and evaluation. Model registry Overview supports direct workload assignments,
+saved routing mode and deliberate runtime restart. No separate provider
+or profile setup is required for a new local assignment. Protected API
+credential changes still require `just start-admin-ui-config` and an
+unlocked Secret Service backend. Development legacy chat uses
 a 90-second timeout and disables thinking by default for qwen3.5 tags; see
 the quickstart for overrides and restart requirements. `just run-app`
 starts the detached runtime only; `just start-admin-ui` opens the dashboard
@@ -83,7 +85,13 @@ sessions renew at launch after expiry; revoked or lost sessions require
 explicit `just recover-local-session`. `just db-status` reports managed
 database/migration state; `just stop-db`
 stops the database only after the runtime and DB clients are stopped.
-The persistent volume is retained. `just --list` lists all shortcuts.
+The persistent volume is retained. To permanently reset only the managed
+synthetic database, close its dashboard and clients, run `just stop-app`,
+then `just reset-db` and type the requested confirmation. This recreates
+the schema and initial persona with fresh IDs, preserving the database
+password, volume, persona label and selected legacy model tag. All
+database state is lost; external credentials and backups are not erased.
+`just --list` lists all shortcuts.
 The wizard stores only local
 non-secret configuration in a private ignored file; database and client
 credentials use existing confidential mechanisms. See the

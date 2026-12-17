@@ -38,6 +38,7 @@ from persona_agent.diagnostics import (
 from persona_agent.inspection import revoke_inspection_session
 from persona_agent.inspection_consent import revoke_inspection_consent
 from persona_agent.memory import admit_memory
+from persona_agent.local_transport import control
 from test_mvp07a_application import provision
 from test_p35_f1_inspection import operator
 from test_p35_f2a_developer_cli import credential
@@ -50,7 +51,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOGIN = "Connect to local administration"
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def browser_dsn():
     assert os.environ.get("ADM_ACCEPTANCE_DISPOSABLE") == "1", (
         "explicit disposable acceptance environment required"
@@ -147,12 +148,23 @@ def test_integrated_dashboard(browser_dsn, tmp_path, monkeypatch):
         return FakeHTTPResponse(b'{"models":[{"model":"qwen3.5:9b","size":6600000000}]}')
     monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",tags)
     running = Running(runtime.directory, owner, diagnostics=buffer,settings=Settings.from_env({
-        "PERSONA_APPLICATION_DSN":dsn,"PERSONA_APPLICATION_MODEL":"test",
+        "PERSONA_APPLICATION_DSN":dsn,"PERSONA_APPLICATION_MODEL":"qwen3.5:9b",
         "PERSONA_LOCAL_WORKERS":"text","PERSONA_CONVERSATION_TIMEOUT_SECONDS":"90",
         "PERSONA_CONVERSATION_THINKING":"off"}))
     server = None
     thread = None
     try:
+        # Prove the fixture exposes real startup settings before testing
+        # the HTTP projection and the browser. The discovered catalog is
+        # not evidence of the model used by the running supervisor.
+        report = control(runtime.directory, "model-settings")
+        assert report["state"] == "RUNNING"
+        assert report["settings"]["routing"] == "legacy"
+        conversation_binding = next(row for row in report["settings"]["bindings"]
+                                    if row["role"] == "conversation")
+        assert conversation_binding["model"] == "qwen3.5:9b"
+        assert conversation_binding["timeout_seconds"] == 90
+        assert conversation_binding["thinking"] == "off"
         # Bind the actual socket before serving; no externally accessible host.
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", 0))
@@ -218,13 +230,49 @@ def test_integrated_dashboard(browser_dsn, tmp_path, monkeypatch):
                     disconnect(page, base)
 
                     # Configuration authority, actual registry/credential/budget owners.
-                    browser_login(page, "configuration", config_token, "Model registry")
+                    with page.expect_response(response_for("/models/runtime", "GET")) as runtime_report, \
+                            page.expect_response(response_for("/models/installed", "POST")) as catalog:
+                        browser_login(page, "configuration", config_token, "Model registry")
+                    assert runtime_report.value.status == 200
+                    assert runtime_report.value.json() == report, "HTTP startup model projection differs from supervisor"
+                    assert catalog.value.status == 200
+                    discovered = catalog.value.json()
+                    assert discovered["status"] == "AVAILABLE"
+                    assert discovered["models"] == [{"model": "qwen3.5:9b", "size_bytes": 6600000000}]
                     expect(page.get_by_text("revision 0", exact=False).first).to_be_visible(timeout=15_000)
                     assert page.request.get(base + PREFIX + "/runtime/status").status == 403
                     expect(page.get_by_role("heading",name="Running model configuration",exact=True)).to_be_visible()
-                    expect(page.get_by_text("90s · thinking off",exact=False)).to_be_visible(timeout=15_000)
-                    expect(page.get_by_role("cell",name="qwen3.5:9b",exact=True)).to_be_visible(timeout=15_000)
+                    running_table = page.get_by_role("table", name="Running model configuration", exact=True)
+                    expect(running_table).to_be_visible(timeout=15_000)
+                    for name in ("Model", "Timeout (seconds)", "Thinking"):
+                        expect(running_table.get_by_role("columnheader", name=name, exact=True)).to_be_visible()
+                    conversation_row = running_table.get_by_role("row").filter(has_text="CONVERSATION")
+                    expect(conversation_row).to_have_count(1)
+                    for value in ("qwen3.5:9b", "90", "off"):
+                        expect(conversation_row.get_by_role("cell", name=value, exact=True)).to_be_visible()
                     expect(page.get_by_text("Legacy routing is running.",exact=False)).to_be_visible()
+                    # Fresh registry: a direct save creates provider, dedicated
+                    # profile and policy together, without visiting advanced editors.
+                    installed = page.get_by_role("combobox", name="Installed model for CONVERSATION", exact=True)
+                    expect(installed).to_be_visible()
+                    expect(installed.locator('option[value="qwen3.5:9b"]')).to_have_count(1)
+                    installed.select_option("qwen3.5:9b")
+                    expect(installed).to_have_value("qwen3.5:9b")
+                    # Select the direct assignment row rather than the ancestor overview panel.
+                    row=page.get_by_role("heading",name="CONVERSATION",exact=True).locator("..")
+                    expect(row.get_by_label("Exact model tag", exact=True)).to_have_value("qwen3.5:9b")
+                    with page.expect_response(response_for("/models/preview", "POST")) as prepared:
+                        row.get_by_role("button",name="Save assignment (review)",exact=True).click()
+                    assert prepared.value.status == 200
+                    assert prepared.value.json()["plan"]["edit"]["model"] == "qwen3.5:9b"
+                    expect(page.get_by_role("heading",name="Exact edit preview",exact=True)).to_be_visible()
+                    with page.expect_response(response_for("/models/apply","POST")) as applied:
+                        button(page,"Confirm edit").click()
+                    assert applied.value.status==200
+                    expect(page.get_by_text("Registry revision committed.",exact=True)).to_be_visible()
+                    saved_registry=page.request.get(base+PREFIX+"/models").json()["spec"]
+                    assert len(saved_registry["providers"])==len(saved_registry["profiles"])==len(saved_registry["policies"])==1
+                    assert saved_registry["profiles"][0]["model"]=="qwen3.5:9b"
                     navigate(page, "Model credentials", "Protected model credentials", "/credentials")
                     expect(page.get_by_text("No registered cloud credential references.", exact=False)).to_be_visible()
                     navigate(page, "Budgets & usage", "Resource budgets & model usage", "/budgets")
@@ -321,4 +369,142 @@ def test_integrated_dashboard(browser_dsn, tmp_path, monkeypatch):
             server.should_exit = True
         if thread is not None:
             thread.join(timeout=10)
+        running.close()
+
+
+def test_integrated_unified_dashboard(browser_dsn,tmp_path,monkeypatch):
+    dsn=browser_dsn
+    uid,iid=seed(dsn)
+    from persona_agent.application_auth import issue_application_session,issue_lifecycle_recovery_session
+    from persona_agent.lifecycle import TrustedPlatformActor
+    platform=TrustedPlatformActor(user_id=uid,source_id="test.dashboard-recovery")
+    inspection=credential(dsn,uid,iid)
+    config=CredentialAdmin(dsn=dsn,authority=LocalConfigurationAuthority(uid,iid,uuid4()),backend=MemoryCredentials())
+    runtime=RuntimeController(tmp_path/"u",env={})
+    token=secrets.token_urlsafe(32)
+    issuance=[]
+    application_issuance=[]
+    issued_recovery=[]
+    def issue(ttl):
+        issuance.append(ttl)
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            generation,mode=conn.execute("SELECT generation,mode FROM persona_selection WHERE user_id=%s",(uid,)).fetchone()
+            if mode=="BACKGROUND":
+                recovery=issue_lifecycle_recovery_session(conn,platform,iid,generation,ttl_seconds=ttl)
+                issued_recovery.append(recovery)
+                return {"inspection":inspection.token,"lifecycle":recovery.token}
+            application=issue_application_session(conn,platform,iid,generation,ttl_seconds=ttl)
+            return {"inspection":inspection.token,"application":application.token}
+    def issue_application(ttl,generation):
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            application=issue_application_session(conn,platform,iid,generation,ttl_seconds=ttl)
+            application_issuance.append(application)
+            return application.token
+    from persona_agent.admin_deployment import RoutingView
+    class Deployment:
+        def view(self):
+            return RoutingView(routing="legacy",model="test",revision="0"*64)
+    from test_phase1_model_gateway import FakeHTTPResponse
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",
+        lambda *args,**kwargs:FakeHTTPResponse(b'{"models":[{"model":"test","size":100}]}'))
+    gateway=FakeGateway()
+    running=Running(runtime.directory,AuthenticatedTextApplication(dsn,gateway))
+    server=thread=None
+    try:
+        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1",0));listener.listen(32)
+            port=listener.getsockname()[1]
+            base=f"http://127.0.0.1:{port}"
+            api=create_admin_api(dsn=dsn,directory=runtime.directory,instance_id=iid,
+                port=port,dashboard_dir=ROOT/"dashboard"/"dist",runtime_controller=runtime,
+                operator_digest=hashlib.sha256(token.encode()).digest(),
+                credential_admin=config,configuration_digest=hashlib.sha256(b"separate-unused").digest(),
+                unified_issuer=issue,deployment=Deployment(),unified_application_issuer=issue_application)
+            server=uvicorn.Server(uvicorn.Config(api,host="127.0.0.1",port=port,
+                workers=1,proxy_headers=False,access_log=False,log_level="warning",
+                timeout_graceful_shutdown=5))
+            thread=Thread(target=server.run,kwargs={"sockets":[listener]},daemon=True)
+            thread.start()
+            until=monotonic()+10
+            while not server.started and thread.is_alive() and monotonic()<until:
+                sleep(.025)
+            assert server.started
+            with sync_playwright() as pw:
+                browser=pw.chromium.launch(headless=True)
+                context=browser.new_context()
+                try:
+                    page=context.new_page()
+                    page.goto(base)
+                    expect(page.get_by_text("Use the single local administrator credential",exact=False)).to_be_visible(timeout=15_000)
+                    assert page.get_by_label("Authority",exact=True).count()==0
+                    page.get_by_label("Credential",exact=True).fill(token)
+                    with page.expect_response(response_for("/session","POST")) as logged:
+                        button(page,"Connect").click()
+                    assert logged.value.status==200 and issuance==[28800]
+                    assert logged.value.json()=={"kind":"admin","instance_id":str(iid)}
+                    expect(heading(page,"Runtime management")).to_be_visible()
+                    nav=page.get_by_role("navigation",name="Dashboard pages")
+                    for label in ("Model registry","Model credentials","Budgets & usage","Live diagnostics",
+                                  "Behavioral testing","Persona selection","Operational controls","Instance overview"):
+                        expect(nav.get_by_role("button",name=label,exact=True)).to_be_visible()
+                    navigate(page,"Model registry","Model registry","/models")
+                    expect(page.get_by_role("heading",name="Deployment routing",exact=True)).to_be_visible(timeout=15_000)
+                    expect(page.get_by_text("Saved: legacy",exact=False)).to_be_visible()
+                    navigate(page,"Instance overview","Instance overview","/instances/"+str(iid))
+                    expect(page.get_by_text("FOREGROUND",exact=True).first).to_be_visible(timeout=15_000)
+                    navigate(page,"Persona selection","Persona selection & presence","/lifecycle/list","POST")
+                    expect(button(page,"Preview departure")).to_be_enabled(timeout=15_000)
+                    assert button(page,"Preview switch").count()==0
+                    # Reconnect after confirmed departure. The new browser
+                    # session has only a permanently restricted recovery bearer.
+                    button(page,"Preview departure").click()
+                    with page.expect_response(response_for("/lifecycle/approve","POST")) as departed:
+                        button(page,"Confirm depart").click()
+                    assert departed.value.status==200
+                    assert departed.value.json()["receipt"]["mode"]=="BACKGROUND"
+                    expect(button(page,"Preview return")).to_be_enabled()
+                    button(page,"Disconnect").click()
+                    expect(heading(page,LOGIN)).to_be_visible()
+                    page.get_by_label("Credential",exact=True).fill(token)
+                    with page.expect_response(response_for("/session","POST")) as reconnected:
+                        button(page,"Connect").click()
+                    assert reconnected.value.status==200 and len(issued_recovery)==1
+                    assert issued_recovery[0].token not in reconnected.value.text()
+                    navigate(page,"Persona selection","Persona selection & presence","/lifecycle/list","POST")
+                    expect(button(page,"Preview return")).to_be_enabled(timeout=15_000)
+                    denied=page.request.post(base+PREFIX+"/rename/preview",headers={"Origin":base},
+                        data={"request_id":str(uuid4()),"change":{"action":"RENAME_PERSONA",
+                            "target_id":str(iid),"expected_version":1,"new_label":"Denied"}})
+                    assert denied.status==409 and not application_issuance
+                    button(page,"Preview return").click()
+                    with page.expect_response(response_for("/lifecycle/approve","POST")) as returned:
+                        button(page,"Confirm return").click()
+                    assert returned.value.status==200 and returned.value.json()["receipt"]["mode"]=="FOREGROUND"
+                    expect(button(page,"Preview departure")).to_be_enabled(timeout=15_000)
+                    # Explicit application request after Return acquires a
+                    # different Foreground credential without another login.
+                    allowed=page.request.post(base+PREFIX+"/rename/preview",headers={"Origin":base},
+                        data={"request_id":str(uuid4()),"change":{"action":"RENAME_PERSONA",
+                            "target_id":str(iid),"expected_version":1,"new_label":"Preview only"}})
+                    assert allowed.status==200 and len(application_issuance)==1
+                    assert application_issuance[0].token!=issued_recovery[0].token
+                    assert application_issuance[0].token not in allowed.text()
+                    assert page.request.get(base+PREFIX+"/session").json()["kind"]=="admin"
+                    nav.get_by_role("button",name="Operational controls",exact=True).click()
+                    expect(heading(page,"Operational controls")).to_be_visible()
+                    assert page.request.get(base+PREFIX+"/session").json()["kind"]=="admin"
+                    assert issuance==[28800,28800]
+                    assert page.evaluate("localStorage.length + sessionStorage.length")==0
+                    button(page,"Disconnect").click()
+                    expect(heading(page,LOGIN)).to_be_visible()
+                    assert page.request.get(base+PREFIX+"/models").status==401
+                finally:
+                    context.close();browser.close()
+            assert not gateway.calls
+            server.should_exit=True
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+    finally:
+        if server is not None:server.should_exit=True
+        if thread is not None:thread.join(timeout=10)
         running.close()

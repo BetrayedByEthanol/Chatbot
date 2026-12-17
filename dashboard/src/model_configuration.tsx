@@ -5,7 +5,7 @@ import type { Inventory, Scopes, Edit, Preview, Receipt, RouteInput, RoutePlan, 
 import { ProviderEditor, ProfileEditor, PolicyEditor, RestrictionEditor, ScopeSelect } from "./model_editors";
 import { ModelOverview } from "./model_overview";
 
-export function ModelConfiguration({instanceId,onDenied}: {instanceId:string; onDenied:()=>void}) {
+export function ModelConfiguration({instanceId,onDenied,unified=false}: {instanceId:string; onDenied:()=>void;unified?:boolean}) {
   const [inventory,setInventory]=useState<Inventory|null>(null);
   const [scopes,setScopes]=useState<Scopes|null>(null);
   const [preview,setPreview]=useState<Preview|null>(null);
@@ -63,26 +63,14 @@ export function ModelConfiguration({instanceId,onDenied}: {instanceId:string; on
     });
   }
   const locked=busy||!!preview;
+  const previewRef=useRef<HTMLDivElement>(null);
+  useEffect(()=>{if(preview)previewRef.current?.scrollIntoView({block:"start"});},[preview]);
   return <section>
     <p className="eyebrow">TRUSTED LOCAL CONFIGURATION</p><h1>Model registry</h1>
     <p className="muted">User-wide provider, profile and routing configuration. Changes require an exact owner preview and explicit approval. Configuration does not grant execution or cloud disclosure authority.</p>
     {message&&<p className="notice" role="status">{message}</p>}
     <button className="secondary" disabled={locked} onClick={()=>void run(async()=>{setMessage("");await load();})}>Refresh registry (discard unsaved edits)</button>
-    {inventory&&scopes&&<>
-      <p className="muted">User {inventory.user_id} · audit instance {inventory.audit_instance_id} · revision {inventory.revision}</p>
-      {scopes.truncated&&<p className="notice">Persona scope list is bounded to 128; the configured audit instance remains selectable.</p>}
-      <div className="actions">{(["overview","providers","profiles","routing","restrictions","probes"] as const).map(t=>
-        <button key={t} className={tab===t?"":"secondary"} disabled={locked} onClick={()=>setTab(t)}>{t==="probes"?"Route & probes":t}</button>)}</div>
-      <div key={editorEpoch+":"+tab}>
-        {tab==="overview"&&<ModelOverview inventory={inventory} busy={locked} submit={prepare}/>}
-        {tab==="providers"&&<ProviderEditor spec={inventory.spec} busy={locked} submit={prepare}/>}
-        {tab==="profiles"&&<ProfileEditor spec={inventory.spec} busy={locked} submit={prepare}/>}
-        {tab==="routing"&&<PolicyEditor spec={inventory.spec} busy={locked} submit={prepare}/>}
-        {tab==="restrictions"&&<RestrictionEditor spec={inventory.spec} busy={locked} submit={prepare} scopes={scopes.records} auditId={instanceId}/>}
-        {tab==="probes"&&<ProbePanel inventory={inventory} scopes={scopes} busy={locked}/>}
-      </div>
-    </>}
-    {preview&&<div className="panel confirmation">
+    {preview&&<div ref={previewRef} className="panel confirmation">
       <h2>Exact edit preview</h2><p>Expected revision {preview.plan.expected_revision}. Request {preview.plan.request_id}.</p>
       <pre className="model-preview">{JSON.stringify(preview.plan.edit,null,2)}</pre>
       {preview.plan.new_credential_id&&<p>New opaque credential reference: {preview.plan.new_credential_id}. No key has been stored.</p>}
@@ -92,6 +80,20 @@ export function ModelConfiguration({instanceId,onDenied}: {instanceId:string; on
         <button disabled={busy} className="secondary" onClick={()=>setPreview(null)}>Discard preview</button>
       </div>
     </div>}
+    {inventory&&scopes&&<>
+      <p className="muted">User {inventory.user_id} · audit instance {inventory.audit_instance_id} · revision {inventory.revision}</p>
+      {scopes.truncated&&<p className="notice">Persona scope list is bounded to 128; the configured audit instance remains selectable.</p>}
+      <div className="actions">{(["overview","providers","profiles","routing","restrictions","probes"] as const).map(t=>
+        <button key={t} className={tab===t?"":"secondary"} disabled={locked} onClick={()=>setTab(t)}>{t==="probes"?"Route & probes":t}</button>)}</div>
+      <div key={editorEpoch+":"+tab}>
+        {tab==="overview"&&<ModelOverview inventory={inventory} busy={locked} submit={prepare} unified={unified}/>}
+        {tab==="providers"&&<ProviderEditor spec={inventory.spec} busy={locked} submit={prepare}/>}
+        {tab==="profiles"&&<ProfileEditor spec={inventory.spec} busy={locked} submit={prepare}/>}
+        {tab==="routing"&&<PolicyEditor spec={inventory.spec} busy={locked} submit={prepare}/>}
+        {tab==="restrictions"&&<RestrictionEditor spec={inventory.spec} busy={locked} submit={prepare} scopes={scopes.records} auditId={instanceId}/>}
+        {tab==="probes"&&<ProbePanel inventory={inventory} scopes={scopes} busy={locked}/>}
+      </div>
+    </>}
     {receipt&&<div className="panel"><h2>Owner receipt</h2><p>Request {receipt.request_id} · event {receipt.owner_event_id}</p>
       <p>Committed revision {Number.isSafeInteger(receipt.owner_revision)?receipt.owner_revision:"See refreshed registry"} · {receipt.replayed?"replay":"committed"}</p></div>}
   </section>;

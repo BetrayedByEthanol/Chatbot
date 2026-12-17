@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, MutableRefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { appendFrame, initialFeed, parseFrame } from "./stream";
@@ -25,11 +25,12 @@ type Instance = {
   presence_revision: number | null;
 };
 const instancePath = (s: InspectionSession) => "/instances/" + encodeURIComponent(s.instance_id);
-function Login({ onLogin, busy, onBusy }: {
-  onLogin: (s: Session) => void; busy: boolean; onBusy: (b: boolean) => void;
+function Login({ onLogin, busy, onBusy, unified }: {
+  onLogin: (s: Session) => void; busy: boolean; onBusy: (b: boolean) => void; unified:boolean;
 }) {
   const [error, setError] = useState("");
-  const [kind, setKind] = useState<Session["kind"]>("operator");
+  const [selectedKind, setKind] = useState<Session["kind"]>("operator");
+  const kind=unified?"admin":selectedKind;
   const input = useRef<HTMLInputElement>(null);
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -50,10 +51,9 @@ function Login({ onLogin, busy, onBusy }: {
   return <main className="login">
     <p className="eyebrow">PERSONA / LOCAL ADMINISTRATION</p>
     <h1>Connect to local administration</h1>
-    <p className="muted">Choose an existing authority. Credentials are not saved by this dashboard.
-      Runtime operator access does not confer persona inspection or user-command rights.</p>
+    <p className="muted">{unified?"Use the single local administrator credential displayed in the launcher. All configured pages share this session; owner checks still apply.":"Choose an existing authority. Credentials are not saved by this dashboard. Runtime operator access does not confer persona inspection or user-command rights."}</p>
     <form onSubmit={submit}>
-      <label htmlFor="authority">Authority</label>
+      {!unified&&<><label htmlFor="authority">Authority</label>
       <select id="authority" value={kind} disabled={busy} onChange={event => {
         setKind(event.target.value as Session["kind"]); setError(""); if (input.current) input.current.value = "";
       }}>
@@ -62,8 +62,8 @@ function Login({ onLogin, busy, onBusy }: {
         <option value="inspection">Inspection · metadata & diagnostics</option>
         <option value="lifecycle">Application · persona selection & presence</option>
         <option value="application">Application · operational controls</option>
-      </select>
-      <p className="muted">{kind === "operator" ? "Use the credential displayed in the dashboard launcher terminal." :
+      </select></>}
+      <p className="muted">{kind === "admin" ? "One session for runtime, models, metadata, evaluation and scoped persona controls." : kind === "operator" ? "Use the credential displayed in the dashboard launcher terminal." :
         kind === "configuration" ? "Use the separate configuration credential from an explicitly enabled launcher." :
         kind === "inspection" ? "Use an operator-issued inspection credential for the configured instance." :
           "Use an authenticated application credential for the configured selected instance."}</p>
@@ -221,54 +221,66 @@ function Diagnostics({session, feedRef, onDenied, onTurn}: {
 function Dashboard({session, logout, onDenied, onSession}: {
   session: Session; logout: () => void; onDenied: () => void; onSession: (s: LifecycleSession) => void;
 }) {
-  const [page, setPage] = useState<"overview" | "diagnostics" | "turns" | "execution" | "persona" | "memory-workflow" | "logs">("overview");
-  const [operatorPage,setOperatorPage]=useState<"runtime"|"diagnostics"|"evaluation">("runtime");
+  type Page = "overview"|"diagnostics"|"turns"|"execution"|"persona"|"memory-workflow"|"logs"|
+    "runtime"|"diagnostic-levels"|"evaluation"|"models"|"credentials"|"budgets"|"lifecycle"|"application";
+  const initial:Page=session.kind==="admin"||session.kind==="operator"?"runtime":session.kind==="configuration"?"models":
+    session.kind==="application"?"application":session.kind==="lifecycle"?"lifecycle":"overview";
+  const [page,setPage]=useState<Page>(initial);
   const [selectedTurn,setSelectedTurn]=useState<string|null>(null);
-  const [configurationPage, setConfigurationPage] = useState<"credentials" | "models" | "budgets">("models");
-  const feed = useRef(initialFeed());
+  const feed=useRef(initialFeed());
+  const unified=session.kind==="admin";
+  const scope=session.instance_id;
+  // Stable UI projections select a page only; the server decides authority.
+  const inspection=useMemo<InspectionSession>(()=>({kind:"inspection",instance_id:scope??""}),[scope]);
+  const application=useMemo(()=>({kind:"application" as const,instance_id:scope??""}),[scope]);
+  const lifecycle=useMemo<LifecycleSession>(()=>({kind:"lifecycle",instance_id:scope??""}),[scope]);
+  const nav=(id:Page,label:string)=> <button key={id} aria-current={page===id?"page":undefined}
+    onClick={()=>{if(id==="turns")setSelectedTurn(null);setPage(id);}}>{label}</button>;
+  const onTurn=(id:string)=>{setSelectedTurn(id);setPage("turns");};
   return <div className="shell">
     <aside><div className="brand"><span className="mark">P</span><div>Persona<small>Local administration</small></div></div>
       <nav aria-label="Dashboard pages">
-        {session.kind === "inspection" && <>
-          <button aria-current={page === "overview" ? "page" : undefined} onClick={() => setPage("overview")}>Instance overview</button>
-          <button aria-current={page === "diagnostics" ? "page" : undefined} onClick={() => setPage("diagnostics")}>Live diagnostics</button>
-          <button aria-current={page === "logs" ? "page" : undefined} onClick={()=>setPage("logs")}>Logs &amp; failures</button>
-          <button aria-current={page === "turns" ? "page" : undefined} onClick={() => {setSelectedTurn(null);setPage("turns");}}>Turn diagnostics</button>
-          <button aria-current={page === "execution" ? "page" : undefined} onClick={()=>setPage("execution")}>Execution diagnostics</button>
-          <button aria-current={page === "persona" ? "page" : undefined} onClick={()=>setPage("persona")}>Persona state</button>
-          <button aria-current={page === "memory-workflow" ? "page" : undefined} onClick={()=>setPage("memory-workflow")}>Memory &amp; workflow</button>
+        {(unified||session.kind==="operator")&&<>
+          {nav("runtime","Runtime management")}{nav("diagnostic-levels","Diagnostic configuration")}{nav("evaluation","Behavioral testing")}
         </>}
-        {session.kind === "operator" && <><button aria-current={operatorPage==="runtime"?"page":undefined} onClick={()=>setOperatorPage("runtime")}>Runtime management</button>
-          <button aria-current={operatorPage==="diagnostics"?"page":undefined} onClick={()=>setOperatorPage("diagnostics")}>Diagnostic configuration</button>
-          <button aria-current={operatorPage==="evaluation"?"page":undefined} onClick={()=>setOperatorPage("evaluation")}>Behavioral testing</button></>}
-        {session.kind === "lifecycle" && <button aria-current="page">Persona selection</button>}
-        {session.kind === "application" && <button aria-current="page">Operational controls</button>}
-        {session.kind === "configuration" && <>
-          <button aria-current={configurationPage === "models" ? "page" : undefined} onClick={() => setConfigurationPage("models")}>Model registry</button>
-          <button aria-current={configurationPage === "credentials" ? "page" : undefined} onClick={() => setConfigurationPage("credentials")}>Model credentials</button>
-          <button aria-current={configurationPage === "budgets" ? "page" : undefined} onClick={() => setConfigurationPage("budgets")}>Budgets & usage</button>
+        {(unified||session.kind==="configuration")&&<>
+          {nav("models","Model registry")}{nav("credentials","Model credentials")}{nav("budgets","Budgets & usage")}
         </>}
-      </nav><div className="scope"><span>{session.kind === "operator" ? "Local operator" :
-          session.kind === "lifecycle" ? "Application lifecycle" : session.kind === "application" ? "Application controls" : session.kind === "configuration" ? "Local configuration" : "Inspection"} session</span>
-        <code>{session.instance_id ?? "Configured local deployment"}</code>
-        <button className="secondary" onClick={logout}>Disconnect / change authority</button></div>
+        {(unified||session.kind==="inspection")&&<>
+          {nav("overview","Instance overview")}{nav("diagnostics","Live diagnostics")}{nav("logs","Logs & failures")}
+          {nav("turns","Turn diagnostics")}{nav("execution","Execution diagnostics")}{nav("persona","Persona state")}
+          {nav("memory-workflow","Memory & workflow")}
+        </>}
+        {(unified||session.kind==="lifecycle")&&nav("lifecycle","Persona selection")}
+        {(unified||session.kind==="application")&&nav("application","Operational controls")}
+      </nav><div className="scope"><span>{unified?"Local administrator":session.kind==="operator"?"Local operator":
+        session.kind==="configuration"?"Local configuration":session.kind==="application"?"Application controls":
+        session.kind==="lifecycle"?"Application lifecycle":"Inspection"} session</span>
+        <code>{scope??"Configured local deployment"}</code>
+        <button className="secondary" onClick={logout}>{unified?"Disconnect":"Disconnect / change authority"}</button></div>
     </aside>
-    <main className="workspace">{session.kind === "operator" ? (operatorPage==="diagnostics"?<DiagnosticLevels onDenied={onDenied}/>:operatorPage==="evaluation"?<BehavioralTesting onDenied={onDenied}/>:<RuntimeManagement onDenied={onDenied}/>) :
-      session.kind === "configuration" ? (configurationPage === "models" ? <ModelConfiguration instanceId={session.instance_id} onDenied={onDenied}/> : configurationPage === "budgets" ? <BudgetConfiguration instanceId={session.instance_id} onDenied={onDenied}/> : <CredentialManagement instanceId={session.instance_id} onDenied={onDenied}/>) :
-      session.kind === "lifecycle" ? <LifecycleManagement session={session} onSession={onSession} onDenied={onDenied}/> :
-      session.kind === "application" ? <OperationalControls session={session} onDenied={onDenied}/> :
-      page === "overview" ? <Overview session={session} onDenied={onDenied}/> :
-      page === "turns" ? <TurnDiagnostics session={session} initialTurn={selectedTurn} onDenied={onDenied}/> :
-      page === "execution" ? <ExecutionDiagnostics session={session} onDenied={onDenied}/> :
-      page === "persona" ? <PersonaState session={session} onDenied={onDenied}/> :
-      page === "memory-workflow" ? <MemoryWorkflow session={session} onDenied={onDenied}/> :
-      page === "logs" ? <DiagnosticTools session={session} onDenied={onDenied} onTurn={id=>{setSelectedTurn(id);setPage("turns");}}/> :
-      <Diagnostics session={session} feedRef={feed} onDenied={onDenied} onTurn={id=>{setSelectedTurn(id);setPage("turns");}}/>}</main>
+    <main className="workspace">
+      {page==="runtime"?<RuntimeManagement onDenied={onDenied}/>:page==="diagnostic-levels"?<DiagnosticLevels onDenied={onDenied}/>:
+       page==="evaluation"?<BehavioralTesting onDenied={onDenied}/>:
+       page==="models"?<ModelConfiguration instanceId={scope??""} onDenied={onDenied} unified={unified}/>:
+       page==="credentials"?<CredentialManagement instanceId={scope??""} onDenied={onDenied}/>:
+       page==="budgets"?<BudgetConfiguration instanceId={scope??""} onDenied={onDenied}/>:
+       page==="lifecycle"?<LifecycleManagement session={lifecycle} onSession={onSession} onDenied={onDenied} allowSwitch={!unified}/>:
+       page==="application"?<OperationalControls session={application} onDenied={onDenied}/>:
+       page==="overview"?<Overview session={inspection} onDenied={onDenied}/>:
+       page==="turns"?<TurnDiagnostics session={inspection} initialTurn={selectedTurn} onDenied={onDenied}/>:
+       page==="execution"?<ExecutionDiagnostics session={inspection} onDenied={onDenied}/>:
+       page==="persona"?<PersonaState session={inspection} onDenied={onDenied}/>:
+       page==="memory-workflow"?<MemoryWorkflow session={inspection} onDenied={onDenied}/>:
+       page==="logs"?<DiagnosticTools session={inspection} onDenied={onDenied} onTurn={onTurn}/>:
+       <Diagnostics session={inspection} feedRef={feed} onDenied={onDenied} onTurn={onTurn}/>}
+    </main>
   </div>;
 }
 function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [busy, setBusy] = useState(true);
+  const [unified,setUnified]=useState(false);
   const [notice, setNotice] = useState("");
   // Stable callbacks avoid recreating the stream on every incoming page.
   const onDenied = useRef(() => {
@@ -277,10 +289,12 @@ function App() {
   useEffect(() => {
     let alive = true;
     const controller = new AbortController();
-    request<unknown>("/session", {signal: controller.signal}).then(value => {
-      if (alive && isSession(value)) setSession(value);
-    }).catch(() => { /* Reauthenticate without making an owner change. */ })
-      .finally(() => { if (alive) setBusy(false); });
+    Promise.all([
+      request<{unified:boolean}>("/admin-mode",{signal:controller.signal}).catch(()=>({unified:false})),
+      request<unknown>("/session",{signal:controller.signal}).catch(()=>null)
+    ]).then(([mode,value])=>{
+      if(alive){setUnified(mode.unified);if(isSession(value))setSession(value);}
+    }).finally(()=>{if(alive)setBusy(false);});
     return () => { alive = false; controller.abort(); };
   }, []);
   async function logout() {
@@ -291,6 +305,6 @@ function App() {
   }
   return session ? <Dashboard session={session} logout={logout} onDenied={onDenied} onSession={setSession}/> :
     <>{notice && <p className="global-notice" role="alert">{notice}</p>}
-      <Login onLogin={s => {setNotice(""); setSession(s);}} busy={busy} onBusy={setBusy}/></>;
+      <Login onLogin={s => {setNotice(""); setSession(s);}} busy={busy} onBusy={setBusy} unified={unified}/></>;
 }
 createRoot(document.getElementById("root")!).render(<App/>);

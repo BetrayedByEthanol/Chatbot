@@ -85,8 +85,13 @@ def check_dependencies(settings,*,probe=True,env=None):
             version=conn.execute("""SELECT EXISTS(SELECT 1 FROM information_schema.columns
                         WHERE table_schema=current_schema() AND table_name='cognitive_reflections'
                           AND column_name='review_version')""").fetchone()[0]
-            result["schema"]="FEATURE_SENTINELS_PRESENT" if not missing and version else "INCOMPLETE"
-            result["missing_features"]=missing+([] if version else ["cognitive_reflections.review_version"])
+            recovery=conn.execute("""SELECT EXISTS(SELECT 1 FROM information_schema.columns
+                        WHERE table_schema=current_schema() AND table_name='application_sessions'
+                          AND column_name='lifecycle_only')""").fetchone()[0]
+            missing=missing+([] if version else ["cognitive_reflections.review_version"])+(
+                [] if recovery else ["application_sessions.lifecycle_only"])
+            result["schema"]="FEATURE_SENTINELS_PRESENT" if not missing else "INCOMPLETE"
+            result["missing_features"]=missing
             blockers=startup_blockers(conn,env=env,full=True)
             result.update(restore_startup="BLOCKED" if blockers else "PREACTIVATION_READY",
                           restore_blockers=blockers)

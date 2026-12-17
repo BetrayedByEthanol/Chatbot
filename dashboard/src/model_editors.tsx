@@ -79,6 +79,7 @@ export function ProfileEditor({spec,busy,submit}: Common) {
   const [selected,setSelected] = useState("");
   const existing = spec.profiles.find(p => p.profile_id === selected);
   return <div className="panel"><h2>Model profiles</h2>
+    {!spec.providers.length&&<p className="notice">No providers are registered. Use Overview → Workload assignments to save a model directly, or create a provider first in Providers.</p>}
     <label>Profile<select value={selected} disabled={busy} onChange={e => setSelected(e.target.value)}>
       <option value="">New profile</option>{spec.profiles.map(p => <option key={p.profile_id} value={p.profile_id}>
         {p.model} · {p.enabled ? "enabled" : "disabled"} ({p.profile_id})</option>)}</select></label>

@@ -249,3 +249,61 @@ def test_switch_from_background_supersedes_epoch_and_lost_secret_recovers_by_ope
     call(dsn,revoke_application_session,TrustedPlatformActor(user_id=uid,source_id="test.operator"),
          UUID(historical["successor_session_id"]))
     assert invoke(app,recovered,"status")["type"]=="status"
+
+
+def test_background_recovery_is_permanently_lifecycle_only(dsn):
+    from persona_agent.application_auth import issue_application_session,issue_lifecycle_recovery_session
+    from persona_agent.lifecycle_admin import authenticate_lifecycle_session
+    from persona_agent.runtime import StaleSelection
+    uid,iid,other=seed(dsn,two=True)
+    platform=TrustedPlatformActor(user_id=uid,source_id="test.recovery")
+    a=provision(dsn,uid,iid)
+    gateway=FakeGateway()
+    app=AuthenticatedTextApplication(dsn,gateway)
+    with pytest.raises(StaleSelection):
+        call(dsn,issue_lifecycle_recovery_session,platform,iid,1)
+    assert approve(app,a,preview(app,a,"DEPART"))["mode"]=="BACKGROUND"
+    call(dsn,revoke_application_session,platform,a.session_id)
+    with pytest.raises(StaleSelection):
+        call(dsn,issue_application_session,platform,iid,1)
+    for target,generation in ((other,1),(iid,2)):
+        with pytest.raises(StaleSelection):
+            call(dsn,issue_lifecycle_recovery_session,platform,target,generation)
+    recovery=call(dsn,issue_lifecycle_recovery_session,platform,iid,1)
+    expired=call(dsn,issue_lifecycle_recovery_session,platform,iid,1)
+    revoked=call(dsn,issue_lifecycle_recovery_session,platform,iid,1)
+    call(dsn,revoke_application_session,platform,revoked.session_id)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conn.execute("""UPDATE application_sessions SET created_at=clock_timestamp()-interval '2 hours',
+            expires_at=clock_timestamp()-interval '1 hour' WHERE session_id=%s""",(expired.session_id,))
+        assert authenticate_lifecycle_session(conn,recovery.token).lifecycle_only
+        for cred in (expired,revoked):
+            with pytest.raises(PermissionDenied):
+                authenticate_lifecycle_session(conn,cred.token)
+    for cred in (expired,revoked,a):
+        assert invoke(app,cred,"lifecycle_list")["code"]=="NOT_AUTHORIZED"
+    state=invoke(app,recovery,"lifecycle_list")
+    assert state["mode"]=="BACKGROUND"
+    assert [row["instance_id"] for row in state["records"]]==[str(iid)]
+    assert preview(app,recovery,"SWITCH",other)["code"]=="NOT_AUTHORIZED"
+    for action,fields in (("status",{}),("message",{"text":"Denied","idempotency_key":"recovery-denied"}),
+                          ("presence",{"idempotency_key":"recovery-presence"})):
+        assert invoke(app,recovery,action,**fields)["code"]=="NOT_AUTHORIZED"
+    p=preview(app,recovery,"RETURN")
+    assert receipt(app,recovery,p)["status"]=="PENDING"
+    assert approve(app,recovery,p,approval_sha256="0"*64)["code"]=="NOT_AUTHORIZED"
+    result=approve(app,recovery,p)
+    assert result["mode"]=="FOREGROUND" and result["generation"]==1
+    assert receipt(app,recovery,p)==result
+    assert approve(app,recovery,p)["replayed"]
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        with pytest.raises(PermissionDenied):
+            authenticate_application(conn,recovery.token)
+        with pytest.raises(psycopg.Error):
+            conn.execute("UPDATE application_sessions SET lifecycle_only=false WHERE session_id=%s",(recovery.session_id,))
+    assert invoke(app,recovery,"status")["code"]=="NOT_AUTHORIZED"
+    assert message(app,recovery,key="after-return-denied")["code"]=="NOT_AUTHORIZED"
+    assert preview(app,recovery,"SWITCH",other)["code"]=="NOT_AUTHORIZED"
+    ordinary=call(dsn,issue_application_session,platform,iid,1)
+    assert invoke(app,ordinary,"status")["type"]=="status"
+    assert not gateway.calls

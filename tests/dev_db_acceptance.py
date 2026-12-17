@@ -15,6 +15,7 @@ import pytest
 from scripts import dev_db as db
 from scripts import dev_tasks as tasks
 from scripts import dev_sessions as sessions
+from scripts import dev_db_config as cfg
 
 
 def test_managed_database_lifecycle(monkeypatch):
@@ -155,10 +156,121 @@ def test_managed_database_lifecycle(monkeypatch):
                 assert sessions.acquire(root, first, {}, "inspection") == recovered_inspection
                 with managed.connect() as conn:
                     assert conn.execute("SELECT count(*) FROM users").fetchone()[0] == 1
+                from scripts import dev_reset
+                from scripts.dev_admin import Deployment
+                from persona_agent.admin_deployment import RoutingEdit
+                from persona_agent.runtime import VersionConflict
+                password=(managed.directory/"password").read_bytes()
+                # Real managed deployment settings and scoped issuer.
+                deployment=Deployment(managed,first,{},"run-all")
+                view=deployment.view()
+                with pytest.raises(VersionConflict):
+                    deployment.save(RoutingEdit(routing="legacy",model=first["DEV_MODEL"],
+                        expected_revision="0"*64,confirmed=True))
+                with pytest.raises(ValueError,match="required workload"):
+                    deployment.save(RoutingEdit(routing="registry",model=first["DEV_MODEL"],
+                        expected_revision=view.revision,confirmed=True))
+                # Create the required workload policies using the same pure
+                # graph edit used by the dashboard and existing registry owner.
+                from persona_agent.admin_model_contracts import EditRequest,apply_edit
+                from persona_agent.model_registry_contracts import RegistrySnapshot,RegistrySpec,ReplaceRegistry
+                from persona_agent.model_registry import replace_registry,REGISTRY_OPERATOR
+                from uuid import uuid4
+                snapshot=RegistrySnapshot(user_id=user,revision=0,spec=RegistrySpec())
+                provider_id=uuid4()
+                for workload in ("CONVERSATION","SHORT_SUMMARY","LONG_SUMMARY","COGNITIVE_REFLECTION","GOAL_EVALUATION"):
+                    edit=EditRequest(expected_revision="0",edit=dict(action="ASSIGN_LOCAL_MODEL",
+                        workload=workload,provider_id=provider_id,profile_id=uuid4(),
+                        endpoint="http://127.0.0.1:11434",model=first["DEV_MODEL"],
+                        timeout_seconds=90,thinking=None,structured=workload=="COGNITIVE_REFLECTION")).edit
+                    snapshot=RegistrySnapshot(user_id=user,revision=0,spec=apply_edit(snapshot,edit,None))
+                with managed.connect() as conn:
+                    replace_registry(conn,TrustedPlatformActor(user_id=user,source_id=REGISTRY_OPERATOR),
+                        ReplaceRegistry(instance_id=instance,request_id=uuid4(),expected_revision=0,spec=snapshot.spec))
+                saved=deployment.save(RoutingEdit(routing="registry",model=first["DEV_MODEL"],
+                    expected_revision=view.revision,confirmed=True))
+                assert saved.routing=="registry" and tasks.load(managed.profile)["DEV_ROUTING"]=="registry"
+                assert deployment.env()["PERSONA_MODEL_ROUTING"]=="registry"
+                issued=deployment.issue(120)
+                with managed.connect() as conn:
+                    assert authenticate_application(conn,issued["application"]).user_id==user
+                    assert check_inspection_access(conn,issued["inspection"],instance,
+                        InspectionAction.READ_METADATA).principal_id==UUID(first["DEV_PRINCIPAL_ID"])
+                # Managed issuer must preserve the Return path on reconnect.
+                from types import SimpleNamespace
+                from persona_agent.application_host import AuthenticatedTextApplication
+                from psycopg.conninfo import make_conninfo
+                from test_phase1_conversation import FakeGateway
+                from test_p35_f6c_authenticated_lifecycle import preview,approve
+                gateway=FakeGateway()
+                launch_env=deployment.env()
+                app=AuthenticatedTextApplication(make_conninfo(launch_env["PERSONA_APPLICATION_DSN"],
+                    passfile=launch_env["PGPASSFILE"]),gateway)
+                original=SimpleNamespace(token=issued["application"])
+                assert approve(app,original,preview(app,original,"DEPART"))["mode"]=="BACKGROUND"
+                restarted=Deployment(managed,tasks.load(managed.profile),{},"run-all")
+                background=restarted.issue(120)
+                assert set(background)=={"inspection","lifecycle"}
+                recovery=SimpleNamespace(token=background["lifecycle"])
+                from persona_agent.runtime import StaleSelection
+                with pytest.raises(StaleSelection):
+                    restarted.issue_application(120,2)
+                assert approve(app,recovery,preview(app,recovery,"RETURN"))["mode"]=="FOREGROUND"
+                with managed.connect() as conn:
+                    with pytest.raises(PermissionDenied):
+                        authenticate_application(conn,recovery.token)
+                with pytest.raises(StaleSelection):
+                    restarted.issue_application(120,1)
+                ordinary=restarted.issue_application(120,2)
+                with managed.connect() as conn:
+                    assert authenticate_application(conn,ordinary).instance_id==instance
+                assert not gateway.calls
+                # Refuse open clients and a live dashboard before publishing intent.
+                with managed.connect() as conn:
+                    with pytest.raises(db.DevDBError,match="Other database clients"):
+                        dev_reset.reset(managed)
+                with cfg.dashboard_lock(root):
+                    with pytest.raises(db.DevDBError,match="Close the managed dashboard"):
+                        dev_reset.reset(managed)
+                assert not cfg.reset_pending(root)
+                # Interrupt only after recreation and migration; resume must
+                # preserve the new DB identity, not drop it a second time.
+                original_bootstrap=db.bootstrap
+                def interrupt(*args,**kwargs):
+                    raise RuntimeError("test interruption")
+                monkeypatch.setattr(db,"bootstrap",interrupt)
+                with pytest.raises(RuntimeError,match="test interruption"):
+                    dev_reset.reset(managed)
+                assert cfg.reset_pending(root)
+                with pytest.raises(db.DevDBError,match="Reset incomplete"):
+                    managed.migrate()
+                with dev_reset.maintenance(managed) as control:
+                    replacement_oid=dev_reset.database_row(control)[0]
+                monkeypatch.setattr(db,"bootstrap",original_bootstrap)
+                fresh=dev_reset.reset(managed)
+                assert not cfg.reset_pending(root)
+                assert tasks.load(managed.profile)==fresh
+                assert fresh["DEV_MODEL"]==first["DEV_MODEL"] and fresh["DEV_ROUTING"]=="legacy"
+                assert all(fresh[key]!=first[key] for key in ("DEV_USER_ID","DEV_INSTANCE_ID","DEV_PRINCIPAL_ID"))
+                assert (managed.directory/"password").read_bytes()==password
+                assert managed.migrate()==0
+                with dev_reset.maintenance(managed) as control:
+                    assert dev_reset.database_row(control)[0]==replacement_oid
+                with managed.connect() as conn:
+                    assert conn.execute("SELECT count(*) FROM users").fetchone()==(1,)
+                    assert conn.execute("SELECT label FROM persona_instances").fetchone()==("Synthetic development",)
+                    assert conn.execute("SELECT generation,mode FROM persona_selection").fetchone()==(1,"FOREGROUND")
+                    assert conn.execute("SELECT count(*) FROM application_sessions").fetchone()==(0,)
+                    assert conn.execute("SELECT count(*) FROM inspection_sessions").fetchone()==(0,)
+                    assert conn.execute("SELECT count(*) FROM model_registry_revisions").fetchone()==(0,)
+                    assert conn.execute("SELECT count(*) FROM conversation_turns").fetchone()==(0,)
+                assert all(not (managed.directory/f"local-{kind}.json").exists() for kind in sessions.KINDS)
+                assert sessions.acquire(root,fresh,{},"application")!=recovered
+                assert sessions.acquire(root,fresh,{},"inspection")!=recovered_inspection
                 managed.stop()
         finally:
             # Test only: remove exactly the new random project's validated
-            # resources. No deletion/reset action exists in the actual helper.
+            # resources. The actual reset preserves the owned Docker volume.
             volume, container = managed.resources()
             if volume or container:
                 managed.compose("down", "--volumes")

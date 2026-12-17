@@ -11,7 +11,7 @@ from pydantic import Field, StrictBool, model_validator, field_validator
 from .model_registry_contracts import (
     Contract, ProviderKind, ProviderConfig, CredentialRef, ModelProfile,
     RoutingPolicy, PersonaRestriction, RegistrySpec, RegistrySnapshot,
-    Workload, ModelCapability, DataClass, LOCAL_ENDPOINTS, OPENAI_ENDPOINT,
+    Workload, ModelCapability, DataClass, ModelName, LOCAL_ENDPOINTS, OPENAI_ENDPOINT,
 )
 
 REVISION = r"^(0|[1-9][0-9]{0,18})$"
@@ -42,6 +42,27 @@ class ProviderEdit(Contract):
         if (self.kind is ProviderKind.OLLAMA and self.endpoint not in LOCAL_ENDPOINTS
                 or self.kind is ProviderKind.OPENAI and self.endpoint != OPENAI_ENDPOINT):
             raise ValueError("unsupported provider endpoint")
+        return self
+
+
+class LocalAssignment(Contract):
+    action: Literal["ASSIGN_LOCAL_MODEL"]
+    workload: Workload
+    provider_id: UUID
+    profile_id: UUID
+    endpoint: Literal["http://127.0.0.1:11434","http://[::1]:11434"]
+    model: ModelName
+    timeout_seconds: int=Field(strict=True,ge=1,le=300)
+    thinking: Literal["on","off"] | None=None
+    structured: StrictBool
+
+    @model_validator(mode="after")
+    def supported_workload(self):
+        if self.workload not in (Workload.CONVERSATION,Workload.SHORT_SUMMARY,Workload.LONG_SUMMARY,
+                Workload.COGNITIVE_REFLECTION,Workload.GOAL_EVALUATION):
+            raise ValueError("unsupported quick assignment workload")
+        if self.workload is Workload.COGNITIVE_REFLECTION and not self.structured:
+            raise ValueError("cognition requires reviewed structured capability")
         return self
 
 
@@ -81,7 +102,7 @@ class RemoveRestriction(Contract):
     workload: Workload
 
 
-Edit = Annotated[ProviderEdit | ProfileEdit | PolicyEdit | RestrictionEdit |
+Edit = Annotated[LocalAssignment | ProviderEdit | ProfileEdit | PolicyEdit | RestrictionEdit |
                  RemoveProvider | RemoveProfile | RemovePolicy | RemoveRestriction,
                  Field(discriminator="action")]
 
@@ -210,6 +231,35 @@ def apply_edit(snapshot: RegistrySnapshot, edit: Edit, new_credential_id: UUID |
             credential = None
         upsert("providers", ProviderConfig(**edit.model_dump(exclude={"action"}), credential=credential),
                lambda p: p.provider_id)
+    elif isinstance(edit, LocalAssignment):
+        provider=next((p for p in spec.providers if p.provider_id==edit.provider_id),None)
+        if provider is None:
+            if any(p.kind is ProviderKind.OLLAMA and p.endpoint==edit.endpoint for p in spec.providers):
+                raise ValueError("use existing local provider")
+            provider=ProviderConfig(provider_id=edit.provider_id,kind=ProviderKind.OLLAMA,
+                                    endpoint=edit.endpoint,enabled=True)
+            upsert("providers",provider,lambda p:p.provider_id)
+        elif provider.kind is not ProviderKind.OLLAMA or provider.endpoint!=edit.endpoint or not provider.enabled:
+            raise ValueError("enable matching local provider explicitly")
+        prior=next((p for p in spec.profiles if p.profile_id==edit.profile_id),None)
+        capabilities=(ModelCapability.TEXT,ModelCapability.STRUCTURED) if edit.structured else (ModelCapability.TEXT,)
+        if prior is not None:
+            policy=next((p for p in spec.policies if p.workload==edit.workload),None)
+            if (prior.provider_id!=provider.provider_id or prior.allowed_workloads!=(edit.workload,)
+                    or DataClass.PRIVATE not in prior.allowed_data or policy is None
+                    or policy.mode.value!="FIXED" or policy.profile_ids!=(prior.profile_id,)
+                    or any(prior.profile_id in p.profile_ids and p.workload!=edit.workload for p in spec.policies)):
+                raise ValueError("shared or unrelated profile requires advanced editor")
+            profile=ModelProfile.model_validate({**prior.model_dump(),"model":edit.model,"enabled":True,
+                "capabilities":capabilities,"timeout_seconds":edit.timeout_seconds,"thinking":edit.thinking})
+        else:
+            profile=ModelProfile(profile_id=edit.profile_id,provider_id=provider.provider_id,
+                model=edit.model,enabled=True,capabilities=capabilities,allowed_workloads=(edit.workload,),
+                max_context_chars=48000,max_output_tokens=4096,
+                timeout_seconds=edit.timeout_seconds,thinking=edit.thinking)
+        upsert("profiles",profile,lambda p:p.profile_id)
+        upsert("policies",RoutingPolicy(workload=edit.workload,mode="FIXED",
+                                        profile_ids=(profile.profile_id,)),lambda p:p.workload)
     elif isinstance(edit, ProfileEdit):
         upsert("profiles", edit.profile, lambda p: p.profile_id)
     elif isinstance(edit, PolicyEdit):

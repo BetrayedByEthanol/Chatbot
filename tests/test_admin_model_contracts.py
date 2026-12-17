@@ -105,3 +105,31 @@ def test_revision_bounds_and_no_raw_config_fields():
             EditRequest(expected_revision=revision, edit=value)
     with pytest.raises(ValidationError):
         EditRequest(expected_revision="1", edit=value, user_id=uuid4())
+
+
+def test_direct_assignment_provisions_one_atomic_graph_and_preserves_advanced_settings():
+    current=snapshot(RegistrySpec())
+    pid,mid=uuid4(),uuid4()
+    value=dict(action="ASSIGN_LOCAL_MODEL",workload="CONVERSATION",provider_id=pid,
+        profile_id=mid,endpoint="http://127.0.0.1:11434",model="qwen3.5:9b",
+        timeout_seconds=90,thinking="off",structured=True)
+    spec=change(current,value)
+    assert spec.providers[0].enabled and spec.providers[0].credential is None
+    assert spec.profiles[0].profile_id==mid and spec.profiles[0].thinking=="off"
+    assert spec.profiles[0].timeout_seconds==90 and spec.policies[0].profile_ids==(mid,)
+    revised=change(snapshot(spec),{**value,"timeout_seconds":120})
+    assert revised.providers==spec.providers and len(revised.profiles)==1
+    assert revised.profiles[0].max_context_chars==spec.profiles[0].max_context_chars
+    assert revised.profiles[0].timeout_seconds==120
+    with pytest.raises(ValueError):
+        change(snapshot(spec),{**value,"workload":"LONG_SUMMARY"})
+    with pytest.raises(ValueError):
+        change(snapshot(spec),{**value,"provider_id":uuid4()})
+    with pytest.raises(ValidationError):
+        edit({**value,"endpoint":"https://remote.invalid"})
+    with pytest.raises(ValidationError):
+        edit({**value,"workload":"COGNITIVE_REFLECTION","structured":False})
+    restricted=change(snapshot(spec),dict(action="UPSERT_RESTRICTION",
+        restriction=dict(instance_id=uuid4(),workload="CONVERSATION",profile_ids=[mid])))
+    with pytest.raises(ValueError):
+        change(snapshot(restricted),{**value,"profile_id":uuid4()})

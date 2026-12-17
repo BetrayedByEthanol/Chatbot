@@ -115,7 +115,7 @@ def revoke_user_inspection_grant(connection,token,request):
         with connection.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 """SELECT session_id,user_id,instance_id,expires_at,revoked_at
-                   FROM application_sessions WHERE token_sha256=%s FOR SHARE""",(digest,))
+                   FROM application_sessions WHERE token_sha256=%s AND NOT lifecycle_only FOR SHARE""",(digest,))
             identity=cur.fetchone()
             cur.execute("SELECT clock_timestamp() AS now")
             now=cur.fetchone()["now"]

@@ -117,7 +117,7 @@ def install_diagnostic_stream(app, *, prefix, host, origin, cookie, sessions,
             return
         token = socket.cookies.get(cookie)
         try:
-            session = sessions.get(token)
+            session = sessions.get(token,"inspection")
             if session.kind != "inspection":
                 raise HTTPException(403)
         except HTTPException:
@@ -130,7 +130,7 @@ def install_diagnostic_stream(app, *, prefix, host, origin, cookie, sessions,
         active.add(session.nonce)
 
         def still_live():
-            if sessions.get(token) is not session:
+            if sessions.get(token,"inspection") is not session:
                 raise HTTPException(403)
 
         async def receive(kind):

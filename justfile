@@ -36,6 +36,10 @@ migrate-db:
 create-persona:
     .venv/bin/python -m scripts.dev_db create-persona
 
+# Destructive, confirmed reset of the managed synthetic database only.
+reset-db:
+    .venv/bin/python -m scripts.dev_db reset-db
+
 # Database state, reachability and migration journal.
 db-status:
     .venv/bin/python -m scripts.dev_db db-status

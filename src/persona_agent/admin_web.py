@@ -15,7 +15,8 @@ from .local_transport import LocalUnavailable
 
 
 def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, terminal,
-           enable_credentials=False, enable_evaluation=False, enable_local_models=False):
+           enable_credentials=False, enable_evaluation=False, enable_local_models=False,
+           unified_issuer=None, deployment=None, environment_loader=None, unified_application_issuer=None):
     """Trusted local terminal only; no secrets in argv, browser URL or child env."""
     if not terminal.isatty():
         raise LocalUnavailable("dashboard launcher requires an interactive trusted terminal")
@@ -25,7 +26,7 @@ def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, 
     from .admin_http import create_admin_api
     from .admin_runtime import RuntimeController
 
-    controller = RuntimeController(directory, env=env)
+    controller = RuntimeController(directory, env=env, **({"environment_loader":environment_loader} if environment_loader is not None else {}))
     instance = env.get("PERSONA_INSPECTION_INSTANCE_ID")
     instance_id = UUID(instance) if instance else None
     dsn = env.get("PERSONA_INSPECTION_DSN") or env.get("PERSONA_APPLICATION_DSN") or ""
@@ -54,7 +55,9 @@ def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, 
         instance_id=instance_id, port=port, dashboard_dir=dashboard_dir,
         runtime_controller=controller, operator_digest=digest,
         credential_admin=credential_admin, configuration_digest=configuration_digest,
-        **({"evaluation_controller": evaluation_controller} if enable_evaluation else {}))
+        **({"evaluation_controller": evaluation_controller} if enable_evaluation else {}),
+        **({"unified_issuer":unified_issuer,"deployment":deployment} if unified_issuer is not None else {}),
+        **({"unified_application_issuer":unified_application_issuer} if unified_application_issuer is not None else {}))
     url = f"http://127.0.0.1:{port}/"
     # Bind before any runtime start or printing a credential. Never open an
     # already occupied local port as though it belonged to this launcher.
@@ -68,15 +71,18 @@ def launch(*, directory, dashboard_dir, port, start_runtime, open_browser, env, 
             timeout_graceful_shutdown=5)
         server = uvicorn.Server(config)
         print(f"Dashboard: {url}", file=terminal, flush=True)
-        print("Local operator credential (runtime controls only):", file=terminal)
+        print("Local administrator credential (all configured dashboard pages):" if unified_issuer is not None
+              else "Local operator credential (runtime controls only):", file=terminal)
         print(bootstrap, file=terminal, flush=True)
         del bootstrap
-        if configuration_bootstrap is not None:
+        if configuration_bootstrap is not None and unified_issuer is None:
             print("Local configuration credential (model registry, credentials and budgets):", file=terminal)
             print(configuration_bootstrap, file=terminal, flush=True)
             if enable_local_models:
                 print("Local model configuration only; API key storage and cloud resolution disabled.",file=terminal,flush=True)
         del configuration_bootstrap
+        if unified_issuer is not None and enable_local_models:
+            print("Local model configuration enabled; protected API key storage disabled.",file=terminal,flush=True)
         if start_runtime:
             result = controller.execute("start")
             print(f"Runtime start/connect: {result.outcome} ({result.runtime.state})",
