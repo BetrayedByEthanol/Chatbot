@@ -10,6 +10,7 @@ from uuid import UUID, NAMESPACE_URL, uuid5
 from pydantic import Field
 
 from .admin_turns import Cursor
+from .admin_dispatches import DispatchObservation, observation, read_dispatch_rows
 from .budget_contracts import BudgetRule, BudgetScope
 from .execution_budgets import current_budget, window_projection
 from .inspection import InspectionAction, _authorized_read
@@ -205,6 +206,8 @@ class OperationDetail(Contract):
     checkpoints: list[Checkpoint] = Field(max_length=32)
     checkpoints_truncated: bool
     authorization: Authorization | None
+    model_dispatches: list[DispatchObservation] = Field(max_length=32)
+    model_dispatches_truncated: bool
 
 
 def _integer_field(value):
@@ -258,6 +261,7 @@ def read_operation(connection,token,instance_id,operation_id):
             authorization_event_id,result_event_id,created_at FROM procedure_agent_operation_authorizations
             WHERE user_id=%s AND instance_id=%s AND operation_id=%s""",(*scope,operation_id))
         auth=cur.fetchone()
+        dispatches=read_dispatch_rows(cur,*scope,operation_id=operation_id)
         return OperationDetail(instance_id=scope[1],observed_at=now,operation=op,
             dependencies=[Dependency(**stringify(r,{"version"})) for r in deps[:200]],dependencies_truncated=len(deps)>200,
             resources=[Reservation(**stringify(r,{"claim_generation"})) for r in resources[:64]],resources_truncated=len(resources)>64,
@@ -267,7 +271,8 @@ def read_operation(connection,token,instance_id,operation_id):
                 for k in Diagnostic.model_fields}) for r in diag["records"]],diagnostics_truncated=diag["truncated"],
             checkpoints=[Checkpoint(**stringify(r,{"claim_generation","task_version","run_version","step_version",
                 "selection_generation","background_epoch"})) for r in checkpoints[:32]],checkpoints_truncated=len(checkpoints)>32,
-            authorization=Authorization(**stringify(auth,{"selection_generation","approved_background_epoch"})) if auth else None)
+            authorization=Authorization(**stringify(auth,{"selection_generation","approved_background_epoch"})) if auth else None,
+            model_dispatches=[observation(r) for r in dispatches[:32]],model_dispatches_truncated=len(dispatches)>32)
     return _read(connection,token,instance_id,query)
 
 
