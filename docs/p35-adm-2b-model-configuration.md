@@ -173,3 +173,35 @@ delete history or un-revoke credentials. Existing CLI and Tkinter remain.
 Disposition: ADM-C3–C7 implementation candidate, pending exact-head CI and
 manual browser/host acceptance. ADM-2C remains next; no independent gates
 are closed by this change.
+
+
+## Development model administration refinement
+
+The same configuration authority now exposes the overview and installed
+model selection without adding an owner. Two read-only configuration
+routes are available:
+
+- GET /api/v1/admin/models/installed: fixed numeric loopback Ollama
+  endpoint, GET /api/tags, no proxies/redirects, bounded response (512 KiB),
+  timeout (3 seconds), validated tag list (128) and optional file sizes.
+  No credential, inference, pull or arbitrary provider URL.
+- GET /api/v1/admin/models/runtime: reads a bounded report over the owning
+  supervisor's same-UID model-settings control action. This describes
+  actual supervisor startup bindings and process liveness, not live model
+  health or dispatch selection. Unavailable/older supervisors are reported
+  without substituting the dashboard's environment.
+
+Both require the separate configuration session and configured registry
+scope. Overview shows configured workload candidates and supports
+previewing fixed local assignments through the existing UPSERT_POLICY
+edit. Profile edits can set optional timeout_seconds (1–300, overriding
+the provider timeout) and thinking (on/off; Ollama only). Missing/null
+overrides retain previous behavior and are omitted from serialization to
+preserve existing immutable revision fingerprints and approval receipts.
+No SQL migration, new registry owner, automatic activation, cloud
+permission or fallback is introduced. Model support is operator-reviewed;
+the catalog does not certify capabilities. Probe timeout remains capped
+at 15 seconds. The application preserves MODEL_UNAVAILABLE while adding
+a finite source-free detail for recognized failures; raw provider errors
+and stored diagnostic reason schema are unchanged. See
+[development quickstart](development-quickstart.md) for the workflow.

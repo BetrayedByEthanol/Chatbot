@@ -530,3 +530,23 @@ def test_proactive_enrichment_downgrade_restores_ordinary_context(dsn,monkeypatc
             (reply.response_id,)).fetchone()
     assert set(ids)==set(ordinary.raw_context_fence.source_turn_ids)
     assert reusable==ordinary.raw_context_fence.reusable
+
+
+def test_public_model_timeout_preserves_admitted_turn_and_no_fallback(dsn,monkeypatch):
+    uid,iid=seed(dsn)
+    install_models(dsn,uid,iid,{"CONVERSATION":("primary","backup")})
+    seen=[]
+    def factory(user,provider,profile,**kwargs):
+        seen.append(profile.model)
+        def fail():
+            raise ModelUnavailable("model gateway request failed (timeout)")
+        return ReplyGateway(profile.model,callback=fail)
+    monkeypatch.setattr("persona_agent.runtime_model_routing._build_gateway",factory)
+    from test_p35_f1_inspection import operator as app_operator
+    token=call(dsn,issue_application_session,app_operator(uid),iid,1)
+    app=AuthenticatedTextApplication(dsn,RegistryRuntime())
+    result=submit(app,token,"Explain a bird nest.","known-timeout-detail")
+    assert result=={"type":"error","code":"MODEL_UNAVAILABLE","detail":"TIMEOUT"}
+    assert seen==["primary"]
+    row=dispatch_rows(dsn,uid,iid)[0]
+    assert row["status"]=="FAILED" and row["owner_result_id"] is None

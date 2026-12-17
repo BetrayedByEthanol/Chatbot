@@ -69,7 +69,10 @@ three database commands and use
 Use `just chat` and `just logs` in separate terminals, `just status` for
 runtime status and `just stop-app` for graceful shutdown. Text chat automatically
 acknowledges displayed replies. `just start-model-admin` opens registry and
-budget configuration without an API-key keyring; `just start-admin-ui-config`
+budget configuration without an API-key keyring. Its Overview shows running
+model bindings, installed Ollama tags and registry workload assignments;
+profiles support persistent timeout and thinking overrides. Use registry
+routing to apply these settings to live inference; `just start-admin-ui-config`
 is still required for protected API credentials. Development legacy chat uses
 a 90-second timeout and disables thinking by default for qwen3.5 tags; see
 the quickstart for overrides and restart requirements. `just run-app`

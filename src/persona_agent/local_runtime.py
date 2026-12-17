@@ -23,6 +23,7 @@ from .local_transport import (
     runtime_directory,same_uid,control,
 )
 from .local_worker import CORE_WORKERS,OPTIONAL_WORKERS,WORKERS
+from .model_runtime_settings import RuntimeModelSettings, startup_model_settings
 
 # Schema feature sentinels, not a full migration journal/checksum proof.
 SCHEMA_TABLES=("persona_selection","application_sessions","operations","outbox",
@@ -35,6 +36,7 @@ class Settings:
     model:str|None
     registry:bool
     workers:tuple[str,...]
+    model_settings:RuntimeModelSettings|None=None
 
     @classmethod
     def from_env(cls,env):
@@ -58,7 +60,8 @@ class Settings:
                         legacy_inference_settings(workload,env)
                     except ValueError:
                         raise LocalUnavailable("invalid legacy inference configuration") from None
-        return cls(dsn,model,mode=="registry",workers)
+        return cls(dsn,model,mode=="registry",workers,
+                   startup_model_settings(model,mode=="registry",workers,env))
 
 
 def check_dependencies(settings,*,probe=True,env=None):
@@ -412,6 +415,14 @@ class Supervisor:
                     from .diagnostic_level_control import LevelChange
                     change=LevelChange.model_validate(request["change"])
                     _send(peer,self.diagnostic_levels.apply(change,draining=self.draining).model_dump(mode="json"))
+                    return
+                if request=={"action":"model-settings"}:
+                    from .model_runtime_settings import RuntimeModelReport
+                    _send(peer,RuntimeModelReport(
+                        state="DRAINING" if self.draining else "RUNNING",
+                        settings=self.settings.model_settings,
+                        worker_states={role:state for role,state in self.status()["workers"].items()
+                                       if role in ("summary","cognition","goal-evaluation")}).model_dump(mode="json"))
                     return
                 if request=={"action":"diagnostic-status"}:
                     _send(peer,self.diagnostic_levels.snapshot(draining=self.draining).model_dump(mode="json"))

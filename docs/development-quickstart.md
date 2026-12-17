@@ -468,9 +468,11 @@ behavior. The overrides are process environment, not persisted in the
 profile; stop/restart with the intended environment. A dashboard-initiated
 restart uses the dashboard launch environment. A longer transport timeout
 is not an extension of a worker's claim lease or a promise of latency.
-Registry mode ignores these legacy overrides and uses its existing
-provider timeout and routing contracts. Per-profile registry thinking
-configuration is a follow-up.
+Registry mode ignores these legacy overrides. Its model profiles can
+persist their own timeout (1–300 seconds) and optional Ollama thinking
+override; otherwise they inherit the provider timeout and existing gateway
+default. Different workload policies may select different profiles of the
+same installed model.
 
 Reuse the privately configured `PERSONA_APPLICATION_DSN`. For an
 existing registry-mode deployment, use its owner-approved
@@ -663,7 +665,59 @@ No protected backend is selected in this mode. Credential inventory/check
 can be read, but credential mutations and cloud credential resolution are
 blocked. Existing cloud provider metadata can still be managed; no new
 cloud provider can be enabled without its protected key. This does not
-alter independently configured runtime authority. For API key operations,
+alter independently configured runtime authority.
+
+In **Model registry → overview**:
+
+1. **Running model configuration** reads a bounded snapshot from the
+   actual supervisor via its existing same-UID control socket. It shows
+   startup routing mode, model/timeout/thinking for legacy conversation,
+   summary, cognition and optional goal evaluation, plus worker liveness.
+   An older or stopped supervisor may not provide these settings. Registry
+   workers resolve a profile per dispatch, so they have no fixed active
+   model to report. Liveness is not execution progress.
+2. **Installed Ollama models** automatically reads the selected numeric
+   loopback endpoint's `/api/tags` catalog. The list is bounded to 128
+   distinct valid tags and includes model file size when available. It
+   neither pulls nor loads models, determines their capabilities, nor runs
+   inference. The Profiles editor also offers a discovered-tag selector;
+   exact manual model identifiers remain supported.
+3. **Workload assignments** shows declared registry candidate order,
+   profile/provider timeout, thinking and audit-persona restrictions.
+   Select an existing enabled private local profile and preview a fixed
+   assignment for a workload. Confirm the exact owner edit. This replaces
+   that workload's policy; the owner rejects invalid dependent persona
+   restrictions. For fallback/adaptive order or restrictions use their
+   existing editors. Candidate order is not actual dispatch selection.
+   Use Route & probes for explicit eligibility and synthetic admission
+   checks, and existing turn/operation diagnostics for historical dispatches.
+
+To switch from the legacy development defaults:
+
+- In Providers, create/enable the local Ollama provider.
+- In Profiles, create enabled profiles with appropriate capabilities,
+  allowed workloads and PRIVATE data permission. Set the optional profile
+  timeout and thinking override. For example, conversation may use a
+  separate profile from cognition, even with the same model tag. Do not
+  set explicit thinking on models that do not support it.
+- In Overview, assign the conversation, short/long summary, cognitive
+  reflection and any enabled goal-evaluation workload. Verify the budget
+  and resource policy and the relevant route/probe results.
+- Stop the runtime before changing its deployment routing. Run
+  `just guided-env-file-configure`, keep the existing database and persona
+  IDs, choose `registry`, confirm the profile, then restart using the
+  updated launch configuration. No UI edit silently changes routing mode,
+  enables an optional worker, or bypasses a missing policy.
+
+Once registry routing is active, committed changes are read at the
+existing revision-pinned inference boundaries. They persist across
+restarts. An already admitted request retains historical attribution;
+a profile timeout does not extend an operation's lease. Synthetic probes
+still have their shorter 15-second maximum transport timeout. The
+original JSON serialization is preserved for profiles without overrides,
+so historical receipt digests and revision fingerprints remain valid.
+
+For API key operations,
 use `just install-credentials` and `just start-admin-ui-config` instead.
 For manual protected configuration, ensure an unlocked Secret Service
 collection and matching session D-Bus address, then set:
@@ -937,10 +991,11 @@ output, scoring, ownership and recovery instructions.
 | Dashboard unavailable / missing assets | Build dashboard/dist; check Python admin-web extra, Node version, interactive terminal, loopback port and trusted asset path. |
 | Database unreachable or incomplete schema | Run persona-local doctor; verify private DSN and migration state. Never initialize over an existing DB. |
 | Restore startup blocked | Investigate restore interlock and schema/evidence; do not bypass quarantine or activation guards. |
-| Ollama unavailable / model not listed | Verify server at loopback 11434, ollama list, exact model tags and configured worker overrides. Registry mode requires owner probes. |
+| Ollama unavailable / model not listed | Verify server at loopback 11434, ollama list, exact model tags and running settings in Model registry → overview. Registry mode requires owner probes. |
+| MODEL_UNAVAILABLE with detail TIMEOUT, INVALID_PROVIDER_RESPONSE, ROUTE_UNAVAILABLE or BUDGET_UNAVAILABLE | Inspect the finite failure detail and exact runtime/registry settings. Use existing retry/recovery keys rather than submit duplicate text. Not all model failures have a more specific detail; persistent diagnostics retain the existing reason contract. |
 | Managed chat/logs credential revoked, stale or lost | Review the configured scope; use just recover-local-session only for an intentional replacement. |
 | Browser credential rejected | Check selected authority, configured instance, expiry/revocation and application generation; issue a fresh appropriate credential via trusted owner. |
-| Model registry/budget pages unavailable | Explicitly enable credentials; check trusted PERSONA_ADMIN_* scope and protected backend. Do not use an inspection token or plaintext key workaround. |
+| Model registry/budget pages unavailable | Use just start-model-admin and the separate configuration credential; check trusted PERSONA_ADMIN_* scope. Only protected API credentials require the protected backend. |
 | Empty live logs | Verify both collection UUIDs and startup level, runtime state and matching inspection scope; generate a synthetic turn. |
 | Runtime or evaluation busy | Check supervisor status and ownership; cancel/stop through the correct owner. Never delete locks, reset leases or kill arbitrary processes to force admission. |
 | Worker alive but no progress | Inspect queues, resource pools, authorization, model eligibility, background preparation/epoch and actual owner results. Liveness is not a progress certificate. |

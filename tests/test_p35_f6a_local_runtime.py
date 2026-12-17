@@ -57,14 +57,14 @@ def local_dir(tmp_path):
 
 
 class Running:
-    def __init__(self,directory,app,*,diagnostics=None):
+    def __init__(self,directory,app,*,diagnostics=None,settings=None):
         self.directory=directory
         self.lock=_lock(directory)
         self.app_server=_listen(directory,APP_SOCKET)
         self.ctrl_server=_listen(directory,CONTROL_SOCKET)
         self.child=Child()
         self.supervisor=Supervisor(directory,self.lock,app,
-            Settings("secret-dsn","test",False,("text",)),
+            settings or Settings("secret-dsn","test",False,("text",)),
             {"database":"REACHABLE","schema":"FEATURE_SENTINELS_PRESENT","provider":"MODELS_LISTED"},
             spawn=lambda _:self.child,diagnostics=diagnostics)
         self.thread=threading.Thread(target=self.supervisor.serve,
@@ -338,3 +338,30 @@ def test_legacy_startup_validates_only_configured_workloads():
             Settings.from_env({**base,**changes})
     assert Settings.from_env({**base,"PERSONA_MODEL_ROUTING":"registry",
                              "PERSONA_SUMMARY_THINKING":"invalid"}).registry
+
+def test_supervisor_reports_actual_startup_model_bindings(local_dir):
+    env={"PERSONA_APPLICATION_DSN":"postgresql://private:secret@localhost/db",
+         "PERSONA_APPLICATION_MODEL":"qwen3.5:9b","PERSONA_LOCAL_WORKERS":"summary,cognition",
+         "SUMMARY_MODEL":"qwen2.5:7b","PERSONA_SUMMARY_TIMEOUT_SECONDS":"45",
+         "PERSONA_CONVERSATION_THINKING":"off","PERSONA_CONVERSATION_TIMEOUT_SECONDS":"90"}
+    settings=Settings.from_env(env)
+    running=Running(local_dir,FakeApplication(),settings=settings)
+    try:
+        # Changing a separate environment mapping cannot change the
+        # owning supervisor's recorded startup settings.
+        env["SUMMARY_MODEL"]="wrong"
+        report=control(local_dir,"model-settings")
+        assert report["state"]=="RUNNING"
+        rows={r["role"]:r for r in report["settings"]["bindings"]}
+        assert rows["conversation"]["model"]=="qwen3.5:9b"
+        assert rows["conversation"]["timeout_seconds"]==90 and rows["conversation"]["thinking"]=="off"
+        assert rows["summary"]["model"]=="qwen2.5:7b" and rows["summary"]["timeout_seconds"]==45
+        assert rows["cognition"]["model"]=="qwen3.5:9b"
+        assert not rows["goal-evaluation"]["configured"] and rows["goal-evaluation"]["model"] is None
+        assert "secret" not in json.dumps(report)
+        assert not running.supervisor.app.requests
+    finally:
+        running.close()
+    registry=Settings.from_env({**env,"PERSONA_MODEL_ROUTING":"registry"}).model_settings
+    assert registry.routing=="registry" and all(row.model is None and row.timeout_seconds is None
+        for row in registry.bindings)

@@ -283,9 +283,14 @@ class AuthenticatedTextApplication:
             return fail(DiagnosticReason.STALE)
         except (IdempotencyConflict,VersionConflict):
             return fail(DiagnosticReason.CONFLICT)
-        except ModelUnavailable:
-            return fail(DiagnosticReason.MODEL_UNAVAILABLE,severity=Severity.ERROR,
+        except ModelUnavailable as exc:
+            from .model_failure_details import public_model_failure
+            result=fail(DiagnosticReason.MODEL_UNAVAILABLE,severity=Severity.ERROR,
                         outcome=DiagnosticOutcome.FAILED)
+            detail=public_model_failure(exc)
+            if detail is not None:
+                result["detail"]=detail
+            return result
         except (ValidationError,ValueError):
             return fail(DiagnosticReason.INVALID_REQUEST)
         except Exception:

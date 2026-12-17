@@ -905,6 +905,29 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
         from .model_registry_contracts import RoutePlan
         from .model_probe import ProbeResult
         registry_admin = credential_admin.registry_admin()
+        from .model_discovery import InstalledModels, discover_installed_models
+        from .model_runtime_settings import RuntimeModelReport
+
+        @app.get(PREFIX + "/models/installed", response_model=InstalledModels)
+        def model_installed(request: Request, endpoint: Literal[
+                "http://127.0.0.1:11434","http://[::1]:11434"]="http://127.0.0.1:11434"):
+            session_for(request, "configuration")
+            # Validate the configured owner scope before local discovery.
+            credential_call(registry_admin.inventory)
+            return discover_installed_models(endpoint)
+
+        @app.get(PREFIX + "/models/runtime", response_model=RuntimeModelReport)
+        def model_runtime(request: Request):
+            session_for(request, "configuration")
+            credential_call(registry_admin.inventory)
+            if runtime_controller is None:
+                return RuntimeModelReport(state="UNAVAILABLE")
+            from .local_transport import control
+            try:
+                return RuntimeModelReport.model_validate(
+                    control(runtime_controller.directory,"model-settings",timeout=1))
+            except (OSError,ValueError,LocalUnavailable):
+                return RuntimeModelReport(state="UNAVAILABLE")
 
         @app.get(PREFIX + "/models", response_model=ModelInventory)
         def model_inventory(request: Request):

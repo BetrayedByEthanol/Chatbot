@@ -261,3 +261,46 @@ def test_local_model_configuration_without_keyring(dsn,tmp_path,monkeypatch):
         enable=preview(client,"2",{**cloud,"enabled":True})
         assert client.post(PATH+"/apply",json={**enable,"confirmed":True}).status_code==422
         assert client.get(PATH).json()["revision"]=="2"
+
+def test_model_discovery_and_running_settings_authority(dsn,configured,monkeypatch):
+    uid,iid,backend,admin,client=configured
+    calls=[]
+    def stub(req,*,timeout):
+        calls.append(req.full_url)
+        return FakeHTTPResponse(b'{"models":[{"name":"qwen3.5:9b","size":6600000000}]}')
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",stub)
+    assert client.get(PATH+"/installed").status_code==401
+    assert login(client,"operator",OPERATOR).status_code==200
+    assert client.get(PATH+"/installed").status_code==403
+    assert client.get(PATH+"/runtime").status_code==403
+    assert not calls
+    assert login(client,"configuration",CONFIG).status_code==200
+    assert client.get(PATH+"/installed",params={"endpoint":"http://remote.invalid"}).status_code==422
+    assert not calls
+    value=client.get(PATH+"/installed").json()
+    assert value["models"]==[{"model":"qwen3.5:9b","size_bytes":6600000000}]
+    assert calls==["http://127.0.0.1:11434/api/tags"]
+    assert client.get(PATH+"/runtime").json()["state"]=="UNAVAILABLE"
+    assert client.get(PATH).json()["revision"]=="0"
+
+
+def test_http_profile_overrides_and_fixed_assignment_commit(dsn,configured):
+    uid,iid,backend,admin,client=configured
+    assert login(client,"configuration",CONFIG).status_code==200
+    pid=str(uuid4())
+    provider={"action":"UPSERT_PROVIDER","provider_id":pid,"kind":"OLLAMA",
+        "endpoint":"http://127.0.0.1:11434","enabled":True,"timeout_seconds":25}
+    commit(client,preview(client,"0",provider))
+    profile=fixture_spec().profiles[0].model_dump(mode="json")
+    profile.update(provider_id=pid,model="qwen3.5:9b",timeout_seconds=90,thinking="off")
+    edit={"action":"UPSERT_PROFILE","profile":profile}
+    p=preview(client,"1",edit)
+    tampered={**p,"plan":{**p["plan"],"edit":{**edit,"profile":{**profile,"thinking":"on"}}},"confirmed":True}
+    assert client.post(PATH+"/apply",json=tampered).status_code==403
+    assert commit(client,p)["owner_revision"]==2
+    policy={"action":"UPSERT_POLICY","policy":{"workload":"CONVERSATION","mode":"FIXED",
+        "profile_ids":[profile["profile_id"]]}}
+    assert commit(client,preview(client,"2",policy))["owner_revision"]==3
+    saved=client.get(PATH).json()["spec"]
+    assert saved["profiles"][0]["timeout_seconds"]==90 and saved["profiles"][0]["thinking"]=="off"
+    assert saved["policies"]==[policy["policy"]]

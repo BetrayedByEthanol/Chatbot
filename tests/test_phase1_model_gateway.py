@@ -165,3 +165,65 @@ def test_configured_legacy_gateway_applies_settings_but_registry_ignores_them(mo
     assert gateway.timeout_seconds==90 and gateway.thinking is False
     monkeypatch.setenv("PERSONA_CONVERSATION_TIMEOUT_SECONDS","invalid")
     assert isinstance(configured_gateway(None,registry=True,legacy_workload="CONVERSATION"),RegistryRuntime)
+
+def test_installed_model_discovery_is_bounded_and_sanitized(monkeypatch):
+    pytest.importorskip("psycopg")
+    from persona_agent.model_discovery import discover_installed_models
+    seen=[]
+    def stub(req,*,timeout):
+        seen.append((req.full_url,req.get_method(),timeout))
+        body={"models":[{"model":"qwen3.5:9b","size":6600000000,"digest":"not-returned"},
+                         {"name":"qwen2.5:7b","size":True},{"name":"qwen3.5:9b","size":6600000000},
+                         {"name":"bad\nname"},{"name":"https://user:secret@remote.invalid"}]}
+        return FakeHTTPResponse(json.dumps(body).encode())
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",stub)
+    result=discover_installed_models("http://127.0.0.1:11434")
+    assert result.status=="AVAILABLE" and not result.truncated
+    assert [row.model for row in result.models]==["qwen2.5:7b","qwen3.5:9b"]
+    assert result.models[0].size_bytes is None and result.models[1].size_bytes==6600000000
+    assert "not-returned" not in result.model_dump_json() and "secret" not in result.model_dump_json()
+    assert seen==[("http://127.0.0.1:11434/api/tags","GET",3)]
+    with pytest.raises(ValueError):
+        discover_installed_models("http://example.invalid:11434")
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",
+        lambda *args,**kwargs:FakeHTTPResponse(b"x"*524289))
+    assert discover_installed_models("http://[::1]:11434").status=="INVALID_RESPONSE"
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",
+        lambda *args,**kwargs:FakeHTTPResponse(json.dumps({"models":[{"name":f"model-{i:03d}"} for i in range(129)]}).encode()))
+    result=discover_installed_models("http://127.0.0.1:11434")
+    assert result.truncated and len(result.models)==128
+    def unavailable(*a,**kw):
+        raise TimeoutError("private transport detail")
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",unavailable)
+    assert discover_installed_models("http://127.0.0.1:11434").status=="UNAVAILABLE"
+
+
+def test_registry_profile_timeout_and_thinking_apply_to_real_adapter(monkeypatch):
+    pytest.importorskip("psycopg")
+    from test_p35_f3a_model_contracts import fixture_spec
+    from persona_agent.registered_model_gateway import _build_gateway
+    from uuid import uuid4
+    spec=fixture_spec()
+    provider=spec.providers[0]
+    old=spec.profiles[0]
+    profile=old.model_copy(update={"timeout_seconds":90,"thinking":"off"})
+    seen=[]
+    def stub(req,*,timeout):
+        seen.append((json.loads(req.data),timeout))
+        return FakeHTTPResponse(b'{"message":{"content":"OK"}}')
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",stub)
+    for p,probe in ((old,False),(profile,False),(profile,True)):
+        gateway=_build_gateway(uuid4(),provider,p,probe=probe)
+        assert gateway.generate([ModelMessage("user","Hi")]).text=="OK"
+    assert seen[0][1]==25 and "think" not in seen[0][0]
+    assert seen[1][1]==90 and seen[1][0]["think"] is False
+    assert seen[2][1]==15 and seen[2][0]["think"] is False
+
+
+def test_public_failure_detail_is_finite_and_never_echoes_model_text():
+    from persona_agent.model_failure_details import public_model_failure
+    assert public_model_failure(ModelUnavailable("model gateway request failed (timeout)"))=="TIMEOUT"
+    assert public_model_failure(ModelUnavailable("invalid structured model reply"))=="INVALID_PROVIDER_RESPONSE"
+    assert public_model_failure(ModelUnavailable("registered model budget unavailable"))=="BUDGET_UNAVAILABLE"
+    assert public_model_failure(ModelUnavailable("private provider content")) is None
+    assert public_model_failure(ValueError("model gateway request failed (timeout)")) is None
