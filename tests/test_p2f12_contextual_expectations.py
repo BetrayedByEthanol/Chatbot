@@ -385,7 +385,9 @@ def test_cognitive_worker_survives_expectation_conflict_and_retries(dsn,monkeypa
 
         gateway=EmptyModel()
         monkeypatch.setattr(engine,"prepare_cognition",prepare)
-        monkeypatch.setattr(auto,"OllamaChatGateway",lambda **kwargs:gateway)
+        # The worker now constructs its adapter through configured_gateway.
+        monkeypatch.setenv("PERSONA_MODEL_ROUTING","legacy")
+        monkeypatch.setattr("persona_agent.model_gateway.OllamaChatGateway",lambda **kwargs:gateway)
         monkeypatch.setattr(auto,"run_cognitive_scheduling_tick",schedule)
         monkeypatch.setattr(auto,"run_one_cognitive_operation",run_attempt)
         auto.run_cognitive_worker(dsn,model="fixture",worker_id="expectation-conflict",
