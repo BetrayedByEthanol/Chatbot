@@ -33,7 +33,7 @@ export function InstalledModelSelect({endpoint,change}:{endpoint:string;change:(
     <button type="button" className="secondary" onClick={reload}>Refresh installed models</button>
   </div>;
 }
-export function ModelOverview({inventory,busy,submit,unified=false}:{inventory:Inventory;busy:boolean;submit:(edit:Edit)=>void;unified?:boolean}) {
+export function ModelOverview({inventory,busy,submit,unified=false,editorEpoch=0}:{inventory:Inventory;busy:boolean;submit:(edit:Edit)=>void;unified?:boolean;editorEpoch?:number}) {
   const [endpoint,setEndpoint]=useState(LOCAL_ENDPOINTS[0]);
   const {catalog,failed,reload}=useCatalog(endpoint);
   const [runtime,setRuntime]=useState<RuntimeModelReport|null>(null);
@@ -74,7 +74,7 @@ export function ModelOverview({inventory,busy,submit,unified=false}:{inventory:I
     <div className="panel"><h2>Workload assignments</h2>
       <p className="muted">User-wide registry revision {inventory.revision}; profile settings persist across restarts. Fixed assignment replaces the whole policy for that workload; existing restrictions must remain valid. No legacy fallback or automatic runtime switch.</p>
       <p className="muted">Choose a model tag directly. Saving creates the enabled local provider if absent, creates or updates a dedicated profile and assigns it in one reviewed registry revision. Existing advanced policies are replaced only on confirmation.</p>
-      {LIVE_WORKLOADS.map(workload=><Assignment key={workload+":"+endpoint} inventory={inventory} workload={workload} busy={busy} submit={submit}
+      {LIVE_WORKLOADS.map(workload=><Assignment key={workload+":"+endpoint+":"+editorEpoch} inventory={inventory} workload={workload} busy={busy} submit={submit}
         endpoint={endpoint} tags={catalog?.models.map(m=>m.model)??[]} runtime={runtime}/> )}
       <p className="muted">These are configured policy candidates in declared order, not actual dispatches or eligibility guarantees. Use Route &amp; probes for exact persona/capability/context eligibility and explicit synthetic admission checks.</p>
     </div>
@@ -129,7 +129,7 @@ function Assignment({inventory,workload,busy,submit,endpoint,tags,runtime}:{inve
       <label className="check-option"><input type="checkbox" checked={structured} onChange={e=>setStructured(e.target.checked)}/>I have verified this model supports structured JSON output{workload==="COGNITIVE_REFLECTION"?" (required)":""}</label>
       {!provider?.enabled&&provider&&<p className="warning">Enable the existing local provider explicitly in Providers first.</p>}
       <p className="muted">{provider?"Uses existing local provider.":"Creates the local Ollama provider."} {reusable?"Updates the existing dedicated profile.":"Creates a dedicated profile (48,000 context characters; 4,096 output tokens; one concurrent slot)."} Existing restrictions are never rewritten. Verify capability and budgets.</p>
-      <button disabled={!valid} onClick={()=>submit({action:"ASSIGN_LOCAL_MODEL",workload,endpoint,model,
+      <button data-model-review={workload} disabled={!valid} onClick={()=>submit({action:"ASSIGN_LOCAL_MODEL",workload,endpoint,model,
         provider_id:provider?.provider_id??crypto.randomUUID(),profile_id:reusable?.profile_id??crypto.randomUUID(),
         timeout_seconds:timeout,thinking:thinking==="default"?null:thinking,structured})}>Save assignment (review)</button>
     </fieldset>
