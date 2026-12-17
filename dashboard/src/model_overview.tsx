@@ -118,8 +118,8 @@ function Assignment({inventory,workload,busy,submit,endpoint,tags,runtime}:{inve
         {restriction&&!restriction.profile_ids.includes(id)?" · restricted for audit persona":""}</li>;
     })}</ol>:null}
     <fieldset disabled={busy}><legend>Direct fixed assignment</legend>
-      <label>Installed model for {workload}<select value={tags.includes(model)?model:""} onChange={e=>{if(e.target.value)setModel(e.target.value);}}>
-        <option value="">Select installed model</option>{tags.map(tag=><option key={tag}>{tag}</option>)}
+      <label>Installed model for {workload}<select aria-label={`Installed model for ${workload}`} value={tags.includes(model)?model:""} onChange={e=>{if(e.target.value)setModel(e.target.value);}}>
+        <option value="">Select installed model</option>{tags.map(tag=><option key={tag} value={tag}>{tag}</option>)}
       </select></label>
       <label>Exact model tag<input value={model} maxLength={128} onChange={e=>setModel(e.target.value)}/></label>
       <label>Timeout (seconds)<input type="number" min={1} max={300} step={1} value={Number.isFinite(timeout)?timeout:""} onChange={e=>setTimeoutSeconds(e.target.valueAsNumber)}/></label>

@@ -230,10 +230,15 @@ def test_integrated_dashboard(browser_dsn, tmp_path, monkeypatch):
                     disconnect(page, base)
 
                     # Configuration authority, actual registry/credential/budget owners.
-                    with page.expect_response(response_for("/models/runtime", "GET")) as runtime_report:
+                    with page.expect_response(response_for("/models/runtime", "GET")) as runtime_report, \
+                            page.expect_response(response_for("/models/installed", "POST")) as catalog:
                         browser_login(page, "configuration", config_token, "Model registry")
                     assert runtime_report.value.status == 200
                     assert runtime_report.value.json() == report, "HTTP startup model projection differs from supervisor"
+                    assert catalog.value.status == 200
+                    discovered = catalog.value.json()
+                    assert discovered["status"] == "AVAILABLE"
+                    assert discovered["models"] == [{"model": "qwen3.5:9b", "size_bytes": 6600000000}]
                     expect(page.get_by_text("revision 0", exact=False).first).to_be_visible(timeout=15_000)
                     assert page.request.get(base + PREFIX + "/runtime/status").status == 403
                     expect(page.get_by_role("heading",name="Running model configuration",exact=True)).to_be_visible()
@@ -248,12 +253,18 @@ def test_integrated_dashboard(browser_dsn, tmp_path, monkeypatch):
                     expect(page.get_by_text("Legacy routing is running.",exact=False)).to_be_visible()
                     # Fresh registry: a direct save creates provider, dedicated
                     # profile and policy together, without visiting advanced editors.
-                    installed = page.get_by_label("Installed model for CONVERSATION",exact=True)
-                    expect(installed.locator("option", has_text="qwen3.5:9b")).to_have_count(1)
+                    installed = page.get_by_role("combobox", name="Installed model for CONVERSATION", exact=True)
+                    expect(installed).to_be_visible()
+                    expect(installed.locator('option[value="qwen3.5:9b"]')).to_have_count(1)
                     installed.select_option("qwen3.5:9b")
+                    expect(installed).to_have_value("qwen3.5:9b")
                     # Select the direct assignment row rather than the ancestor overview panel.
                     row=page.get_by_role("heading",name="CONVERSATION",exact=True).locator("..")
-                    row.get_by_role("button",name="Save assignment (review)",exact=True).click()
+                    expect(row.get_by_label("Exact model tag", exact=True)).to_have_value("qwen3.5:9b")
+                    with page.expect_response(response_for("/models/preview", "POST")) as prepared:
+                        row.get_by_role("button",name="Save assignment (review)",exact=True).click()
+                    assert prepared.value.status == 200
+                    assert prepared.value.json()["plan"]["edit"]["model"] == "qwen3.5:9b"
                     expect(page.get_by_role("heading",name="Exact edit preview",exact=True)).to_be_visible()
                     with page.expect_response(response_for("/models/apply","POST")) as applied:
                         button(page,"Confirm edit").click()
