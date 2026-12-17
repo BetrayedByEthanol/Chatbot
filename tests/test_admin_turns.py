@@ -117,11 +117,19 @@ def test_actual_ingress_preflight_context_commit_ack_replay_and_privacy(dsn):
 
 def test_registered_dispatch_exact_owner_link_and_missing_collected_telemetry(dsn,monkeypatch):
     uid,iid=seed(dsn)
-    install_models(dsn,uid,iid,{"CONVERSATION":("local-chat",)})
+    spec,profiles=install_models(dsn,uid,iid,{"CONVERSATION":("local-chat",)})
     token=credential(dsn,uid,iid)
     entered=call(dsn,ingest_text,actor(uid),command(iid,text="Explain oak trees."))
     monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",lambda *a,**k:provider_reply())
     response=call(dsn,respond_to_text,actor(uid),entered.turn_id,RegistryRuntime())
+    # Change the same profile ID after execution; old attribution must not
+    # resolve against the latest registry or the startup configuration.
+    from persona_agent.model_registry import replace_registry
+    from persona_agent.model_registry_contracts import RegistrySpec
+    from test_p35_f3a_model_registry import operator as registry_operator,replace_command
+    revised=spec.model_dump(mode="json")
+    revised["profiles"][0].update(model="replacement-chat",timeout_seconds=180,thinking="on")
+    call(dsn,replace_registry,registry_operator(uid),replace_command(iid,RegistrySpec.model_validate(revised),1))
     with client_for(dsn,iid) as client:
         assert login(client,"inspection",token.token).status_code==200
         result=timeline(client,entered.turn_id)
@@ -132,6 +140,19 @@ def test_registered_dispatch_exact_owner_link_and_missing_collected_telemetry(ds
         assert dispatch[0]["dispatch_id"]==dispatch[1]["dispatch_id"]
         assert dispatch[1]["response_id"]==str(response.response_id)
         assert dispatch[1]["outcome"]=="SUCCEEDED" and dispatch[1]["duration_ms"] is not None
+        for entry in dispatch:
+            metadata=entry["model_attribution"]
+            assert metadata["model"]=="local-chat"
+            assert metadata["provider_kind"]=="OLLAMA"
+            assert metadata["workload"]=="CONVERSATION"
+            assert metadata["profile_id"]==str(profiles["local-chat"].profile_id)
+            assert metadata["registry_revision"]=="1"
+            assert metadata["configured_timeout_seconds"]==25
+            assert metadata["configured_thinking"]=="default"
+            assert metadata["context_chars"]>0
+        assert "replacement-chat" not in repr(dispatch)
+        assert "127.0.0.1" not in repr(dispatch)
+        assert all(e["model_attribution"] is None for e in result["entries"] if e["source"]!="DISPATCH")
         assert result["delivered_ms"] is None and result["first_token_ms"] is None
 
 
