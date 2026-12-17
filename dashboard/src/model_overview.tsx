@@ -51,7 +51,10 @@ export function ModelOverview({inventory,busy,submit,unified=false}:{inventory:I
     <div className="panel"><h2>Running model configuration</h2>
       <button className="secondary" disabled={busy} onClick={()=>setRefresh(n=>n+1)}>Refresh running settings</button>
       {settings?<><p>Runtime {runtime?.state} · {settings.routing} routing</p>
-        <table><thead><tr><th>Application / worker</th><th>Workloads</th><th>Model</th><th>Timeout (seconds)</th><th>Thinking</th></tr></thead>
+        <table aria-label="Running model configuration"><thead><tr>
+          <th scope="col">Application / worker</th><th scope="col">Workloads</th>
+          <th scope="col">Model</th><th scope="col">Timeout (seconds)</th><th scope="col">Thinking</th>
+        </tr></thead>
           <tbody>{settings.bindings.map(row=><tr key={row.role}>
             <td>{row.role}<br/><small>{row.role==="conversation"?runtime?.state:runtime?.worker_states?.[row.role]??"Not configured"}</small></td>
             <td>{row.workloads.join(", ")}</td>

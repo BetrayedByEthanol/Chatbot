@@ -38,6 +38,7 @@ from persona_agent.diagnostics import (
 from persona_agent.inspection import revoke_inspection_session
 from persona_agent.inspection_consent import revoke_inspection_consent
 from persona_agent.memory import admit_memory
+from persona_agent.local_transport import control
 from test_mvp07a_application import provision
 from test_p35_f1_inspection import operator
 from test_p35_f2a_developer_cli import credential
@@ -147,12 +148,23 @@ def test_integrated_dashboard(browser_dsn, tmp_path, monkeypatch):
         return FakeHTTPResponse(b'{"models":[{"model":"qwen3.5:9b","size":6600000000}]}')
     monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",tags)
     running = Running(runtime.directory, owner, diagnostics=buffer,settings=Settings.from_env({
-        "PERSONA_APPLICATION_DSN":dsn,"PERSONA_APPLICATION_MODEL":"test",
+        "PERSONA_APPLICATION_DSN":dsn,"PERSONA_APPLICATION_MODEL":"qwen3.5:9b",
         "PERSONA_LOCAL_WORKERS":"text","PERSONA_CONVERSATION_TIMEOUT_SECONDS":"90",
         "PERSONA_CONVERSATION_THINKING":"off"}))
     server = None
     thread = None
     try:
+        # Prove the fixture exposes real startup settings before testing
+        # the HTTP projection and the browser. The discovered catalog is
+        # not evidence of the model used by the running supervisor.
+        report = control(runtime.directory, "model-settings")
+        assert report["state"] == "RUNNING"
+        assert report["settings"]["routing"] == "legacy"
+        conversation_binding = next(row for row in report["settings"]["bindings"]
+                                    if row["role"] == "conversation")
+        assert conversation_binding["model"] == "qwen3.5:9b"
+        assert conversation_binding["timeout_seconds"] == 90
+        assert conversation_binding["thinking"] == "off"
         # Bind the actual socket before serving; no externally accessible host.
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", 0))
@@ -218,18 +230,27 @@ def test_integrated_dashboard(browser_dsn, tmp_path, monkeypatch):
                     disconnect(page, base)
 
                     # Configuration authority, actual registry/credential/budget owners.
-                    browser_login(page, "configuration", config_token, "Model registry")
+                    with page.expect_response(response_for("/models/runtime", "GET")) as runtime_report:
+                        browser_login(page, "configuration", config_token, "Model registry")
+                    assert runtime_report.value.status == 200
+                    assert runtime_report.value.json() == report, "HTTP startup model projection differs from supervisor"
                     expect(page.get_by_text("revision 0", exact=False).first).to_be_visible(timeout=15_000)
                     assert page.request.get(base + PREFIX + "/runtime/status").status == 403
                     expect(page.get_by_role("heading",name="Running model configuration",exact=True)).to_be_visible()
-                    expect(page.get_by_role("columnheader",name="Timeout (seconds)",exact=True)).to_be_visible(timeout=15_000)
-                    expect(page.get_by_role("cell",name="90",exact=True)).to_be_visible(timeout=15_000)
-                    expect(page.get_by_role("cell",name="off",exact=True)).to_be_visible(timeout=15_000)
-                    expect(page.get_by_role("cell",name="qwen3.5:9b",exact=True)).to_be_visible(timeout=15_000)
+                    running_table = page.get_by_role("table", name="Running model configuration", exact=True)
+                    expect(running_table).to_be_visible(timeout=15_000)
+                    for name in ("Model", "Timeout (seconds)", "Thinking"):
+                        expect(running_table.get_by_role("columnheader", name=name, exact=True)).to_be_visible()
+                    conversation_row = running_table.get_by_role("row").filter(has_text="CONVERSATION")
+                    expect(conversation_row).to_have_count(1)
+                    for value in ("qwen3.5:9b", "90", "off"):
+                        expect(conversation_row.get_by_role("cell", name=value, exact=True)).to_be_visible()
                     expect(page.get_by_text("Legacy routing is running.",exact=False)).to_be_visible()
                     # Fresh registry: a direct save creates provider, dedicated
                     # profile and policy together, without visiting advanced editors.
-                    page.get_by_label("Installed model for CONVERSATION",exact=True).select_option("qwen3.5:9b")
+                    installed = page.get_by_label("Installed model for CONVERSATION",exact=True)
+                    expect(installed.locator("option", has_text="qwen3.5:9b")).to_have_count(1)
+                    installed.select_option("qwen3.5:9b")
                     # Select the direct assignment row rather than the ancestor overview panel.
                     row=page.get_by_role("heading",name="CONVERSATION",exact=True).locator("..")
                     row.get_by_role("button",name="Save assignment (review)",exact=True).click()
