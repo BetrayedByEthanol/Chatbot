@@ -55,7 +55,7 @@ def run(role,dsn,stop,*,model):
     elif role=="goal-evaluation":
         from .goal_autonomy_worker import run_goal_evaluation_worker
         from .runtime_model_routing import configured_gateway
-        run_goal_evaluation_worker(dsn,configured_gateway(os.environ.get("OLLAMA_MODEL") or model),stop=stop)
+        run_goal_evaluation_worker(dsn,configured_gateway(os.environ.get("OLLAMA_MODEL") or model,legacy_workload="GOAL_EVALUATION"),stop=stop)
     else:
         raise ValueError("unknown local worker")
 

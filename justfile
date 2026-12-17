@@ -60,6 +60,10 @@ run-all:
 start-admin-ui-config:
     .venv/bin/python scripts/dev_tasks.py start-admin-ui-config
 
+# Local model registry and budgets without an API-key keyring.
+start-model-admin:
+    .venv/bin/python scripts/dev_tasks.py start-model-admin
+
 # Native administration/credential issuance UI.
 start-native-admin:
     .venv/bin/python scripts/dev_tasks.py start-native-admin

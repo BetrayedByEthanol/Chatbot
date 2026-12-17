@@ -23,6 +23,7 @@ from .budget_contracts import BudgetUnavailable
 from .context_accounting import context_allocation
 from .execution_budgets import current_budget,dispatch_priority,profile_budget,reserve_live_dispatch
 from .operation_contracts import require_idle,require_claim,require_current_authority,StaleOperation
+from .legacy_inference import legacy_inference_settings
 
 
 @dataclass(frozen=True,slots=True)
@@ -39,8 +40,8 @@ def registry_mode_enabled(env=None):
     return value=="registry"
 
 
-def configured_gateway(model,*,registry=None,**settings):
-    """Legacy constructor remains identical unless explicitly opted in."""
+def configured_gateway(model,*,registry=None,legacy_workload=None,**settings):
+    """Legacy settings are opt-in per call site; registry remains authoritative."""
     if registry is None:
         registry=registry_mode_enabled()
     if type(registry) is not bool:
@@ -48,6 +49,8 @@ def configured_gateway(model,*,registry=None,**settings):
     if registry:
         return RegistryRuntime()
     from .model_gateway import OllamaChatGateway
+    if legacy_workload is not None:
+        settings={**legacy_inference_settings(legacy_workload),**settings}
     return OllamaChatGateway(model=model,**settings)
 
 

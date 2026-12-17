@@ -230,3 +230,34 @@ def test_workload_probe_uses_configured_local_order_and_denies_no_candidate(dsn,
     rows=dispatch_rows(dsn,uid,iid)
     assert [(r["profile_id"],r["registry_revision"]) for r in rows]==[
         (primary.profile_id,1),(summary.profile_id,1)]
+
+def test_local_model_configuration_without_keyring(dsn,tmp_path,monkeypatch):
+    from persona_agent.credential_backend import CredentialUnavailable
+    uid,iid=seed(dsn)
+    env={"PERSONA_ADMIN_DSN":dsn,"PERSONA_ADMIN_USER_ID":str(uid),
+         "PERSONA_ADMIN_INSTANCE_ID":str(iid),"PERSONA_ADMIN_PRINCIPAL_ID":str(uuid4())}
+    with pytest.raises(CredentialUnavailable):
+        CredentialAdmin.from_env(env)
+    admin=CredentialAdmin.from_env(env,local_models_only=True)
+    controller=RuntimeController(tmp_path/"runtime",env={})
+    app=create_admin_api(dsn=dsn,directory=controller.directory,instance_id=iid,
+        runtime_controller=controller,operator_digest=hashlib.sha256(OPERATOR.encode()).digest(),
+        credential_admin=admin,configuration_digest=hashlib.sha256(CONFIG.encode()).digest())
+    with TestClient(app,base_url=BASE,headers={"Origin":BASE}) as client:
+        assert login(client,"operator",OPERATOR).status_code==200
+        assert client.get(PATH).status_code==403
+        assert login(client,"configuration",CONFIG).status_code==200
+        local={"action":"UPSERT_PROVIDER","provider_id":str(uuid4()),"kind":"OLLAMA",
+               "endpoint":"http://127.0.0.1:11434","enabled":True,"timeout_seconds":90}
+        assert commit(client,preview(client,"0",local))["owner_revision"]==1
+        cloud={"action":"UPSERT_PROVIDER","provider_id":str(uuid4()),"kind":"OPENAI",
+               "endpoint":"https://api.openai.com/v1","enabled":False,"timeout_seconds":25}
+        p=preview(client,"1",cloud)
+        cid=p["plan"]["new_credential_id"]
+        commit(client,p)
+        assert client.post(PREFIX+"/credentials/check",json={"credential_id":cid}).json()["availability"]=="UNAVAILABLE"
+        assert client.post(PREFIX+"/credentials/preview",json={"credential_id":cid,
+            "action":"ROTATE","expected_revision":"2"}).status_code==422
+        enable=preview(client,"2",{**cloud,"enabled":True})
+        assert client.post(PATH+"/apply",json={**enable,"confirmed":True}).status_code==422
+        assert client.get(PATH).json()["revision"]=="2"

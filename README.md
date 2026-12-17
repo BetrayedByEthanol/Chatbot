@@ -67,7 +67,12 @@ three database commands and use
 `just guided-env-file-configure` instead.
 
 Use `just chat` and `just logs` in separate terminals, `just status` for
-runtime status and `just stop-app` for graceful shutdown. `just run-app`
+runtime status and `just stop-app` for graceful shutdown. Text chat automatically
+acknowledges displayed replies. `just start-model-admin` opens registry and
+budget configuration without an API-key keyring; `just start-admin-ui-config`
+is still required for protected API credentials. Development legacy chat uses
+a 90-second timeout and disables thinking by default for qwen3.5 tags; see
+the quickstart for overrides and restart requirements. `just run-app`
 starts the detached runtime only; `just start-admin-ui` opens the dashboard
 without starting it. `just start-native-admin` opens trusted credential
 issuance for manual clients and browser inspection. Managed client

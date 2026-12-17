@@ -139,3 +139,29 @@ def test_incomplete_http_response_becomes_model_unavailable(monkeypatch):
     monkeypatch.setattr("persona_agent.model_gateway.urlopen",stub)
     with pytest.raises(ModelUnavailable,match="HTTP protocol failure"):
         OllamaChatGateway(model="lexi").generate([ModelMessage("user","Hello")])
+
+@pytest.mark.parametrize("workload,prefix",[
+    ("CONVERSATION","CONVERSATION"),("SUMMARY","SUMMARY"),
+    ("COGNITIVE_REFLECTION","COGNITION"),("GOAL_EVALUATION","GOAL_EVALUATION")])
+def test_legacy_settings_are_bounded_and_workload_specific(workload,prefix):
+    from persona_agent.legacy_inference import legacy_inference_settings
+    assert legacy_inference_settings(workload,{})=={"timeout_seconds":25,"thinking":None}
+    assert legacy_inference_settings(workload,{
+        f"PERSONA_{prefix}_TIMEOUT_SECONDS":"90",f"PERSONA_{prefix}_THINKING":"off"
+    })=={"timeout_seconds":90,"thinking":False}
+    for bad in ("0","301","nan","1.5","", "999999999999999999999"):
+        with pytest.raises(ValueError):
+            legacy_inference_settings(workload,{f"PERSONA_{prefix}_TIMEOUT_SECONDS":bad})
+    with pytest.raises(ValueError):
+        legacy_inference_settings(workload,{f"PERSONA_{prefix}_THINKING":"false"})
+
+
+def test_configured_legacy_gateway_applies_settings_but_registry_ignores_them(monkeypatch):
+    pytest.importorskip("psycopg")
+    from persona_agent.runtime_model_routing import configured_gateway,RegistryRuntime
+    monkeypatch.setenv("PERSONA_CONVERSATION_TIMEOUT_SECONDS","90")
+    monkeypatch.setenv("PERSONA_CONVERSATION_THINKING","off")
+    gateway=configured_gateway("qwen3.5:9b",registry=False,legacy_workload="CONVERSATION")
+    assert gateway.timeout_seconds==90 and gateway.thinking is False
+    monkeypatch.setenv("PERSONA_CONVERSATION_TIMEOUT_SECONDS","invalid")
+    assert isinstance(configured_gateway(None,registry=True,legacy_workload="CONVERSATION"),RegistryRuntime)

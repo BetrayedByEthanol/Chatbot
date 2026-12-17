@@ -26,7 +26,6 @@ from .event_delivery import (
     process_delivery,reap_expired_claims,resume_deferred,retry_delivery,subscribe,
 )
 from .lifecycle import TrustedPlatformActor
-from .model_gateway import OllamaChatGateway
 from .runtime_model_routing import configured_gateway,registry_mode_enabled
 from .worker_diagnostics import configured_worker_diagnostics
 from .operation_control import reap_stale_operations
@@ -341,7 +340,7 @@ def run_cognitive_worker(
     """Operator-owned service. At most one bounded P0 operation per tick."""
     if not 0.1<=poll_seconds<=30:
         raise ValueError("poll_seconds must be 0.1..30")
-    gateway=configured_gateway(model,registry=True) if registry_mode_enabled() else OllamaChatGateway(model=model)
+    gateway=configured_gateway(model,legacy_workload="COGNITIVE_REFLECTION")
     stopping=stop or threading.Event()
     with psycopg.connect(dsn,autocommit=True) as connection:
         register_cognitive_consumer(connection)

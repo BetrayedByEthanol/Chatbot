@@ -48,7 +48,8 @@ and `just logs`. Run `just` or `just --list` to see the recipes.
 | `just run-all` | Start/attach runtime and open dashboard |
 | `just start-native-admin` | Native UI, including trusted scoped session issuance |
 | `just install-credentials` | Install optional protected-store dependencies |
-| `just start-admin-ui-config` | Dashboard with separate model/budget configuration authority |
+| `just start-model-admin` | Model registry and budgets without an API-key keyring |
+| `just start-admin-ui-config` | Dashboard with protected API credentials and model/budget configuration |
 | `just chat` | Persistent authenticated terminal conversation |
 | `just logs` | Scoped diagnostic tail at DEBUG or higher severity |
 | `just recover-local-session` | Explicit replacement of a lost, revoked or stale managed client session |
@@ -90,9 +91,10 @@ unchanged. Separately configured role/model-admin/global-health authority
 is intentionally not inherited by these shortcuts; use the corresponding
 direct commands for those trusted scopes. Existing client bearer prompts, OS/session variables, optional
 worker/model environment overrides and restore quarantine are preserved.
-The optional configuration dashboard still requires a working unlocked
-Secret Service backend; `just install-credentials` installs only its
-Python dependency. Registry mode still requires an already configured,
+`just start-model-admin` enables separate registry/budget configuration
+without a keyring. Protected API credential changes still require the
+working unlocked Secret Service backend and `just start-admin-ui-config`;
+`just install-credentials` installs only its Python dependency. Registry mode still requires an already configured,
 owner-approved local registry and resource policy. No external API or
 automatic cloud fallback is configured by these shortcuts.
 
@@ -104,7 +106,7 @@ manual credentials (section 3). Browser operator credentials are
 printed by the launcher; browser inspection still uses its existing
 explicit credential login. Private content requires separate consent.
 
-`just start-admin-ui` and `just start-admin-ui-config` do not start the
+`just start-admin-ui`, `just start-model-admin` and `just start-admin-ui-config` do not start the
 runtime; use `just run-all` or `just run-app` when needed. Closing
 the dashboard or terminal clients is not runtime shutdown. Stop the
 managed runtime before launching a dashboard behavioral test; the same
@@ -443,6 +445,33 @@ export PERSONA_APPLICATION_MODEL=qwen2.5:0.5b
 # export OLLAMA_MODEL=YOUR_GOAL_EVALUATION_MODEL
 ~~~
 
+### Legacy inference timeout and thinking
+
+Development `just` launchers default the conversation timeout to **90
+seconds** (previously 25) and set thinking off for qwen3.5 tags. These
+are provisional development defaults, not production latency targets.
+Direct service launches preserve the original 25-second/provider-default
+settings. Set explicit environment overrides before the supervisor starts:
+
+~~~sh
+PERSONA_CONVERSATION_TIMEOUT_SECONDS=120 PERSONA_CONVERSATION_THINKING=off just restart-app
+~~~
+
+The supported prefixes are `PERSONA_CONVERSATION_`, `PERSONA_SUMMARY_`,
+`PERSONA_COGNITION_`, and `PERSONA_GOAL_EVALUATION_`; append
+`TIMEOUT_SECONDS` (integer 1–300) or `THINKING` (`default`, `on`, `off`).
+The two legacy summary workloads share the summary worker settings.
+Explicit thinking settings are sent to Ollama; only enable/disable
+thinking on models that support it. Background defaults remain 25
+seconds and provider defaults, including existing structured-call family
+behavior. The overrides are process environment, not persisted in the
+profile; stop/restart with the intended environment. A dashboard-initiated
+restart uses the dashboard launch environment. A longer transport timeout
+is not an extension of a worker's claim lease or a promise of latency.
+Registry mode ignores these legacy overrides and uses its existing
+provider timeout and routing contracts. Per-profile registry thinking
+configuration is a follow-up.
+
 Reuse the privately configured `PERSONA_APPLICATION_DSN`. For an
 existing registry-mode deployment, use its owner-approved
 `PERSONA_MODEL_ROUTING=registry` instead and verify its workload
@@ -620,12 +649,24 @@ See [dashboard launcher](p35-adm-1c-launcher.md).
 
 ### Optional model registry and budget editor
 
-This can be configured for **local Ollama profiles** without any cloud
-API key, but the browser configuration authority currently requires
-explicit protected credential backend setup even for local registry
-editing. Install the credentials extra (section 1), ensure an available
-unlocked Secret Service default collection and matching session D-Bus
-address, then configure the trusted authority:
+For local Ollama registry and budget configuration, close the existing
+dashboard with Ctrl-C (the runtime remains active), then run:
+
+~~~sh
+just start-model-admin
+~~~
+
+Select **Local configuration · models, credentials and budgets** and
+use its separate configuration credential. The **Model registry** and
+**Budgets & usage** pages use the same existing owner previews/approvals.
+No protected backend is selected in this mode. Credential inventory/check
+can be read, but credential mutations and cloud credential resolution are
+blocked. Existing cloud provider metadata can still be managed; no new
+cloud provider can be enabled without its protected key. This does not
+alter independently configured runtime authority. For API key operations,
+use `just install-credentials` and `just start-admin-ui-config` instead.
+For manual protected configuration, ensure an unlocked Secret Service
+collection and matching session D-Bus address, then set:
 
 ~~~bash
 export PERSONA_CREDENTIAL_BACKEND=secret-service
@@ -664,7 +705,13 @@ persona-local open chat
 ~~~
 
 Enter the authorized application bearer at the masked prompt.
-`persona-chat` is the equivalent direct client. Useful chat commands:
+`persona-chat` is the equivalent direct client. Ordinary text chat
+acknowledges delivery automatically after successful display/flush; it
+does not claim the human read it. If ACK delivery is uncertain, use the
+reported `/ack RESPONSE_UUID` to recover rather than resend text.
+Manual delivery testing remains available via
+`persona-local open chat --manual-ack` or `persona-chat --manual-ack`
+(using the manual client credential path). Useful chat commands:
 
 | Chat command | Meaning |
 |---|---|

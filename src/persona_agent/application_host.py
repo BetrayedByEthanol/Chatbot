@@ -330,7 +330,7 @@ def main():
     try:
         from .restore_startup import require_service_startup
         require_service_startup(dsn)
-        gateway=configured_gateway(model,registry=registry,
+        gateway=configured_gateway(model,registry=registry,legacy_workload="CONVERSATION",
             base_url=os.environ.get("PERSONA_APPLICATION_MODEL_URL","http://127.0.0.1:11434"))
         # Explicit operator opt-in, one scope; never a client-provided actor.
         collection_user=os.environ.get("PERSONA_DIAGNOSTIC_COLLECTION_USER_ID")

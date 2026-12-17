@@ -180,3 +180,23 @@ def test_guided_configuration_confirmation(tmp_path, monkeypatch, profile):
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
     tasks.configure(path)
     assert tasks.load(path) == dict(profile, DEV_RUNTIME_DIR="")
+
+def test_development_inference_defaults_and_keyring_independent_model_admin(profile):
+    profile["DEV_MODEL"]="qwen3.5:9b"
+    env=tasks.environment(profile,{},"run-app")
+    assert env["PERSONA_CONVERSATION_TIMEOUT_SECONDS"]=="90"
+    assert env["PERSONA_CONVERSATION_THINKING"]=="off"
+    override=tasks.environment(profile,{"PERSONA_CONVERSATION_TIMEOUT_SECONDS":"120",
+        "PERSONA_CONVERSATION_THINKING":"on"},"restart-app")
+    assert override["PERSONA_CONVERSATION_TIMEOUT_SECONDS"]=="120"
+    assert override["PERSONA_CONVERSATION_THINKING"]=="on"
+    profile["DEV_MODEL"]="qwen2.5:7b"
+    assert "PERSONA_CONVERSATION_THINKING" not in tasks.environment(profile,{},"run-app")
+    config=tasks.environment(profile,{},"start-model-admin")
+    assert config["PERSONA_ADMIN_DSN"]==config["PERSONA_APPLICATION_DSN"]
+    assert config["PERSONA_ADMIN_USER_ID"]==profile["DEV_USER_ID"]
+    assert "PERSONA_CREDENTIAL_BACKEND" not in config
+    assert "PERSONA_SESSION_ISSUER_DSN" not in config
+    assert tasks.COMMANDS["start-model-admin"]==("persona-admin-web","--enable-local-models","--enable-evaluation")
+    profile["DEV_ROUTING"]="registry"
+    assert "PERSONA_CONVERSATION_TIMEOUT_SECONDS" not in tasks.environment(profile,{},"run-app")
