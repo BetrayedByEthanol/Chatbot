@@ -18,8 +18,8 @@ type Approval = {receipt: Receipt; session_instance_id: string | null; successor
 const exact = (p: Preview) => ({request_id: p.request_id, approval_sha256: p.approval_sha256, preview_binding: p.preview_binding});
 const safeRevision = (value: number) => Number.isSafeInteger(value) && value >= 0;
 
-export function LifecycleManagement({session, onSession, onDenied}: {
-  session: LifecycleSession; onSession: (s: LifecycleSession) => void; onDenied: () => void;
+export function LifecycleManagement({session, onSession, onDenied,allowSwitch=true}: {
+  session: LifecycleSession; onSession: (s: LifecycleSession) => void; onDenied: () => void;allowSwitch?:boolean;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -55,7 +55,7 @@ export function LifecycleManagement({session, onSession, onDenied}: {
   }, [session.instance_id]);
 
   async function prepare(action: Action) {
-    if (!snapshot || busy || preview || (action === "SWITCH" && !target)) return;
+    if (!snapshot || busy || preview || (action === "SWITCH" && (!allowSwitch||!target))) return;
     setBusy(true); setReceipt(null); setMessage(""); setUncertain(false);
     const change: Change = {action, target_instance_id: action === "SWITCH" ? target : snapshot.instance_id,
       expected_generation: snapshot.generation, expected_presence_revision: snapshot.presence_revision,
@@ -146,7 +146,8 @@ export function LifecycleManagement({session, onSession, onDenied}: {
           </tr>)}
         </tbody></table>
         <div className="actions">
-          <button disabled={busy || !!preview || !target} onClick={() => prepare("SWITCH")}>Preview switch</button>
+          {allowSwitch?<button disabled={busy || !!preview || !target} onClick={() => prepare("SWITCH")}>Preview switch</button>:
+            <p className="muted">Unified development administration is pinned to the configured persona; use explicit lifecycle tooling to switch scope.</p>}
           <button className="secondary" disabled={busy || !!preview || cursor === null} onClick={() => void read()}>First page</button>
           <button className="secondary" disabled={busy || !!preview || !snapshot.next_after_instance}
             onClick={() => void read(snapshot.next_after_instance)}>Next page</button>

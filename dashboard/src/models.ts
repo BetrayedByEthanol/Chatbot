@@ -30,7 +30,9 @@ export const LIVE_WORKLOADS = ["CONVERSATION","SHORT_SUMMARY","LONG_SUMMARY","CO
 export type Inventory = {user_id: string; audit_instance_id: string; revision: string; spec: Spec};
 export type Scope = {instance_id: string; persona_id: string; version: string; mode: string};
 export type Scopes = {records: Scope[]; truncated: boolean; audit_instance_id: string};
-export type Edit = ({action: "UPSERT_PROVIDER"} & Omit<Provider, "credential">) |
+export type LocalAssignment = {action:"ASSIGN_LOCAL_MODEL";workload:Workload;provider_id:string;profile_id:string;
+  endpoint:string;model:string;timeout_seconds:number;thinking:"on"|"off"|null;structured:boolean};
+export type Edit = LocalAssignment | ({action: "UPSERT_PROVIDER"} & Omit<Provider, "credential">) |
   {action: "UPSERT_PROFILE"; profile: Profile} | {action: "UPSERT_POLICY"; policy: Policy} |
   {action: "UPSERT_RESTRICTION"; restriction: Restriction} |
   {action: "REMOVE_PROVIDER"; provider_id: string} | {action: "REMOVE_PROFILE"; profile_id: string} |

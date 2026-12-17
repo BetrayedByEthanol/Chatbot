@@ -43,9 +43,10 @@ and `just logs`. Run `just` or `just --list` to see the recipes.
 | `just create-persona` | Initialize/recover one synthetic persona and private local profile |
 | `just db-status` | Database reachability, volume, migration and initial-persona state |
 | `just stop-db` | Stop the managed database without deleting its volume |
+| `just reset-db` | Permanently reset only the managed synthetic database; remigrate and provision fresh persona after typed confirmation |
 | `just run-app` | Start/attach detached runtime only |
 | `just start-admin-ui` | Browser dashboard only, behavioral testing enabled |
-| `just run-all` | Start/attach runtime and open dashboard |
+| `just run-all` | Start/attach runtime and open unified managed dashboard (one local administrator credential) |
 | `just start-native-admin` | Native UI, including trusted scoped session issuance |
 | `just install-credentials` | Install optional protected-store dependencies |
 | `just start-model-admin` | Model registry and budgets without an API-key keyring |
@@ -285,9 +286,9 @@ just db-status
 ~~~
 
 `stop-db` stops only its validated project container, preserves the
-named volume and leaves Ollama and other databases untouched. There is
-no reset, drop, automatic downgrade or volume-removal task. Starting
-again reuses the volume and credentials. Do not move the checkout,
+named volume and leaves Ollama and other databases untouched. Starting
+again reuses the volume and credentials. No automatic downgrade or
+Docker volume-removal task is provided. Do not move the checkout,
 delete `.dev-db/`, change the Compose project identity or manually
 prune its volume. If setup failed before creating a volume or local
 credential/volume state is missing, the helper deliberately blocks.
@@ -298,7 +299,48 @@ regenerate its password or bypass the identity checks. If the current
 profile belongs to another database, keep using its existing manual
 procedures or set up a separate checkout.
 
-The managed migration journal is for this new development database
+### Reset the managed synthetic database
+
+**Destructive and irreversible for the current database.** Close the
+dashboard (Ctrl-C in its launcher), chat/log clients and any evaluation,
+then run:
+
+~~~sh
+just stop-app
+just reset-db
+# Type RESET DEVELOPMENT DATABASE when prompted.
+just run-all
+~~~
+
+Reset is limited to the exact checkout-owned managed Docker container,
+volume, database, bootstrap profile and verified journal. It refuses
+foreign databases, restore quarantine, active runtime/evaluation,
+managed dashboard and other database clients. An owned stopped
+PostgreSQL container is started when needed. It never uses FORCE or
+deletes the Docker volume. After confirmation it disables new
+connections, drops/recreates only the fixed managed database, applies
+all ordered migrations and provisions one fresh Foreground persona and
+the original initial resource pools. It updates the private profile
+with fresh user/persona/principal IDs, preserves the label, model tag,
+diagnostic level, runtime directory and database password, and returns
+routing to legacy (prompting for a model if none was saved).
+All conversation, memory, goals, tasks, configuration, budgets,
+diagnostic history and old database bearer records are deleted. Local
+managed bearer caches are removed. Ollama model files, repository files,
+external backups and protected API keys in Secret Service are not erased.
+Any old keyring references are orphaned; remove them explicitly if needed.
+
+A private reset intent is recorded before destruction. If interrupted,
+normal managed launches and migration commands refuse to continue.
+Close all clients and rerun `just reset-db` with confirmation; a new
+database created during the prior attempt is not dropped again. Its
+verified migration prefix and bootstrap receipt are resumed. Do not
+delete the reset intent, private credentials or volume to bypass a
+failure. If ownership or profile identity cannot be verified, manual
+review is required. There is no rollback or automatic backup of deleted
+contents. This is not a production data-erasure or restore procedure.
+
+The managed migration journal is for this synthetic development database
 only. Existing manually migrated databases and disposable test
 databases continue to use their separate documented procedures.
 
@@ -635,6 +677,33 @@ without starting the supervisor. Use `--no-browser` for manual navigation,
 `--port 8766` for an available alternate loopback port, or
 `--dashboard-dir` to select the trusted built assets explicitly.
 
+### Managed single-administrator dashboard
+
+`just run-all` uses unified administration automatically for the
+managed initial synthetic profile. Copy the single local administrator
+credential from the launcher and connect once. Runtime controls,
+model registry/budgets, metadata inspection/live logs, behavioral
+testing and scoped persona controls share that browser session (up to
+eight hours). The existing owner-issued inspection and application
+bearers are held only on the server and never exposed to the browser.
+Login provisions metadata-only inspection and, if the configured
+persona is selected Foreground, a separate application session.
+Presence changes require explicit owner approval; the dashboard never
+automatically selects or activates a persona. A login while Background
+or not selected cannot issue an application bearer, so lifecycle and
+operational commands are unavailable until a trusted foreground
+application path restores selection and the administrator reconnects.
+Cross-persona switches and private inspection grants remain in explicit
+native/manual tooling. No private read/export/capture is granted merely
+by being the local administrator. The dashboard is still loopback-only
+with same-origin JSON, opaque cookie, expiry, logout and owner fences.
+
+`just start-admin-ui` and `just start-model-admin` use the same managed
+mode without starting the runtime. `just start-admin-ui-config` adds
+the protected backend explicitly. Close an existing managed dashboard
+before opening another. Direct launchers and externally managed profiles
+retain the separate authority modes below.
+
 | Login authority | Use this credential | Available pages |
 |---|---|---|
 | Local operator · runtime controls | Terminal-issued operator credential | Runtime management, Diagnostic configuration, Behavioral testing (explicit opt-in) |
@@ -643,24 +712,19 @@ without starting the supervisor. Use `--no-browser` for manual navigation,
 | Application · persona selection & presence | Existing scoped application bearer | Explicit persona lifecycle actions |
 | Application · operational controls | Existing scoped application bearer | Supported owner-authorized operational controls |
 
-Disconnect/change authority to use a different credential. Restarting the
-dashboard rotates its bootstrap credentials and invalidates browser
-sessions. Do not confuse the different authorities or reuse an unrelated
+For separate-authority deployments, disconnect/change authority to use
+a different credential. Restarting any dashboard rotates its bootstrap
+credentials and invalidates browser sessions. Do not reuse an unrelated
 instance's bearer. The browser does not replace all native admin forms.
 See [dashboard launcher](p35-adm-1c-launcher.md).
 
 ### Optional model registry and budget editor
 
-For local Ollama registry and budget configuration, close the existing
-dashboard with Ctrl-C (the runtime remains active), then run:
-
-~~~sh
-just start-model-admin
-~~~
-
-Select **Local configuration · models, credentials and budgets** and
-use its separate configuration credential. The **Model registry** and
-**Budgets & usage** pages use the same existing owner previews/approvals.
+For managed development, open **Model registry** or **Budgets & usage**
+directly in the unified dashboard from `just run-all`. For an external
+profile using separate authority, close the dashboard and run
+`just start-model-admin`, then use its separate configuration credential.
+Both modes use the same existing owner previews/approvals.
 No protected backend is selected in this mode. Credential inventory/check
 can be read, but credential mutations and cloud credential resolution are
 blocked. Existing cloud provider metadata can still be managed; no new
@@ -684,30 +748,40 @@ In **Model registry → overview**:
    exact manual model identifiers remain supported.
 3. **Workload assignments** shows declared registry candidate order,
    profile/provider timeout, thinking and audit-persona restrictions.
-   Select an existing enabled private local profile and preview a fixed
-   assignment for a workload. Confirm the exact owner edit. This replaces
-   that workload's policy; the owner rejects invalid dependent persona
-   restrictions. For fallback/adaptive order or restrictions use their
-   existing editors. Candidate order is not actual dispatch selection.
+   Select an installed tag directly, set timeout and thinking, and
+   explicitly attest structured output support where needed. Choose
+   **Save assignment (review)** then **Confirm edit**. One revision creates
+   an enabled local provider if absent, creates or updates a dedicated
+   profile, and replaces that workload's policy with a fixed assignment.
+   New profiles use provisional limits of 48,000 context characters,
+   4,096 output tokens and one concurrent dispatch. Existing dedicated
+   profile limits are preserved. Disabled providers require explicit
+   enabling; shared profiles and dependent restrictions are never
+   silently rewritten. Advanced editors retain fallback/adaptive order,
+   profile permissions and restrictions. Candidate order is not actual
+   dispatch selection.
    Use Route & probes for explicit eligibility and synthetic admission
    checks, and existing turn/operation diagnostics for historical dispatches.
 
 To switch from the legacy development defaults:
 
-- In Providers, create/enable the local Ollama provider.
-- In Profiles, create enabled profiles with appropriate capabilities,
-  allowed workloads and PRIVATE data permission. Set the optional profile
-  timeout and thinking override. For example, conversation may use a
-  separate profile from cognition, even with the same model tag. Do not
-  set explicit thinking on models that do not support it.
-- In Overview, assign the conversation, short/long summary, cognitive
-  reflection and any enabled goal-evaluation workload. Verify the budget
-  and resource policy and the relevant route/probe results.
-- Stop the runtime before changing its deployment routing. Run
-  `just guided-env-file-configure`, keep the existing database and persona
-  IDs, choose `registry`, confirm the profile, then restart using the
-  updated launch configuration. No UI edit silently changes routing mode,
-  enables an optional worker, or bypasses a missing policy.
+- In Overview, save assignments for conversation, short/long summary,
+  cognitive reflection and any enabled goal-evaluation workload.
+  Confirm each reviewed edit. Do not claim structured or thinking
+  support without checking the actual model. Verify budget/resource
+  policy and route/probe results.
+- In the unified dashboard's **Deployment routing** panel choose Registry,
+  then **Save routing configuration**. The managed profile revision is
+  checked and each configured model workload must have an eligible
+  private profile. Saving persists configuration, not execution
+  permission. The panel separately reports saved and running routing.
+- Choose **Apply saved routing (restart runtime)** to invoke the existing
+  graceful restart path. The launcher reloads the private profile;
+  verify the new running settings. The runtime still checks restore,
+  admission and resource policies. No UI edit automatically enables
+  optional workers or switches persona.
+- For external/separate-authority profiles, stop the runtime and use
+  `just guided-env-file-configure` to change deployment routing, then restart.
 
 Once registry routing is active, committed changes are read at the
 existing revision-pinned inference boundaries. They persist across
@@ -995,7 +1069,8 @@ output, scoring, ownership and recovery instructions.
 | MODEL_UNAVAILABLE with detail TIMEOUT, INVALID_PROVIDER_RESPONSE, ROUTE_UNAVAILABLE or BUDGET_UNAVAILABLE | Inspect the finite failure detail and exact runtime/registry settings. Use existing retry/recovery keys rather than submit duplicate text. Not all model failures have a more specific detail; persistent diagnostics retain the existing reason contract. |
 | Managed chat/logs credential revoked, stale or lost | Review the configured scope; use just recover-local-session only for an intentional replacement. |
 | Browser credential rejected | Check selected authority, configured instance, expiry/revocation and application generation; issue a fresh appropriate credential via trusted owner. |
-| Model registry/budget pages unavailable | Use just start-model-admin and the separate configuration credential; check trusted PERSONA_ADMIN_* scope. Only protected API credentials require the protected backend. |
+| Model registry/budget pages unavailable | Managed profiles use just run-all with one administrator credential. For external profiles, use just start-model-admin and its separate configuration credential. Only protected API credentials require the protected backend. |
+| Interrupted reset | Close all clients and dashboard; stop runtime; rerun just reset-db with confirmation. Do not remove the intent file or volume. |
 | Empty live logs | Verify both collection UUIDs and startup level, runtime state and matching inspection scope; generate a synthetic turn. |
 | Runtime or evaluation busy | Check supervisor status and ownership; cancel/stop through the correct owner. Never delete locks, reset leases or kill arbitrary processes to force admission. |
 | Worker alive but no progress | Inspect queues, resource pools, authorization, model eligibility, background preparation/epoch and actual owner results. Liveness is not a progress certificate. |

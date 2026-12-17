@@ -50,7 +50,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOGIN = "Connect to local administration"
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def browser_dsn():
     assert os.environ.get("ADM_ACCEPTANCE_DISPOSABLE") == "1", (
         "explicit disposable acceptance environment required"
@@ -222,9 +222,25 @@ def test_integrated_dashboard(browser_dsn, tmp_path, monkeypatch):
                     expect(page.get_by_text("revision 0", exact=False).first).to_be_visible(timeout=15_000)
                     assert page.request.get(base + PREFIX + "/runtime/status").status == 403
                     expect(page.get_by_role("heading",name="Running model configuration",exact=True)).to_be_visible()
-                    expect(page.get_by_text("90s · thinking off",exact=False)).to_be_visible(timeout=15_000)
+                    expect(page.get_by_role("columnheader",name="Timeout (seconds)",exact=True)).to_be_visible(timeout=15_000)
+                    expect(page.get_by_role("cell",name="90",exact=True)).to_be_visible(timeout=15_000)
+                    expect(page.get_by_role("cell",name="off",exact=True)).to_be_visible(timeout=15_000)
                     expect(page.get_by_role("cell",name="qwen3.5:9b",exact=True)).to_be_visible(timeout=15_000)
                     expect(page.get_by_text("Legacy routing is running.",exact=False)).to_be_visible()
+                    # Fresh registry: a direct save creates provider, dedicated
+                    # profile and policy together, without visiting advanced editors.
+                    page.get_by_label("Installed model for CONVERSATION",exact=True).select_option("qwen3.5:9b")
+                    # Select the direct assignment row rather than the ancestor overview panel.
+                    row=page.get_by_role("heading",name="CONVERSATION",exact=True).locator("..")
+                    row.get_by_role("button",name="Save assignment (review)",exact=True).click()
+                    expect(page.get_by_role("heading",name="Exact edit preview",exact=True)).to_be_visible()
+                    with page.expect_response(response_for("/models/apply","POST")) as applied:
+                        button(page,"Confirm edit").click()
+                    assert applied.value.status==200
+                    expect(page.get_by_text("Registry revision committed.",exact=True)).to_be_visible()
+                    saved=page.request.get(base+PREFIX+"/models").json()["spec"]
+                    assert len(saved["providers"])==len(saved["profiles"])==len(saved["policies"])==1
+                    assert saved["profiles"][0]["model"]=="qwen3.5:9b"
                     navigate(page, "Model credentials", "Protected model credentials", "/credentials")
                     expect(page.get_by_text("No registered cloud credential references.", exact=False)).to_be_visible()
                     navigate(page, "Budgets & usage", "Resource budgets & model usage", "/budgets")
@@ -321,4 +337,91 @@ def test_integrated_dashboard(browser_dsn, tmp_path, monkeypatch):
             server.should_exit = True
         if thread is not None:
             thread.join(timeout=10)
+        running.close()
+
+
+def test_integrated_unified_dashboard(browser_dsn,tmp_path,monkeypatch):
+    dsn=browser_dsn
+    uid,iid=seed(dsn)
+    app_token=provision(dsn,uid,iid)
+    inspection=credential(dsn,uid,iid)
+    config=CredentialAdmin(dsn=dsn,authority=LocalConfigurationAuthority(uid,iid,uuid4()),backend=MemoryCredentials())
+    runtime=RuntimeController(tmp_path/"u",env={})
+    token=secrets.token_urlsafe(32)
+    issuance=[]
+    def issue(ttl):
+        issuance.append(ttl)
+        return {"inspection":inspection.token,"application":app_token.token}
+    from persona_agent.admin_deployment import RoutingView
+    class Deployment:
+        def view(self):
+            return RoutingView(routing="legacy",model="test",revision="0"*64)
+    from test_phase1_model_gateway import FakeHTTPResponse
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",
+        lambda *args,**kwargs:FakeHTTPResponse(b'{"models":[{"model":"test","size":100}]}'))
+    gateway=FakeGateway()
+    running=Running(runtime.directory,AuthenticatedTextApplication(dsn,gateway))
+    server=thread=None
+    try:
+        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1",0));listener.listen(32)
+            port=listener.getsockname()[1]
+            base=f"http://127.0.0.1:{port}"
+            api=create_admin_api(dsn=dsn,directory=runtime.directory,instance_id=iid,
+                port=port,dashboard_dir=ROOT/"dashboard"/"dist",runtime_controller=runtime,
+                operator_digest=hashlib.sha256(token.encode()).digest(),
+                credential_admin=config,configuration_digest=hashlib.sha256(b"separate-unused").digest(),
+                unified_issuer=issue,deployment=Deployment())
+            server=uvicorn.Server(uvicorn.Config(api,host="127.0.0.1",port=port,
+                workers=1,proxy_headers=False,access_log=False,log_level="warning",
+                timeout_graceful_shutdown=5))
+            thread=Thread(target=server.run,kwargs={"sockets":[listener]},daemon=True)
+            thread.start()
+            until=monotonic()+10
+            while not server.started and thread.is_alive() and monotonic()<until:
+                sleep(.025)
+            assert server.started
+            with sync_playwright() as pw:
+                browser=pw.chromium.launch(headless=True)
+                context=browser.new_context()
+                try:
+                    page=context.new_page()
+                    page.goto(base)
+                    expect(page.get_by_text("Use the single local administrator credential",exact=False)).to_be_visible(timeout=15_000)
+                    assert page.get_by_label("Authority",exact=True).count()==0
+                    page.get_by_label("Credential",exact=True).fill(token)
+                    with page.expect_response(response_for("/session","POST")) as logged:
+                        button(page,"Connect").click()
+                    assert logged.value.status==200 and issuance==[28800]
+                    assert logged.value.json()=={"kind":"admin","instance_id":str(iid)}
+                    expect(heading(page,"Runtime management")).to_be_visible()
+                    nav=page.get_by_role("navigation",name="Dashboard pages")
+                    for label in ("Model registry","Model credentials","Budgets & usage","Live diagnostics",
+                                  "Behavioral testing","Persona selection","Operational controls","Instance overview"):
+                        expect(nav.get_by_role("button",name=label,exact=True)).to_be_visible()
+                    navigate(page,"Model registry","Model registry","/models")
+                    expect(page.get_by_role("heading",name="Deployment routing",exact=True)).to_be_visible(timeout=15_000)
+                    expect(page.get_by_text("Saved: legacy",exact=False)).to_be_visible()
+                    navigate(page,"Instance overview","Instance overview","/instances/"+str(iid))
+                    expect(page.get_by_text("FOREGROUND",exact=True).first).to_be_visible(timeout=15_000)
+                    navigate(page,"Persona selection","Persona selection & presence","/lifecycle/list","POST")
+                    expect(button(page,"Preview departure")).to_be_enabled(timeout=15_000)
+                    assert button(page,"Preview switch").count()==0
+                    nav.get_by_role("button",name="Operational controls",exact=True).click()
+                    expect(heading(page,"Operational controls")).to_be_visible()
+                    assert page.request.get(base+PREFIX+"/session").json()["kind"]=="admin"
+                    assert issuance==[28800]
+                    assert page.evaluate("localStorage.length + sessionStorage.length")==0
+                    button(page,"Disconnect").click()
+                    expect(heading(page,LOGIN)).to_be_visible()
+                    assert page.request.get(base+PREFIX+"/models").status==401
+                finally:
+                    context.close();browser.close()
+            assert not gateway.calls
+            server.should_exit=True
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+    finally:
+        if server is not None:server.should_exit=True
+        if thread is not None:thread.join(timeout=10)
         running.close()

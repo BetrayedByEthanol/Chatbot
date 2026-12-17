@@ -42,3 +42,28 @@ def passfile(root):
     if read_private(path) != expected:
         raise ValueError("Managed database credential files do not match.")
     return path
+
+
+def reset_pending(root):
+    return os.path.lexists(Path(root)/".dev-db"/"reset.json")
+
+
+def dashboard_lock(root):
+    """Exclusive managed dashboard lifetime lock; reset never overlaps it."""
+    from contextlib import contextmanager
+    import fcntl
+    @contextmanager
+    def acquire():
+        directory=Path(root)/".dev-db"
+        private_directory(directory)
+        fd=os.open(directory/"admin.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+        try:
+            info=os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                    or info.st_mode&0o077 or info.st_nlink!=1):
+                raise ValueError("Unsafe managed dashboard lock.")
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
+    return acquire()

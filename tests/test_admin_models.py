@@ -315,3 +315,48 @@ def test_http_profile_overrides_and_fixed_assignment_commit(dsn,configured):
     saved=client.get(PATH).json()["spec"]
     assert saved["profiles"][0]["timeout_seconds"]==90 and saved["profiles"][0]["thinking"]=="off"
     assert saved["policies"]==[policy["policy"]]
+
+
+def test_unified_session_and_direct_assignment(dsn,tmp_path):
+    uid,iid=seed(dsn)
+    backend=MemoryCredentials()
+    principal=uuid4()
+    admin=CredentialAdmin(dsn=dsn,authority=LocalConfigurationAuthority(uid,iid,principal),backend=backend)
+    runtime=RuntimeController(tmp_path/"runtime",env={})
+    app_token=provision(dsn,uid,iid)
+    ins=credential(dsn,uid,iid)
+    issuance=[]
+    def issue(ttl):
+        issuance.append(ttl)
+        return {"application":app_token.token,"inspection":ins.token}
+    api=create_admin_api(dsn=dsn,directory=runtime.directory,instance_id=iid,
+        runtime_controller=runtime,operator_digest=hashlib.sha256(OPERATOR.encode()).digest(),
+        credential_admin=admin,configuration_digest=hashlib.sha256(CONFIG.encode()).digest(),
+        unified_issuer=issue)
+    with TestClient(api,base_url=BASE,headers={"Origin":BASE}) as client:
+        assert client.get(PREFIX+"/admin-mode").json()=={"unified":True}
+        assert login(client,"operator",OPERATOR).status_code==403
+        assert login(client,"admin",CONFIG).status_code==403
+        assert not issuance
+        logged=login(client,"admin",OPERATOR)
+        assert logged.status_code==200 and logged.json()=={"kind":"admin","instance_id":str(iid)}
+        assert issuance==[28800]
+        assert all(t not in logged.text for t in (app_token.token,ins.token,OPERATOR))
+        assert client.get(PREFIX+"/runtime/status").status_code==200
+        assert client.get(PREFIX+"/instances/"+str(iid)).status_code==200
+        assert client.get(PATH).json()["revision"]=="0"
+        foreign,other=seed(dsn)
+        assert client.get(PREFIX+"/instances/"+str(other)).status_code==403
+        value={"action":"ASSIGN_LOCAL_MODEL","workload":"CONVERSATION","provider_id":str(uuid4()),
+               "profile_id":str(uuid4()),"endpoint":"http://127.0.0.1:11434","model":"qwen3.5:9b",
+               "timeout_seconds":90,"thinking":"off","structured":True}
+        p=preview(client,"0",value)
+        assert client.get(PATH).json()["revision"]=="0"
+        assert commit(client,p)["owner_revision"]==1
+        spec=client.get(PATH).json()["spec"]
+        assert len(spec["providers"])==len(spec["profiles"])==len(spec["policies"])==1
+        assert spec["profiles"][0]["model"]=="qwen3.5:9b"
+        assert client.get(PREFIX+"/session").json()["kind"]=="admin"
+        assert client.post(PREFIX+"/logout",json={}).status_code==204
+        assert client.get(PATH).status_code==401
+        assert client.get(PREFIX+"/runtime/status").status_code==401

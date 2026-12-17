@@ -30,7 +30,7 @@ export function OperationalControls({session,onDenied}:{session:ApplicationSessi
       try{
         const s=await request<Session>("/session",{signal:c.signal});
         if(c.signal.aborted)return;
-        if(s.kind!=="application"||s.instance_id!==session.instance_id)throw new Error("scope mismatch");
+        if((s.kind!=="application"&&s.kind!=="admin")||s.instance_id!==session.instance_id)throw new Error("scope mismatch");
         setNow(Date.now());timer=setTimeout(check,5000);
       }catch{
         if(c.signal.aborted)return;

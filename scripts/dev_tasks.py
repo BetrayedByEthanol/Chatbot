@@ -136,6 +136,12 @@ def configure(path: Path = CONFIG) -> None:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ConfigError("Guided setup requires a private interactive terminal.")
     existing = load(path, optional=True) or {}
+    if __package__:
+        from . import dev_db_config as managed
+    else:
+        import dev_db_config as managed
+    if managed.matches(existing) and managed.reset_pending(path.parent):
+        raise ConfigError("Database reset incomplete; finish just reset-db before editing the profile.")
     print("Use an already provisioned local development database and authorized IDs.")
     print("Stop the existing runtime before changing its deployment or scope.")
     print("Database authentication uses local peer authentication or a private pgpass file.")
@@ -208,7 +214,14 @@ def environment(profile: dict[str, str], ambient: dict[str, str], action: str) -
         if key.startswith(("PERSONA_ADMIN_", "PERSONA_SESSION_ISSUER_",
                            "PERSONA_ROLE_", "PERSONA_MODEL_ADMIN_", "PERSONA_GLOBAL_HEALTH_")):
             del env[key]
-    if action in ("start-native-admin", "start-admin-ui-config", "start-model-admin"):
+    # Managed profiles use unified local administration; external database
+    # profiles keep the explicit legacy dashboard authorization modes.
+    if __package__:
+        from . import dev_db_config as managed
+    else:
+        import dev_db_config as managed
+    managed_dashboard = managed.matches(p) and action in ("run-all","start-admin-ui")
+    if managed_dashboard or action in ("start-native-admin", "start-admin-ui-config", "start-model-admin"):
         env.update(
             PERSONA_ADMIN_DSN=dsn, PERSONA_ADMIN_USER_ID=p["DEV_USER_ID"],
             PERSONA_ADMIN_INSTANCE_ID=p["DEV_INSTANCE_ID"],
@@ -287,11 +300,15 @@ def run(action: str, *, path: Path = CONFIG, root: Path = ROOT) -> None:
     else:
         import dev_db_config as managed
     if managed.matches(profile):
+        if managed.reset_pending(root) and action not in ("stop-app", "status"):
+            raise ConfigError("Database reset incomplete; finish just reset-db first.")
         try:
             env["PGPASSFILE"] = str(managed.passfile(root))
         except (ValueError, OSError):
             raise ConfigError("Managed database credentials unavailable; run just setup-db or review recovery.") from None
     program, *args = COMMANDS[action]
+    if managed.matches(profile) and action in ("run-all","start-admin-ui","start-model-admin","start-admin-ui-config"):
+        program,args="python",["-m","scripts.dev_admin",action]
     executable = root / ".venv" / "bin" / program
     if not executable.is_file():
         raise ConfigError("Entry point unavailable; run just install first.")

@@ -220,3 +220,25 @@ def test_automatic_client_dispatch_only_when_no_explicit_token(monkeypatch, tmp_
     monkeypatch.setattr(tasks.sys.stdin, "isatty", lambda: False)
     with pytest.raises(tasks.ConfigError, match="interactive"):
         tasks._automatic_session({}, {}, "chat", tmp_path)
+
+
+def test_reset_guard_and_managed_admin_lifetime(tmp_path,monkeypatch):
+    from scripts import dev_reset
+    managed=db.ManagedDB(tmp_path)
+    managed.prepare_credentials()
+    with cfg.dashboard_lock(tmp_path):
+        with pytest.raises(BlockingIOError):
+            with cfg.dashboard_lock(tmp_path):
+                pytest.fail("unexpected second dashboard lock")
+        with pytest.raises(db.DevDBError,match="Close the managed dashboard"):
+            dev_reset.reset(managed)
+    with cfg.dashboard_lock(tmp_path):
+        assert (managed.directory/"admin.lock").stat().st_mode&0o777==0o600
+    marker=managed.directory/"reset.json"
+    marker.write_text("{}")
+    marker.chmod(0o600)
+    assert cfg.reset_pending(tmp_path)
+    with pytest.raises(db.DevDBError,match="Unsafe or invalid reset intent"):
+        dev_reset.read_intent(managed)
+    with pytest.raises(db.DevDBError,match="Reset incomplete"):
+        managed.setup()

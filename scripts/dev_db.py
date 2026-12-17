@@ -1,6 +1,6 @@
 """Explicit persistent synthetic-development database commands.
 
-No reset, adoption, production migration, automatic service startup or public
+No adoption, production migration, automatic service startup or public
 identity endpoint. Docker/DB ownership is local to this trusted checkout.
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ from scripts import dev_db_config as cfg
 
 ROOT = tasks.ROOT
 JOURNAL = "persona_dev_setup"
-ACTIONS = ("setup-db", "migrate-db", "create-persona", "db-status", "stop-db")
+ACTIONS = ("setup-db", "migrate-db", "create-persona", "db-status", "stop-db", "reset-db")
 
 
 class DevDBError(ValueError):
@@ -234,7 +234,9 @@ class ManagedDB:
                 os.fsync(stream.fileno())
 
     @contextmanager
-    def connect(self):
+    def connect(self, *, allow_reset=False):
+        if not allow_reset and cfg.reset_pending(self.root):
+            raise DevDBError("Reset incomplete; finish just reset-db before normal database actions.")
         import psycopg
         _, container = self.resources()
         if not container or not container["State"]["Running"]:
@@ -274,6 +276,8 @@ class ManagedDB:
             os.close(fd)
 
     def setup(self):
+        if cfg.reset_pending(self.root):
+            raise DevDBError("Reset incomplete; finish just reset-db.")
         volume, container = self.resources()
         if not os.path.lexists(self.directory):
             if volume or container:
@@ -333,6 +337,9 @@ class ManagedDB:
         result = {"project": self.project, "persistent_volume": volume,
                   "running": bool(container and container["State"]["Running"]),
                   "host": cfg.HOST, "port": int(cfg.PORT), "database": cfg.NAME}
+        if cfg.reset_pending(self.root):
+            result["reset_pending"]=True
+            return result
         if result["running"]:
             with self.connect() as conn:
                 result["database_reachable"] = True
@@ -370,6 +377,9 @@ def main(argv=None):
                 print("Managed PostgreSQL ready. Run just migrate-db.")
             elif args.action == "migrate-db":
                 print(f"Applied {db.migrate()} pending migrations.")
+            elif args.action == "reset-db":
+                from scripts.dev_reset import interactive_reset
+                interactive_reset(db)
             elif args.action == "create-persona":
                 if not sys.stdin.isatty() or not sys.stdout.isatty():
                     raise DevDBError("Persona provisioning requires a trusted interactive terminal.")
@@ -382,7 +392,7 @@ def main(argv=None):
                     return 0
                 created = db.create_persona(label=label, model=model)
                 print("Initial persona created." if created else "Existing bootstrap receipt reused.")
-                print("Local profile ready. Issue credentials with just start-native-admin.")
+                print("Local profile ready. Run just run-all; managed chat and logs obtain their own scoped credentials.")
             else:
                 db.stop()
                 print("Managed PostgreSQL stopped; volume retained.")
@@ -394,7 +404,7 @@ def main(argv=None):
         return 130
     except Exception:
         # Database/Docker exceptions can contain secrets or private metadata.
-        print("Managed database action failed. Inspect owned resources and migration state; no reset attempted.",
+        print("Managed database action failed. Inspect owned resources and migration state; if reset was interrupted, resume just reset-db.",
               file=sys.stderr)
         return 4
 

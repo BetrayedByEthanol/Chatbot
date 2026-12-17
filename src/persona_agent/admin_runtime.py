@@ -116,15 +116,19 @@ def _nonnegative(value):
 
 class RuntimeController:
     """One dashboard-local action mutex; ownership stays in supervisor lock."""
-    def __init__(self, directory: Path, *, env=None):
+    def __init__(self, directory: Path, *, env=None, environment_loader=None):
         self.directory = runtime_directory(directory, create=True)
         self._env = service_environment(dict(os.environ if env is None else env))
         self._actions = Lock()
+        self._environment_loader=environment_loader
 
-    def _settings(self):
+    def _launch_environment(self):
+        return service_environment(self._environment_loader()) if self._environment_loader is not None else self._env
+
+    def _settings(self, env=None):
         try:
-            return Settings.from_env(self._env)
-        except (ValueError, LocalUnavailable):
+            return Settings.from_env(self._launch_environment() if env is None else env)
+        except (OSError,ValueError, LocalUnavailable):
             return None
 
     def status(self):
@@ -216,11 +220,15 @@ class RuntimeController:
             self._actions.release()
 
     def health(self):
-        settings = self._settings()
+        try:
+            env=self._launch_environment()
+        except (OSError,ValueError,LocalUnavailable):
+            return HealthView(configuration="INVALID", dependencies=_dependencies({}))
+        settings = self._settings(env)
         if settings is None:
             return HealthView(configuration="INVALID", dependencies=_dependencies({}))
         return HealthView(configuration="VALID",
-            dependencies=_dependencies(check_dependencies(settings, env=self._env)))
+            dependencies=_dependencies(check_dependencies(settings, env=env)))
 
     def execute(self, action):
         if action not in ("start", "stop", "restart"):
@@ -237,11 +245,15 @@ class RuntimeController:
                 return ActionView(action=action, outcome="BLOCKED", runtime=before)
             if before.state == "DRAINING" and action in ("start", "restart"):
                 return ActionView(action=action, outcome="BLOCKED", runtime=before)
+            try:
+                env=self._launch_environment() if action!="stop" else self._env
+            except (OSError,ValueError,LocalUnavailable):
+                return ActionView(action=action,outcome="BLOCKED",runtime=before)
             if action == "restart" and before.state == "RUNNING":
                 # Avoid draining a live runtime when the trusted restart configuration
                 # already fails its existing startup checks. The CLI repeats checks.
-                settings = self._settings()
-                if settings is None or not _ready(check_dependencies(settings, env=self._env)):
+                settings = self._settings(env)
+                if settings is None or not _ready(check_dependencies(settings, env=env)):
                     return ActionView(action=action, outcome="BLOCKED", runtime=before)
             try:
                 # The CLI delegates stop to the same-UID control socket and
@@ -249,7 +261,7 @@ class RuntimeController:
                 result = subprocess.run([sys.executable, "-m", "persona_agent.local_runtime",
                     "--runtime-dir", str(self.directory), action],
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    close_fds=True, env=self._env, timeout=ACTION_TIMEOUT, check=False)
+                    close_fds=True, env=env, timeout=ACTION_TIMEOUT, check=False)
             except (OSError, subprocess.TimeoutExpired):
                 return ActionView(action=action, outcome="UNKNOWN", runtime=self.status())
             after = self.status()

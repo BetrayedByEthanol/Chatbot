@@ -28,6 +28,7 @@ from .runtime import PermissionDenied, StaleSelection
 PREFIX = "/api/v1/admin"
 COOKIE = "persona_admin_session"
 SESSION_SECONDS = 900
+LOCAL_ADMIN_SECONDS = 8 * 3600
 MAX_SESSIONS = 32
 MAX_BODY = 16384
 HEX = r"^[0-9a-f]{64}$"
@@ -39,12 +40,12 @@ class Contract(BaseModel):
 
 
 class Login(Contract):
-    kind: Literal["inspection", "application", "operator", "lifecycle", "configuration"]
+    kind: Literal["inspection", "application", "operator", "lifecycle", "configuration", "admin"]
     credential: SecretStr = Field(min_length=43, max_length=47)
 
 
 class SessionView(Contract):
-    kind: Literal["inspection", "application", "operator", "lifecycle", "configuration"]
+    kind: Literal["inspection", "application", "operator", "lifecycle", "configuration", "admin"]
     instance_id: UUID | None
 
 
@@ -130,6 +131,7 @@ class _Session:
     nonce: str = field(repr=False)
     instance_id: UUID | None = None
     used_probes: set[UUID] = field(default_factory=set, repr=False, compare=False)
+    delegates: dict = field(default_factory=dict, repr=False, compare=False)
 
 
 class _Sessions:
@@ -150,24 +152,34 @@ class _Sessions:
             return None
         return hashlib.sha256(token.encode("ascii")).hexdigest()
 
-    def create(self, kind, credential, previous, instance_id=None):
+    def create(self, kind, credential, previous, instance_id=None, *, credentials=None):
         token = secrets.token_urlsafe(32)
         with self._lock:
             self._prune()
             self._items.pop(self._key(previous), None)
             if len(self._items) >= MAX_SESSIONS:
                 raise HTTPException(503, "SESSION_CAPACITY")
+            expiry = monotonic() + (LOCAL_ADMIN_SECONDS if kind=="admin" else SESSION_SECONDS)
+            delegates = {role:_Session(role, bearer, expiry, secrets.token_hex(32), instance_id)
+                         for role,bearer in (credentials or {}).items()}
             self._items[self._key(token)] = _Session(
-                kind, credential, monotonic() + SESSION_SECONDS, secrets.token_hex(32), instance_id)
+                kind, credential, expiry, secrets.token_hex(32), instance_id, delegates=delegates)
         return token
 
-    def get(self, token):
-        with self._lock:
-            self._prune()
-            session = self._items.get(self._key(token))
+    def _lookup(self, token, kind=None):
+        session = self._items.get(self._key(token))
         if session is None:
             raise HTTPException(401, "SESSION_REQUIRED")
+        if session.kind=="admin" and kind is not None:
+            if kind not in session.delegates:
+                raise HTTPException(409, "SCOPED_AUTHORITY_UNAVAILABLE")
+            return session.delegates[kind]
         return session
+
+    def get(self, token, kind=None):
+        with self._lock:
+            self._prune()
+            return self._lookup(token,kind)
 
     def adopt_successor(self, token, source, credential, instance_id):
         # A concurrent logout/relogin must not restore a removed browser handle.
@@ -186,7 +198,7 @@ class _Sessions:
         # a retryable mutation. Bound per-session state; no eviction/replay.
         with self._lock:
             self._prune()
-            if self._items.get(self._key(token)) is not source:
+            if self._lookup(token,source.kind) is not source:
                 raise HTTPException(401, "SESSION_REQUIRED")
             if request_id in source.used_probes:
                 raise HTTPException(409, "PROBE_ALREADY_USED")
@@ -203,10 +215,11 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
                      dashboard_dir: Path | None = None,
                      runtime_controller=None, operator_digest: bytes | None = None,
                      credential_admin=None, configuration_digest: bytes | None = None,
-                     evaluation_controller=None) -> FastAPI:
+                     evaluation_controller=None, unified_issuer=None, deployment=None) -> FastAPI:
     """Trusted host configuration only. Serve on 127.0.0.1, one process, no proxy.
 
-    No issuance routes, no CLI parsing, no global configuration authority.
+    No general issuance routes, CLI parsing or global configuration authority.
+    Only an explicitly trusted managed launcher may supply a unified issuer.
     Runtime command requests still go through the existing same-UID socket.
     """
     if ((type(instance_id) is not UUID and not (instance_id is None and runtime_controller is not None))
@@ -216,7 +229,11 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             or (evaluation_controller is not None and runtime_controller is None)
             or ((credential_admin is None) != (configuration_digest is None))
             or (configuration_digest is not None and (type(configuration_digest) is not bytes or len(configuration_digest) != 32))
-            or (configuration_digest is not None and configuration_digest == operator_digest)):
+            or (configuration_digest is not None and configuration_digest == operator_digest)
+            or (unified_issuer is not None and (not callable(unified_issuer) or runtime_controller is None
+                or credential_admin is None or instance_id is None
+                or credential_admin.authority.instance_id != instance_id))
+            or (deployment is not None and unified_issuer is None)):
         raise ValueError("invalid trusted admin API configuration")
     host = f"127.0.0.1:{port}"
     origin = f"http://{host}"
@@ -308,8 +325,8 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
         return result
 
     def authenticate(kind, credential):
-        if kind in ("operator", "configuration"):
-            digest = operator_digest if kind == "operator" else configuration_digest
+        if kind in ("operator", "configuration", "admin"):
+            digest = operator_digest if kind in ("operator","admin") else configuration_digest
             if (digest is None or not SESSION_TOKEN.fullmatch(credential)
                     or not hmac.compare_digest(hashlib.sha256(credential.encode("ascii")).digest(), digest)):
                 raise HTTPException(403, "NOT_AUTHORIZED")
@@ -334,7 +351,7 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             raise HTTPException(503, "ADMIN_UNAVAILABLE") from None
 
     def session_for(request, kind):
-        session = sessions.get(request.cookies.get(COOKIE))
+        session = sessions.get(request.cookies.get(COOKIE),kind)
         if session.kind != kind:
             raise HTTPException(403, "WRONG_AUTHORITY")
         return session
@@ -366,10 +383,34 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             raise HTTPException(503, "INVALID_OWNER_RESPONSE")
         return value
 
+    @app.get(PREFIX + "/admin-mode")
+    def admin_mode():
+        return {"unified":unified_issuer is not None}
+
     @app.post(PREFIX + "/session", response_model=SessionView)
     def login(body: Login, request: Request, response: Response):
+        if (body.kind=="admin") != (unified_issuer is not None):
+            raise HTTPException(403,"WRONG_AUTHORITY")
         credential = body.credential.get_secret_value()
         authenticate(body.kind, credential)
+        if body.kind=="admin":
+            # The trusted managed launcher supplies only owner-issued scoped
+            # bearers. No identity or authority can be chosen by the browser.
+            try:
+                issued=unified_issuer(LOCAL_ADMIN_SECONDS)
+                inspection=issued["inspection"]
+                application=issued.get("application")
+                authenticate("inspection",inspection)
+                if application is not None:
+                    authenticate("application",application)
+            except Exception:
+                raise HTTPException(503,"SCOPED_AUTHORITY_UNAVAILABLE") from None
+            delegates={"operator":"","configuration":"","inspection":inspection}
+            if application is not None:
+                delegates.update(application=application,lifecycle=application)
+            token=sessions.create("admin","",request.cookies.get(COOKIE),instance_id,credentials=delegates)
+            response.set_cookie(COOKIE,token,httponly=True,samesite="strict",path=PREFIX)
+            return SessionView(kind="admin",instance_id=instance_id)
         local_authority = body.kind in ("operator", "configuration")
         scope = (None if body.kind == "operator" else credential_admin.authority.instance_id
                  if body.kind == "configuration" else instance_id)
@@ -385,7 +426,7 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
         session = sessions.get(request.cookies.get(COOKIE))
         if session.kind == "lifecycle":
             lifecycle_list(session.credential, session.instance_id)
-        elif session.kind not in ("operator", "configuration"):
+        elif session.kind not in ("operator", "configuration", "admin"):
             authenticate(session.kind, session.credential)
         return SessionView(kind=session.kind, instance_id=session.instance_id)
 
@@ -423,7 +464,7 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
                 # any bound consent, and writes its existing access audit.
                 value = callback(conn, session.credential, instance_id, *args)
             # Do not publish a result to a superseded browser handle.
-            if sessions.get(request.cookies.get(COOKIE)) is not session:
+            if sessions.get(request.cookies.get(COOKIE),session.kind) is not session:
                 raise HTTPException(401, "SESSION_REQUIRED")
             return value
         except PermissionDenied:
@@ -569,7 +610,7 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             raise HTTPException(429, "ADMIN_CAPACITY")
         try:
             raw = send(session, payload(session))
-            if sessions.get(request.cookies.get(COOKIE)) is not session:
+            if sessions.get(request.cookies.get(COOKIE),session.kind) is not session:
                 raise HTTPException(401, "SESSION_REQUIRED")
             try:
                 return project(raw, session)
@@ -700,6 +741,8 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
     @app.post(PREFIX + "/lifecycle/preview", response_model=LifecyclePreview | LifecycleReceipt)
     def lifecycle_preview(body: PreviewRequest, request: Request):
         session = session_for(request, "lifecycle")
+        if unified_issuer is not None and body.change.action=="SWITCH":
+            raise HTTPException(409,"FIXED_LOCAL_SCOPE")
         raw = owner_request(session.credential, {"action": "lifecycle_preview",
                                                 **body.model_dump(mode="json")})
         if raw.get("type") == "lifecycle_receipt":
@@ -764,7 +807,7 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
         def diagnostic_status(request: Request):
             session = session_for(request, "operator")
             value = runtime_controller.diagnostic_status()
-            if sessions.get(request.cookies.get(COOKIE)) is not session:
+            if sessions.get(request.cookies.get(COOKIE),session.kind) is not session:
                 raise HTTPException(401, "SESSION_REQUIRED")
             return value
 
@@ -774,7 +817,7 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
             if body.confirmed is not True:
                 raise HTTPException(403, "CONFIRMATION_REQUIRED")
             value = runtime_controller.change_diagnostic_level(body.change())
-            if sessions.get(request.cookies.get(COOKIE)) is not session:
+            if sessions.get(request.cookies.get(COOKIE),session.kind) is not session:
                 raise HTTPException(401, "SESSION_REQUIRED")
             return value
 
@@ -905,6 +948,19 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
         from .model_registry_contracts import RoutePlan
         from .model_probe import ProbeResult
         registry_admin = credential_admin.registry_admin()
+        if deployment is not None:
+            from .admin_deployment import RoutingEdit, RoutingView
+            @app.get(PREFIX + "/models/deployment",response_model=RoutingView)
+            def deployment_view(request: Request):
+                session_for(request,"configuration")
+                return credential_call(deployment.view)
+            @app.post(PREFIX + "/models/deployment",response_model=RoutingView)
+            def deployment_save(body: RoutingEdit,request: Request):
+                session_for(request,"configuration")
+                if not body.confirmed:
+                    raise HTTPException(403,"CONFIRMATION_REQUIRED")
+                return credential_call(deployment.save,body)
+
         from .model_discovery import InstalledModels, InstalledModelsRequest, discover_installed_models
         from .model_runtime_settings import RuntimeModelReport
 
