@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import Field
 
 from .model_registry_contracts import Contract
+from .admin_dispatches import DispatchAttribution, attribution, read_dispatch_rows
 from .diagnostics import (
     DiagnosticCode, DiagnosticDomain, DiagnosticOutcome, DiagnosticReason,
     DiagnosticRoute, ContextCategory, ProcessingDecision,
@@ -58,6 +59,7 @@ class Entry(Contract):
     operation_id: UUID | None = None
     event_id: UUID | None = None
     dispatch_id: UUID | None = None
+    model_attribution: DispatchAttribution | None = None
     correlation_id: UUID | None = None
     causation_id: UUID | None = None
     domain: DiagnosticDomain | None = None
@@ -237,16 +239,11 @@ def read_turn_timeline(connection, token, instance_id, turn_id):
 
         # Recorded admission and finish are not provider start or token time.
         # An operation linkage is explicit, never inferred from time proximity.
-        cur.execute("""SELECT dispatch_id,source_kind,source_id,owner_result_id,
-                       status,reason,created_at,finished_at,invocation_duration_ms
-                       FROM model_dispatches WHERE user_id=%s AND instance_id=%s
-                         AND ((source_kind='TURN' AND source_id=%s)
-                              OR (source_kind='OPERATION' AND source_id=%s))
-                       ORDER BY created_at,dispatch_id LIMIT 33""",(*scope,turn_id,trace.operation_id))
-        dispatches=cur.fetchall()
+        dispatches=read_dispatch_rows(cur,*scope,turn_id=turn_id,operation_id=trace.operation_id)
         for d in dispatches[:32]:
             assoc="TURN" if d["source_kind"]=="TURN" else "LINKED_OPERATION"
             refs=dict(ref_id=d["dispatch_id"],dispatch_id=d["dispatch_id"],association=assoc,
+                      model_attribution=attribution(d),
                       turn_id=turn_id if assoc=="TURN" else None,
                       operation_id=trace.operation_id if assoc=="LINKED_OPERATION" else None,
                       response_id=d["owner_result_id"] if d["owner_result_id"] is not None
