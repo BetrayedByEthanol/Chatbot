@@ -15,6 +15,10 @@ class Deployment:
     def __init__(self,managed,profile,ambient,action):
         self.managed=managed
         self.original=profile
+        # The managed launcher has validated scope and passfile but has
+        # deliberately not injected model-derived inference defaults.
+        # Keep a snapshot of the original explicit overrides, never the
+        # result of env(), which depends on the currently saved profile.
         self.ambient=dict(ambient)
         self.action=action
         self.lock=Lock()

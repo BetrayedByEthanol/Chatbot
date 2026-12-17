@@ -270,9 +270,9 @@ def test_integrated_dashboard(browser_dsn, tmp_path, monkeypatch):
                         button(page,"Confirm edit").click()
                     assert applied.value.status==200
                     expect(page.get_by_text("Registry revision committed.",exact=True)).to_be_visible()
-                    saved=page.request.get(base+PREFIX+"/models").json()["spec"]
-                    assert len(saved["providers"])==len(saved["profiles"])==len(saved["policies"])==1
-                    assert saved["profiles"][0]["model"]=="qwen3.5:9b"
+                    saved_registry=page.request.get(base+PREFIX+"/models").json()["spec"]
+                    assert len(saved_registry["providers"])==len(saved_registry["profiles"])==len(saved_registry["policies"])==1
+                    assert saved_registry["profiles"][0]["model"]=="qwen3.5:9b"
                     navigate(page, "Model credentials", "Protected model credentials", "/credentials")
                     expect(page.get_by_text("No registered cloud credential references.", exact=False)).to_be_visible()
                     navigate(page, "Budgets & usage", "Resource budgets & model usage", "/budgets")

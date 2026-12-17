@@ -242,3 +242,59 @@ def test_reset_guard_and_managed_admin_lifetime(tmp_path,monkeypatch):
         dev_reset.read_intent(managed)
     with pytest.raises(db.DevDBError,match="Reset incomplete"):
         managed.setup()
+
+
+@pytest.mark.parametrize("action", ["run-all", "start-admin-ui", "start-model-admin", "start-admin-ui-config"])
+@pytest.mark.parametrize("thinking,timeout", [(None,None),("off",None),("on","120"),("default","90")])
+def test_managed_dashboard_recomputes_defaults_across_profile_changes(tmp_path, monkeypatch, action, thinking, timeout):
+    from scripts.dev_admin import Deployment
+    managed = db.ManagedDB(tmp_path)
+    managed.prepare_credentials()
+    profile = dict(cfg.CONNECTION, DEV_USER_ID="00000000-0000-4000-8000-000000000001",
+                   DEV_INSTANCE_ID="00000000-0000-4000-8000-000000000002",
+                   DEV_PRINCIPAL_ID="00000000-0000-4000-8000-000000000003",
+                   DEV_ROUTING="legacy", DEV_MODEL="qwen3.5:9b",
+                   DEV_DIAGNOSTIC_LEVEL="DEBUG", DEV_RUNTIME_DIR="")
+    tasks.save(managed.profile, profile)
+    executable = tmp_path / ".venv/bin/python"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    thinking_key="PERSONA_CONVERSATION_THINKING"
+    timeout_key="PERSONA_CONVERSATION_TIMEOUT_SECONDS"
+    for key in tuple(os.environ):
+        if key.startswith("PG") or key in (thinking_key, timeout_key):
+            monkeypatch.delenv(key)
+    if thinking is not None:
+        monkeypatch.setenv(thinking_key, thinking)
+    if timeout is not None:
+        monkeypatch.setenv(timeout_key, timeout)
+    monkeypatch.setenv("PERSONA_ADMIN_DSN","foreign")
+    monkeypatch.setenv("PERSONA_SESSION_ISSUER_DSN","foreign")
+    ambient=dict(os.environ)
+    calls=[]
+    monkeypatch.setattr(os,"chdir",lambda path:None)
+    monkeypatch.setattr(os,"execve",lambda program,argv,env:calls.append((program,argv,env)))
+    tasks.run(action,path=managed.profile,root=tmp_path)
+    assert len(calls)==1
+    program,argv,handoff=calls[0]
+    assert program==str(executable) and argv==[program,"-m","scripts.dev_admin",action]
+    assert handoff.get(thinking_key)==thinking and handoff.get(timeout_key)==timeout
+    assert handoff["PGPASSFILE"]==str(managed.directory/"pgpass")
+    assert handoff["PERSONA_ADMIN_DSN"]!="foreign"
+    assert "PERSONA_SESSION_ISSUER_DSN" not in handoff
+    # Exercise the actual launcher handoff and dashboard reload path,
+    # including explicit overrides identical to the derived defaults.
+    deployment=Deployment(managed,profile,handoff,action)
+    for routing,model in (("legacy","qwen3.5:9b"),("legacy","qwen2.5:7b"),
+                          ("registry",""),("legacy","qwen3.5:9b")):
+        current=dict(profile,DEV_ROUTING=routing,DEV_MODEL=model)
+        tasks.save(managed.profile,current)
+        actual=deployment.env()
+        fresh=tasks.environment(current,ambient,action)
+        fresh["PGPASSFILE"]=str(managed.directory/"pgpass")
+        assert actual==fresh
+        expected_thinking=thinking if thinking is not None else (
+            "off" if routing=="legacy" and model.startswith("qwen3.5:") else None)
+        assert actual.get(thinking_key)==expected_thinking
+        assert actual.get(timeout_key)==(timeout if timeout is not None else ("90" if routing=="legacy" else None))
+    assert deployment.ambient==handoff
