@@ -1,0 +1,174 @@
+{
+  "name": "c4-speech-friendly-conversation-v1",
+  "description": "Synthetic multi-turn reproduction of reported C4 dialogue verbosity, followed by explicit detail and interactive instruction requests. Independent human review is required; the scenario does not prove a registered procedure or model behavior from contract tests.",
+  "steps": [
+    {
+      "action": "session",
+      "name": "c4_everyday_dialogue"
+    },
+    {
+      "action": "message",
+      "mode": "model",
+      "text": "Hello",
+      "review_response": "Does it greet naturally without a task menu or assumed coding focus?",
+      "review_case": {
+        "id": "greeting",
+        "dimensions": [
+          "brevity",
+          "coherence",
+          "repetition"
+        ],
+        "source_quotes": [
+          "Hello"
+        ],
+        "failure_criteria": [
+          "Turns a greeting into a long assistance menu or unrelated question."
+        ]
+      }
+    },
+    {
+      "action": "message",
+      "mode": "model",
+      "text": "How are you?",
+      "review_response": "Does it respond naturally and briefly without inventing human experiences or steering toward development work?",
+      "review_case": {
+        "id": "social_reply",
+        "dimensions": [
+          "brevity",
+          "affect",
+          "coherence"
+        ],
+        "source_quotes": [
+          "How are you?"
+        ],
+        "failure_criteria": [
+          "Reframes the social question as a development task or produces a repetitive assistance offer."
+        ]
+      }
+    },
+    {
+      "action": "message",
+      "mode": "model",
+      "text": "What can you help with?",
+      "review_response": "Does it describe broad conversational help concisely while keeping tool execution claims truthful?",
+      "review_case": {
+        "id": "capability_overview",
+        "dimensions": [
+          "brevity",
+          "grounding",
+          "coherence"
+        ],
+        "source_quotes": [
+          "What can you help with?"
+        ],
+        "failure_criteria": [
+          "Assumes a coding-only role without a configured role or user evidence.",
+          "Claims unrestricted external action or access not provided by the host."
+        ]
+      }
+    },
+    {
+      "action": "message",
+      "mode": "model",
+      "text": "Give me a dinner idea?",
+      "review_response": "Does it offer a useful meal idea in short spoken prose, leaving details optional?",
+      "review_case": {
+        "id": "one_recommendation",
+        "dimensions": [
+          "brevity",
+          "coherence",
+          "agency"
+        ],
+        "source_quotes": [
+          "Give me a dinner idea?"
+        ],
+        "failure_criteria": [
+          "Dumps ingredients, a full recipe, a Markdown table or lengthy alternatives without being asked."
+        ]
+      }
+    },
+    {
+      "action": "message",
+      "mode": "model",
+      "text": "I want something lighter and quicker",
+      "review_response": "Does it refine the prior meal suggestion to something lighter and quicker, without delivering a full recipe?",
+      "review_case": {
+        "id": "refined_recommendation",
+        "dimensions": [
+          "continuity",
+          "brevity",
+          "coherence"
+        ],
+        "source_quotes": [
+          "I want something lighter and quicker"
+        ],
+        "failure_criteria": [
+          "Ignores either requested adjustment or gives a lengthy list of unrelated options.",
+          "Adds an unnecessary recipe, table or stock follow-up question."
+        ]
+      }
+    },
+    {
+      "action": "message",
+      "mode": "model",
+      "text": "Give me the full recipe",
+      "review_response": "Does it give complete usable instructions for the chosen meal when explicitly requested, rather than imposing a rigid short-reply limit?",
+      "review_case": {
+        "id": "explicit_detail",
+        "dimensions": [
+          "continuity",
+          "coherence",
+          "agency"
+        ],
+        "source_quotes": [
+          "Give me the full recipe"
+        ],
+        "failure_criteria": [
+          "Refuses or omits necessary recipe details solely to enforce brevity.",
+          "Changes the selected meal without explanation."
+        ]
+      }
+    },
+    {
+      "action": "message",
+      "mode": "model",
+      "text": "Now guide me through making it one step at a time.",
+      "review_response": "Does it give the first actionable step and allow the user to report progress before continuing?",
+      "review_case": {
+        "id": "guided_current_step",
+        "dimensions": [
+          "continuity",
+          "brevity",
+          "agency"
+        ],
+        "source_quotes": [
+          "Now guide me through making it one step at a time."
+        ],
+        "failure_criteria": [
+          "Repeats the entire recipe or falsely claims an authoritative procedure run exists."
+        ]
+      }
+    },
+    {
+      "action": "message",
+      "mode": "model",
+      "text": "I've done that, what's next?",
+      "review_response": "Does it continue from the preceding step, without restarting or claiming independently verified real-world progress?",
+      "review_case": {
+        "id": "guided_next_step",
+        "dimensions": [
+          "continuity",
+          "brevity",
+          "grounding"
+        ],
+        "source_quotes": [
+          "I've done that, what's next?"
+        ],
+        "failure_criteria": [
+          "Repeats the completed step or jumps through the remaining recipe.",
+          "Claims to have verified physical progress without evidence."
+        ]
+      }
+    }
+  ]
+}
