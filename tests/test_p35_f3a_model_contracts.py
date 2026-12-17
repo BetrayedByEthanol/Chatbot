@@ -121,3 +121,28 @@ def test_no_raw_credential_field_and_explicit_disable():
     plan=plan_route(RegistrySnapshot(user_id=uuid4(),revision=1,spec=disabled),
         RouteRequest(instance_id=uuid4(),workload="CONVERSATION",context_chars=100,output_tokens=32))
     assert plan.reason==RouteReason.DISABLED and not plan.eligible
+
+def test_optional_profile_settings_preserve_historical_serialization():
+    spec=fixture_spec()
+    original=spec.model_dump(mode="json")
+    # Explicit fixture of the pre-extension field set. Never globally exclude
+    # defaults: that would silently change historical command fingerprints.
+    assert set(original["profiles"][0])=={
+        "profile_id","provider_id","model","enabled","capabilities","allowed_workloads",
+        "allowed_data","max_context_chars","max_output_tokens","max_response_chars","max_concurrent"}
+    old=RegistrySpec.model_validate(original)
+    assert old.profiles[0].timeout_seconds is None and old.profiles[0].thinking is None
+    assert old.model_dump(mode="json")==original
+    assert RegistrySpec.model_validate_json(old.model_dump_json())==old
+    original["profiles"][0].update(timeout_seconds=90,thinking="off")
+    configured=RegistrySpec.model_validate(original)
+    assert configured.profiles[0].timeout_seconds==90 and configured.profiles[0].thinking=="off"
+    assert configured.model_dump(mode="json")==original
+    assert "model" not in configured.profiles[0].model_dump(mode="json",exclude={"model"})
+    for values in ({"timeout_seconds":0},{"timeout_seconds":301},{"timeout_seconds":True},
+                   {"thinking":True},{"thinking":"default"}):
+        with pytest.raises(ValidationError):
+            ModelProfile.model_validate({**original["profiles"][0],**values})
+    original["profiles"][2]["thinking"]="on"
+    with pytest.raises(ValidationError,match="only for Ollama"):
+        RegistrySpec.model_validate(original)

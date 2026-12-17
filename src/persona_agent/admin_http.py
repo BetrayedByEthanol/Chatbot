@@ -905,6 +905,29 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
         from .model_registry_contracts import RoutePlan
         from .model_probe import ProbeResult
         registry_admin = credential_admin.registry_admin()
+        from .model_discovery import InstalledModels, InstalledModelsRequest, discover_installed_models
+        from .model_runtime_settings import RuntimeModelReport
+
+        @app.post(PREFIX + "/models/installed", response_model=InstalledModels)
+        def model_installed(body: InstalledModelsRequest, request: Request):
+            session_for(request, "configuration")
+            # Match the existing JSON-only browser boundary. No query
+            # parameters, arbitrary URLs or external provider calls.
+            credential_call(registry_admin.inventory)
+            return discover_installed_models(body.endpoint)
+
+        @app.get(PREFIX + "/models/runtime", response_model=RuntimeModelReport)
+        def model_runtime(request: Request):
+            session_for(request, "configuration")
+            credential_call(registry_admin.inventory)
+            if runtime_controller is None:
+                return RuntimeModelReport(state="UNAVAILABLE")
+            from .local_transport import control
+            try:
+                return RuntimeModelReport.model_validate(
+                    control(runtime_controller.directory,"model-settings",timeout=1))
+            except (OSError,ValueError,LocalUnavailable):
+                return RuntimeModelReport(state="UNAVAILABLE")
 
         @app.get(PREFIX + "/models", response_model=ModelInventory)
         def model_inventory(request: Request):

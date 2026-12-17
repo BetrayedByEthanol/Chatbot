@@ -163,3 +163,22 @@ def test_cli_preview_apply_receipt_and_redacted_errors(dsn):
     assert code==0 and not err and json.loads(out)["current_revision"]==1
     code,out,err=cli("preview",raw='{"action":"REPLACE_BUDGETS","api_key":"secret-marker"}')
     assert code==2 and not out and "secret-marker" not in err
+
+def test_old_configuration_approval_digest_replays_after_profile_extension(dsn):
+    import hashlib
+    uid,iid=seed(dsn)
+    authority=LocalConfigurationAuthority(uid,iid,uuid4())
+    change=RegistryChange(action="REPLACE_REGISTRY",command=replace_command(iid,fixture_spec()))
+    data=change.model_dump(mode="json")
+    for profile in data["command"]["spec"]["profiles"]:
+        assert "timeout_seconds" not in profile and "thinking" not in profile
+    envelope={"version":1,"user_id":str(uid),"instance_id":str(iid),
+              "principal_id":str(authority.principal_id),"change":data}
+    digest=hashlib.sha256(json.dumps(envelope,sort_keys=True,separators=(",",":"),
+                                      allow_nan=False).encode()).hexdigest()
+    assert confirm(dsn,authority,change)==digest
+    assert apply(dsn,authority,change,digest).owner_revision==1
+    assert apply(dsn,authority,CHANGE.validate_python(data),digest).replayed
+    data["command"]["spec"]["profiles"][0]["thinking"]="off"
+    with pytest.raises(PermissionDenied):
+        apply(dsn,authority,CHANGE.validate_python(data),digest)

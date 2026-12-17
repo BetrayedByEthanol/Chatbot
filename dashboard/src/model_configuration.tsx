@@ -3,6 +3,7 @@ import { denied, post, request } from "./api";
 import { WORKLOADS } from "./models";
 import type { Inventory, Scopes, Edit, Preview, Receipt, RouteInput, RoutePlan, ProbeInput, ProbePreview, ProbeResult, Workload, Capability, DataClass } from "./models";
 import { ProviderEditor, ProfileEditor, PolicyEditor, RestrictionEditor, ScopeSelect } from "./model_editors";
+import { ModelOverview } from "./model_overview";
 
 export function ModelConfiguration({instanceId,onDenied}: {instanceId:string; onDenied:()=>void}) {
   const [inventory,setInventory]=useState<Inventory|null>(null);
@@ -11,7 +12,7 @@ export function ModelConfiguration({instanceId,onDenied}: {instanceId:string; on
   const [receipt,setReceipt]=useState<Receipt|null>(null);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
-  const [tab,setTab]=useState<"providers"|"profiles"|"routing"|"restrictions"|"probes">("providers");
+  const [tab,setTab]=useState<"overview"|"providers"|"profiles"|"routing"|"restrictions"|"probes">("overview");
   const alive=useRef(true);
   const active=useRef(false);
   const [editorEpoch,setEditorEpoch]=useState(0);
@@ -70,9 +71,10 @@ export function ModelConfiguration({instanceId,onDenied}: {instanceId:string; on
     {inventory&&scopes&&<>
       <p className="muted">User {inventory.user_id} · audit instance {inventory.audit_instance_id} · revision {inventory.revision}</p>
       {scopes.truncated&&<p className="notice">Persona scope list is bounded to 128; the configured audit instance remains selectable.</p>}
-      <div className="actions">{(["providers","profiles","routing","restrictions","probes"] as const).map(t=>
+      <div className="actions">{(["overview","providers","profiles","routing","restrictions","probes"] as const).map(t=>
         <button key={t} className={tab===t?"":"secondary"} disabled={locked} onClick={()=>setTab(t)}>{t==="probes"?"Route & probes":t}</button>)}</div>
       <div key={editorEpoch+":"+tab}>
+        {tab==="overview"&&<ModelOverview inventory={inventory} busy={locked} submit={prepare}/>}
         {tab==="providers"&&<ProviderEditor spec={inventory.spec} busy={locked} submit={prepare}/>}
         {tab==="profiles"&&<ProfileEditor spec={inventory.spec} busy={locked} submit={prepare}/>}
         {tab==="routing"&&<PolicyEditor spec={inventory.spec} busy={locked} submit={prepare}/>}

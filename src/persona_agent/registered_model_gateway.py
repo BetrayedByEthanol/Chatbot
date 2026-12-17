@@ -158,10 +158,13 @@ def _build_gateway(user_id,provider:ProviderConfig,profile:ModelProfile,*,env=No
     """Internal transport construction after the caller's eligibility gate."""
     if not provider.enabled or not profile.enabled or profile.provider_id!=provider.provider_id:
         raise ModelUnavailable("model provider unavailable")
-    settings=dict(model=profile.model,timeout_seconds=min(provider.timeout_seconds,15) if probe else provider.timeout_seconds,
+    timeout=profile.timeout_seconds if profile.timeout_seconds is not None else provider.timeout_seconds
+    settings=dict(model=profile.model,timeout_seconds=min(timeout,15) if probe else timeout,
                   max_context_chars=profile.max_context_chars,max_output_tokens=min(profile.max_output_tokens,128) if probe else profile.max_output_tokens,
                   max_response_chars=profile.max_response_chars)
     if provider.kind is ProviderKind.OLLAMA:
+        if profile.thinking is not None:
+            settings["thinking"]=profile.thinking=="on"
         return OllamaChatGateway(base_url=provider.endpoint,request_opener=restricted_open,**settings)
     if provider.kind is ProviderKind.OPENAI:
         return OpenAIChatGateway(api_key=resolve_credential(user_id,provider.credential,env=env,backend=backend),**settings)

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { InstalledModelSelect } from "./model_overview";
 import type { FormEvent } from "react";
 import { WORKLOADS, LOCAL_ENDPOINTS, OPENAI_ENDPOINT, orderedMove, providerEdit, validPolicy, validProfile } from "./models";
 import type { Provider, Profile, Policy, Restriction, Edit, Spec, Scope, Workload, Mode, Capability, DataClass, Kind } from "./models";
@@ -97,8 +98,9 @@ function ProfileForm({spec,existing,busy,submit}: Common & {existing?: Profile})
     <fieldset disabled={busy}>
       <label>Provider<select required value={draft.provider_id} onChange={e => {
         const id=e.target.value;
-        update({provider_id:id, ...(spec.providers.find(p=>p.provider_id===id)?.kind==="OPENAI" ? {allowed_data:["SYNTHETIC"]} : {})});
+        update({provider_id:id, ...(spec.providers.find(p=>p.provider_id===id)?.kind==="OPENAI" ? {allowed_data:["SYNTHETIC"],thinking:null} : {})});
       }}><option value="">Select provider</option>{spec.providers.map(p => <option key={p.provider_id} value={p.provider_id}>{p.kind} ({p.provider_id})</option>)}</select></label>
+      {provider?.kind==="OLLAMA"&&<InstalledModelSelect endpoint={provider.endpoint} change={model=>update({model})}/>}
       <label>Exact model identifier<input required maxLength={128} value={draft.model} autoComplete="off" spellCheck={false} onChange={e=>update({model:e.target.value})}/></label>
       <label className="check-option"><input type="checkbox" checked={draft.enabled} onChange={e=>update({enabled:e.target.checked})}/>Enabled</label>
       <Multi<Capability> label="Capabilities (embedding execution unsupported)" values={draft.capabilities}
@@ -107,6 +109,13 @@ function ProfileForm({spec,existing,busy,submit}: Common & {existing?: Profile})
         change={allowed_workloads=>update({allowed_workloads})}/>
       <Multi<DataClass> label="Allowed data classes" values={draft.allowed_data} options={["PRIVATE","SYNTHETIC"]}
         disabled={provider?.kind==="OPENAI"} change={allowed_data=>update({allowed_data})}/>
+      <label>Profile timeout (seconds; blank inherits provider)<input type="number" min={1} max={300} step={1}
+        value={draft.timeout_seconds??""} onChange={e=>update({timeout_seconds:e.target.value===""?null:e.target.valueAsNumber})}/></label>
+      {provider?.kind==="OLLAMA"&&<label>Thinking mode<select value={draft.thinking??"default"}
+        onChange={e=>update({thinking:e.target.value==="default"?null:e.target.value as "on"|"off"})}>
+        <option value="default">Model / gateway default</option><option value="off">Off</option><option value="on">On</option>
+      </select></label>}
+      <p className="muted">Use explicit thinking only with supporting Ollama models. Separate profiles may use different settings for the same model tag. Synthetic probes retain their shorter safety timeout.</p>
       <NumberField label="Context limit (characters)" value={draft.max_context_chars} min={512} max={1000000} change={max_context_chars=>update({max_context_chars})}/>
       <NumberField label="Output limit (tokens)" value={draft.max_output_tokens} min={1} max={8192} change={max_output_tokens=>update({max_output_tokens})}/>
       <NumberField label="Response limit (characters)" value={draft.max_response_chars} min={1} max={12000} change={max_response_chars=>update({max_response_chars})}/>

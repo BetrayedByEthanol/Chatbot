@@ -214,3 +214,26 @@ def test_live_registered_ollama(dsn):
     result=call(dsn,probe_model,operator(uid),iid,workload=Workload.CONVERSATION)
     assert result.outcome=="SUCCESS" and result.profile_id==profile.profile_id
     assert result.registry_revision==1 and result.duration_ms>=0
+
+def test_historical_registry_fingerprint_and_optional_profile_revisions(dsn):
+    import hashlib
+    uid,iid=seed(dsn)
+    spec=fixture_spec()
+    cmd=replace_command(iid,spec)
+    historical=cmd.model_dump(mode="json")
+    for profile in historical["spec"]["profiles"]:
+        assert "thinking" not in profile and "timeout_seconds" not in profile
+    expected=hashlib.sha256(json.dumps(historical,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    first=call(dsn,replace_registry,operator(uid),cmd)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT request_sha256,spec FROM model_registry_revisions WHERE user_id=%s AND revision=1",
+            (uid,)).fetchone()==(expected,historical["spec"])
+    updated=spec.model_dump(mode="json")
+    updated["profiles"][0].update(timeout_seconds=90,thinking="off")
+    second=call(dsn,replace_registry,operator(uid),replace_command(iid,RegistrySpec.model_validate(updated),1))
+    assert second.revision==2 and second.spec.profiles[0].thinking=="off"
+    assert call(dsn,read_registry,operator(uid),iid).spec.profiles[0].timeout_seconds==90
+    assert call(dsn,replace_registry,operator(uid),ReplaceRegistry.model_validate(historical))==first
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT spec FROM model_registry_revisions WHERE user_id=%s AND revision=1",
+            (uid,)).fetchone()==(historical["spec"],)

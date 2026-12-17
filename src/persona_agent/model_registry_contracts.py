@@ -5,10 +5,10 @@ All revision pins identify one exact immutable registry snapshot. Nothing
 here accepts a raw credential, provider response, arbitrary URL or prompt.
 """
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator, model_serializer
 
 
 class ProviderKind(StrEnum):
@@ -119,6 +119,18 @@ class ModelProfile(Contract):
     max_response_chars: int = Field(default=12000,ge=1,le=12000,strict=True)
     # A configured limit, not a resource reservation or measured capacity.
     max_concurrent: int = Field(default=1,ge=1,le=128,strict=True)
+    # Optional profile overrides. Omission retains the original provider
+    # timeout and model-family default, including historical receipt hashes.
+    timeout_seconds: int | None = Field(default=None,ge=1,le=300,strict=True)
+    thinking: Literal["on","off"] | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_profile(self, handler):
+        value=handler(self)
+        for key in ("timeout_seconds","thinking"):
+            if value.get(key) is None:
+                value.pop(key,None)
+        return value
 
     @model_validator(mode="after")
     def unique_lists(self):
@@ -181,6 +193,8 @@ class RegistrySpec(Contract):
             # consent and data lineage contracts must authorize it explicitly.
             if provider.kind is ProviderKind.OPENAI and p.allowed_data!=(DataClass.SYNTHETIC,):
                 raise ValueError("cloud profiles are synthetic-only")
+            if provider.kind is not ProviderKind.OLLAMA and p.thinking is not None:
+                raise ValueError("explicit thinking is supported only for Ollama profiles")
         for policy in self.policies:
             if not set(policy.profile_ids)<=profiles.keys():
                 raise ValueError("routing profile missing")

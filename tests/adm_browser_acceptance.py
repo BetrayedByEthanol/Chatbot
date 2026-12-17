@@ -118,7 +118,7 @@ def collect(dsn, uid, iid, domain):
     call(dsn, collect_diagnostics, operator(uid), iid, buffer)
 
 
-def test_integrated_dashboard(browser_dsn, tmp_path):
+def test_integrated_dashboard(browser_dsn, tmp_path, monkeypatch):
     dsn = browser_dsn
     dist = ROOT / "dashboard" / "dist"
     assert (dist / "index.html").is_file(), "build the production dashboard first"
@@ -140,7 +140,16 @@ def test_integrated_dashboard(browser_dsn, tmp_path):
     credentials = CredentialAdmin(dsn=dsn,
         authority=LocalConfigurationAuthority(uid, iid, uuid4()), backend=MemoryCredentials())
     op_token, config_token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    running = Running(runtime.directory, owner, diagnostics=buffer)
+    from persona_agent.local_runtime import Settings
+    from test_phase1_model_gateway import FakeHTTPResponse
+    def tags(req,*,timeout):
+        assert req.full_url=="http://127.0.0.1:11434/api/tags" and req.get_method()=="GET"
+        return FakeHTTPResponse(b'{"models":[{"model":"qwen3.5:9b","size":6600000000}]}')
+    monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",tags)
+    running = Running(runtime.directory, owner, diagnostics=buffer,settings=Settings.from_env({
+        "PERSONA_APPLICATION_DSN":dsn,"PERSONA_APPLICATION_MODEL":"test",
+        "PERSONA_LOCAL_WORKERS":"text","PERSONA_CONVERSATION_TIMEOUT_SECONDS":"90",
+        "PERSONA_CONVERSATION_THINKING":"off"}))
     server = None
     thread = None
     try:
@@ -212,6 +221,10 @@ def test_integrated_dashboard(browser_dsn, tmp_path):
                     browser_login(page, "configuration", config_token, "Model registry")
                     expect(page.get_by_text("revision 0", exact=False).first).to_be_visible(timeout=15_000)
                     assert page.request.get(base + PREFIX + "/runtime/status").status == 403
+                    expect(page.get_by_role("heading",name="Running model configuration",exact=True)).to_be_visible()
+                    expect(page.get_by_text("90s · thinking off",exact=False)).to_be_visible(timeout=15_000)
+                    expect(page.get_by_role("cell",name="qwen3.5:9b",exact=True)).to_be_visible(timeout=15_000)
+                    expect(page.get_by_text("Legacy routing is running.",exact=False)).to_be_visible()
                     navigate(page, "Model credentials", "Protected model credentials", "/credentials")
                     expect(page.get_by_text("No registered cloud credential references.", exact=False)).to_be_visible()
                     navigate(page, "Budgets & usage", "Resource budgets & model usage", "/budgets")

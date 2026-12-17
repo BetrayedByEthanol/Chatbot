@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { orderedMove, providerEdit, validPolicy, validProfile } from "./models.ts";
+import { assignmentProfiles, orderedMove, providerEdit, validPolicy, validProfile } from "./models.ts";
 import type { Provider, Profile } from "./models.ts";
 
 const provider: Provider = {provider_id:"p",kind:"OPENAI",endpoint:"https://api.openai.com/v1",
@@ -26,4 +26,16 @@ test("provider edits cannot carry a secret reference and cloud data stays synthe
   assert.equal(validProfile({...profile,capabilities:["STRUCTURED"]},provider),false);
   assert.equal(validProfile({...profile,max_context_chars:511},provider),false);
   assert.equal(validProfile({...profile,max_concurrent:1.5},provider),false);
+});
+
+test("optional profile settings and local fixed-assignment choices",()=>{
+  const local:Provider={...provider,kind:"OLLAMA",credential:null,endpoint:"http://127.0.0.1:11434",enabled:true};
+  const p:Profile={...profile,allowed_data:["PRIVATE"],thinking:"off",timeout_seconds:90};
+  assert.equal(validProfile(p,local),true);
+  assert.equal(validProfile({...p,timeout_seconds:301},local),false);
+  assert.equal(validProfile({...profile,thinking:"on"},provider),false);
+  const spec={providers:[local],profiles:[p],policies:[],restrictions:[],revoked_credentials:[]};
+  assert.deepEqual(assignmentProfiles(spec,"CONVERSATION"),[p]);
+  assert.deepEqual(assignmentProfiles(spec,"COGNITIVE_REFLECTION"),[]);
+  assert.deepEqual(assignmentProfiles({...spec,profiles:[{...p,enabled:false}]},"CONVERSATION"),[]);
 });
