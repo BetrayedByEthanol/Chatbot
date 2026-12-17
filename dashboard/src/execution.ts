@@ -22,10 +22,13 @@ export type Checkpoint={claim_generation:string;task_id:string;run_id:string;tas
   step_version:string;selection_generation:string;background_epoch:string|null;boundary:string;created_at:string};
 export type Authorization={run_id:string;task_id:string;state:string;selection_generation:string;approved_background_epoch:string|null;
   authorization_event_id:string;result_event_id:string|null;created_at:string};
+import type { DispatchAttribution } from "./turns";
+export type DispatchObservation={dispatch_id:string;status:string;reason:string;created_at:string;finished_at:string|null;
+  invocation_duration_ms:string|null;claim_generation:string|null;attribution:DispatchAttribution};
 export type OperationDetail={instance_id:string;observed_at:string;operation:Operation;dependencies:Dependency[];
   dependencies_truncated:boolean;resources:Reservation[];resources_truncated:boolean;events:OperationEvent[];
   events_truncated:boolean;diagnostics:Diagnostic[];diagnostics_truncated:boolean;checkpoints:Checkpoint[];
-  checkpoints_truncated:boolean;authorization:Authorization|null};
+  checkpoints_truncated:boolean;authorization:Authorization|null;model_dispatches:DispatchObservation[];model_dispatches_truncated:boolean};
 
 export type Selection={mode:"FOREGROUND"|"BACKGROUND"|"INACTIVE";generation:string|null;background_epoch:string|null;presence_revision:string|null};
 export type Transition={event_id:string;event_type:string;recorded_at:string;mode:Selection["mode"]|null;
