@@ -469,7 +469,7 @@ def test_integrated_unified_dashboard(browser_dsn,tmp_path,monkeypatch):
                     with page.expect_response(response_for("/session","POST")) as reconnected:
                         button(page,"Connect").click()
                     assert reconnected.value.status==200 and len(issued_recovery)==1
-                    assert issued_recovery[0].token not in reconnected.value.text
+                    assert issued_recovery[0].token not in reconnected.value.text()
                     navigate(page,"Persona selection","Persona selection & presence","/lifecycle/list","POST")
                     expect(button(page,"Preview return")).to_be_enabled(timeout=15_000)
                     denied=page.request.post(base+PREFIX+"/rename/preview",headers={"Origin":base},
@@ -488,7 +488,7 @@ def test_integrated_unified_dashboard(browser_dsn,tmp_path,monkeypatch):
                             "target_id":str(iid),"expected_version":1,"new_label":"Preview only"}})
                     assert allowed.status==200 and len(application_issuance)==1
                     assert application_issuance[0].token!=issued_recovery[0].token
-                    assert application_issuance[0].token not in allowed.text
+                    assert application_issuance[0].token not in allowed.text()
                     assert page.request.get(base+PREFIX+"/session").json()["kind"]=="admin"
                     nav.get_by_role("button",name="Operational controls",exact=True).click()
                     expect(heading(page,"Operational controls")).to_be_visible()
