@@ -261,15 +261,23 @@ def test_integrated_dashboard(browser_dsn, tmp_path, monkeypatch):
                     # Select the direct assignment row rather than the ancestor overview panel.
                     row=page.get_by_role("heading",name="CONVERSATION",exact=True).locator("..")
                     expect(row.get_by_label("Exact model tag", exact=True)).to_have_value("qwen3.5:9b")
+                    review_button=row.get_by_role("button",name="Save assignment (review)",exact=True)
+                    review_button.scroll_into_view_if_needed()
+                    before_scroll=page.evaluate("window.scrollY")
+                    before_top=review_button.evaluate("(el)=>el.getBoundingClientRect().top")
                     with page.expect_response(response_for("/models/preview", "POST")) as prepared:
-                        row.get_by_role("button",name="Save assignment (review)",exact=True).click()
+                        review_button.click()
                     assert prepared.value.status == 200
                     assert prepared.value.json()["plan"]["edit"]["model"] == "qwen3.5:9b"
-                    expect(page.get_by_role("heading",name="Exact edit preview",exact=True)).to_be_visible()
+                    expect(page.get_by_role("dialog",name="Exact edit preview",exact=True)).to_be_visible()
+                    assert abs(page.evaluate("window.scrollY")-before_scroll)<20
                     with page.expect_response(response_for("/models/apply","POST")) as applied:
                         button(page,"Confirm edit").click()
                     assert applied.value.status==200
                     expect(page.get_by_text("Registry revision committed.",exact=True)).to_be_visible()
+                    expect(review_button).to_be_enabled()
+                    expect(review_button).to_be_focused()
+                    assert abs(review_button.evaluate("(el)=>el.getBoundingClientRect().top")-before_top)<20
                     saved_registry=page.request.get(base+PREFIX+"/models").json()["spec"]
                     assert len(saved_registry["providers"])==len(saved_registry["profiles"])==len(saved_registry["policies"])==1
                     assert saved_registry["profiles"][0]["model"]=="qwen3.5:9b"
