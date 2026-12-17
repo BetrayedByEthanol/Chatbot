@@ -329,7 +329,9 @@ def test_registered_summary_and_cognition_use_distinct_owner_workloads(dsn,monke
         (long_lease,"LONG_SUMMARY","long-summary"),
         (cognitive_lease,"COGNITIVE_REFLECTION","fake-cognitive-model"),
     ):
-        detail=call(dsn,read_operation,token.token,iid,lease.operation_id)
+        redacted=call(dsn,read_operation,token.token,iid,lease.operation_id)
+        assert redacted.model_dispatches[0].attribution.model is None
+        detail=call(dsn,read_operation,token.token,iid,lease.operation_id,configuration_user_id=uid)
         dispatch,=detail.model_dispatches
         assert dispatch.status=="SUCCEEDED"
         assert dispatch.claim_generation is not None

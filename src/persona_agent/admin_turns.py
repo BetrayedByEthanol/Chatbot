@@ -198,7 +198,7 @@ def _diagnostic_entry(row, turn_id):
         duration_ms=_ms(row["duration_ms"]),attempt=row["attempt"])
 
 
-def read_turn_timeline(connection, token, instance_id, turn_id):
+def read_turn_timeline(connection, token, instance_id, turn_id, *, configuration_user_id=None):
     if type(turn_id) is not UUID:
         raise ValueError("invalid turn ID")
 
@@ -243,7 +243,7 @@ def read_turn_timeline(connection, token, instance_id, turn_id):
         for d in dispatches[:32]:
             assoc="TURN" if d["source_kind"]=="TURN" else "LINKED_OPERATION"
             refs=dict(ref_id=d["dispatch_id"],dispatch_id=d["dispatch_id"],association=assoc,
-                      model_attribution=attribution(d),
+                      model_attribution=attribution(d,include_model_configuration=configuration_user_id==uid),
                       turn_id=turn_id if assoc=="TURN" else None,
                       operation_id=trace.operation_id if assoc=="LINKED_OPERATION" else None,
                       response_id=d["owner_result_id"] if d["owner_result_id"] is not None

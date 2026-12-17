@@ -41,26 +41,27 @@ def _number(value):
     return str(value) if value is not None else None
 
 
-def attribution(row):
+def attribution(row, *, include_model_configuration=False):
     return DispatchAttribution(
         registry_revision=_number(row["registry_revision"]),
         profile_id=row["profile_id"], provider_id=row["provider_id"],
         workload=row["workload"], routing_mode=row["routing_mode"],
-        model=row["model"], provider_kind=row["provider_kind"],
-        configured_timeout_seconds=row["configured_timeout_seconds"],
-        configured_thinking=row["configured_thinking"],
+        model=row["model"] if include_model_configuration else None,
+        provider_kind=row["provider_kind"] if include_model_configuration else None,
+        configured_timeout_seconds=row["configured_timeout_seconds"] if include_model_configuration else None,
+        configured_thinking=row["configured_thinking"] if include_model_configuration else None,
         context_chars=row["context_chars"], requested_output_tokens=row["output_tokens"],
         input_tokens_reported=_number(row["input_tokens_reported"]),
         output_tokens_reported=_number(row["output_tokens_reported"]),
     )
 
 
-def observation(row):
+def observation(row, *, include_model_configuration=False):
     return DispatchObservation(
         dispatch_id=row["dispatch_id"], status=row["status"], reason=row["reason"],
         created_at=row["created_at"], finished_at=row["finished_at"],
         invocation_duration_ms=_number(row["invocation_duration_ms"]),
-        claim_generation=_number(row["claim_generation"]), attribution=attribution(row),
+        claim_generation=_number(row["claim_generation"]), attribution=attribution(row,include_model_configuration=include_model_configuration),
     )
 
 

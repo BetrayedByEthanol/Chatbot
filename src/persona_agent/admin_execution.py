@@ -216,7 +216,7 @@ def _integer_field(value):
     return str(value) if type(value) is int and 0<=value<=2**63-1 else None
 
 
-def read_operation(connection,token,instance_id,operation_id):
+def read_operation(connection,token,instance_id,operation_id,*,configuration_user_id=None):
     if type(operation_id) is not UUID:
         raise ValueError("invalid operation ID")
     def query(cur,identity,now):
@@ -272,7 +272,7 @@ def read_operation(connection,token,instance_id,operation_id):
             checkpoints=[Checkpoint(**stringify(r,{"claim_generation","task_version","run_version","step_version",
                 "selection_generation","background_epoch"})) for r in checkpoints[:32]],checkpoints_truncated=len(checkpoints)>32,
             authorization=Authorization(**stringify(auth,{"selection_generation","approved_background_epoch"})) if auth else None,
-            model_dispatches=[observation(r) for r in dispatches[:32]],model_dispatches_truncated=len(dispatches)>32)
+            model_dispatches=[observation(r,include_model_configuration=configuration_user_id==scope[0]) for r in dispatches[:32]],model_dispatches_truncated=len(dispatches)>32)
     return _read(connection,token,instance_id,query)
 
 
