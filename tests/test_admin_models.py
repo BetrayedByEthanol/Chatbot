@@ -269,17 +269,28 @@ def test_model_discovery_and_running_settings_authority(dsn,configured,monkeypat
         calls.append(req.full_url)
         return FakeHTTPResponse(b'{"models":[{"name":"qwen3.5:9b","size":6600000000}]}')
     monkeypatch.setattr("persona_agent.registered_model_gateway.restricted_open",stub)
-    assert client.get(PATH+"/installed").status_code==401
+    endpoint={"endpoint":"http://127.0.0.1:11434"}
+    assert client.post(PATH+"/installed",json=endpoint).status_code==401
     assert login(client,"operator",OPERATOR).status_code==200
-    assert client.get(PATH+"/installed").status_code==403
+    assert client.post(PATH+"/installed",json=endpoint).status_code==403
     assert client.get(PATH+"/runtime").status_code==403
     assert not calls
     assert login(client,"configuration",CONFIG).status_code==200
-    assert client.get(PATH+"/installed",params={"endpoint":"http://remote.invalid"}).status_code==422
+    # The existing query prohibition and same-origin JSON boundary remain.
+    rejected=client.post(PATH+"/installed",params=endpoint,json=endpoint)
+    assert rejected.status_code==400 and rejected.json()=={"detail":"QUERY_NOT_SUPPORTED"}
+    assert client.post(PATH+"/installed",json=endpoint,headers={"Origin":"http://remote.invalid"}).status_code==403
+    assert client.post(PATH+"/installed",json={"endpoint":"http://remote.invalid"}).status_code==422
+    assert client.post(PATH+"/installed",json={**endpoint,"extra":"unexpected"}).status_code==422
     assert not calls
-    value=client.get(PATH+"/installed").json()
+    response=client.post(PATH+"/installed",json=endpoint)
+    assert response.status_code==200
+    value=response.json()
+    assert value["status"]=="AVAILABLE"
     assert value["models"]==[{"model":"qwen3.5:9b","size_bytes":6600000000}]
-    assert calls==["http://127.0.0.1:11434/api/tags"]
+    ipv6=client.post(PATH+"/installed",json={"endpoint":"http://[::1]:11434"})
+    assert ipv6.status_code==200 and ipv6.json()["endpoint"]=="http://[::1]:11434"
+    assert calls==["http://127.0.0.1:11434/api/tags","http://[::1]:11434/api/tags"]
     assert client.get(PATH+"/runtime").json()["state"]=="UNAVAILABLE"
     assert client.get(PATH).json()["revision"]=="0"
 

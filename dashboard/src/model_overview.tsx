@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { request } from "./api";
+import { post, request } from "./api";
 import { assignmentProfiles, LIVE_WORKLOADS, LOCAL_ENDPOINTS } from "./models";
 import type { Edit, InstalledCatalog, Inventory, RuntimeModelReport, Workload } from "./models";
 
@@ -10,7 +10,7 @@ function useCatalog(endpoint:string) {
   useEffect(()=>{
     let current=true;
     setCatalog(null);setFailed(false);
-    void request<InstalledCatalog>("/models/installed?endpoint="+encodeURIComponent(endpoint))
+    void post<InstalledCatalog>("/models/installed",{endpoint})
       .then(value=>{if(current&&value.endpoint===endpoint)setCatalog(value);})
       .catch(()=>{if(current)setFailed(true);});
     return()=>{current=false;};

@@ -181,8 +181,9 @@ The same configuration authority now exposes the overview and installed
 model selection without adding an owner. Two read-only configuration
 routes are available:
 
-- GET /api/v1/admin/models/installed: fixed numeric loopback Ollama
-  endpoint, GET /api/tags, no proxies/redirects, bounded response (512 KiB),
+- POST /api/v1/admin/models/installed: validated JSON body with one
+  fixed numeric loopback Ollama endpoint, read-only GET /api/tags
+  upstream, no proxies/redirects, bounded response (512 KiB),
   timeout (3 seconds), validated tag list (128) and optional file sizes.
   No credential, inference, pull or arbitrary provider URL.
 - GET /api/v1/admin/models/runtime: reads a bounded report over the owning

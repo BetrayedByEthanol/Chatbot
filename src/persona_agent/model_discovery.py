@@ -7,6 +7,10 @@ from pydantic import Field
 from .model_registry_contracts import Contract, LOCAL_ENDPOINTS
 
 
+class InstalledModelsRequest(Contract):
+    endpoint: Literal["http://127.0.0.1:11434","http://[::1]:11434"]
+
+
 class InstalledModel(Contract):
     model: str=Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
     size_bytes: int | None=Field(default=None,ge=0,le=2**53-1)
