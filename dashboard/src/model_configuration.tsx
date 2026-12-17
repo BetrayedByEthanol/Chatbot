@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { denied, post, request } from "./api";
 import { WORKLOADS } from "./models";
 import type { Inventory, Scopes, Edit, Preview, Receipt, RouteInput, RoutePlan, ProbeInput, ProbePreview, ProbeResult, Workload, Capability, DataClass } from "./models";
@@ -16,6 +16,10 @@ export function ModelConfiguration({instanceId,onDenied,unified=false}: {instanc
   const alive=useRef(true);
   const active=useRef(false);
   const [editorEpoch,setEditorEpoch]=useState(0);
+  const sectionRef=useRef<HTMLElement>(null);
+  const dialogRef=useRef<HTMLDialogElement>(null);
+  const headingRef=useRef<HTMLHeadingElement>(null);
+  const originRef=useRef<{element:HTMLElement|null;key:string|null;top:number|null;scrollY:number}|null>(null);
   async function load() {
     try {
       const [inv,scope]=await Promise.all([request<Inventory>("/models"),request<Scopes>("/models/scopes")]);
@@ -39,7 +43,10 @@ export function ModelConfiguration({instanceId,onDenied,unified=false}: {instanc
     try{await fn();}finally{active.current=false;if(alive.current)setBusy(false);}
   }
   function prepare(edit:Edit) {
-    if(!inventory||preview)return;
+    if(!inventory||preview||active.current)return;
+    const element=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    originRef.current={element,key:element?.dataset.modelReview??null,
+      top:element?.getBoundingClientRect().top??null,scrollY:window.scrollY};
     void run(async()=>{
       setMessage("");setReceipt(null);
       try{
@@ -63,15 +70,35 @@ export function ModelConfiguration({instanceId,onDenied,unified=false}: {instanc
     });
   }
   const locked=busy||!!preview;
-  const previewRef=useRef<HTMLDivElement>(null);
-  useEffect(()=>{if(preview)previewRef.current?.scrollIntoView({block:"start"});},[preview]);
-  return <section>
+  useLayoutEffect(()=>{
+    const dialog=dialogRef.current;
+    if(!dialog)return;
+    if(preview){
+      if(!dialog.open){dialog.showModal();headingRef.current?.focus({preventScroll:true});}
+      return;
+    }
+    if(dialog.open)dialog.close();
+    if(busy||!originRef.current)return;
+    const origin=originRef.current;
+    originRef.current=null;
+    const replacement=origin.key?Array.from(sectionRef.current?.querySelectorAll<HTMLElement>("[data-model-review]")??[])
+      .find(node=>node.dataset.modelReview===origin.key):undefined;
+    const target=replacement??(origin.element?.isConnected?origin.element:sectionRef.current);
+    target?.focus({preventScroll:true});
+    if(replacement&&origin.top!==null){
+      window.scrollBy(0,replacement.getBoundingClientRect().top-origin.top);
+    }else window.scrollTo(0,origin.scrollY);
+  },[preview,busy]);
+  return <section ref={sectionRef} tabIndex={-1}>
     <p className="eyebrow">TRUSTED LOCAL CONFIGURATION</p><h1>Model registry</h1>
     <p className="muted">User-wide provider, profile and routing configuration. Changes require an exact owner preview and explicit approval. Configuration does not grant execution or cloud disclosure authority.</p>
-    {message&&<p className="notice" role="status">{message}</p>}
+    {!preview&&message&&<p className="notice" role="status">{message}</p>}
     <button className="secondary" disabled={locked} onClick={()=>void run(async()=>{setMessage("");await load();})}>Refresh registry (discard unsaved edits)</button>
-    {preview&&<div ref={previewRef} className="panel confirmation">
-      <h2>Exact edit preview</h2><p>Expected revision {preview.plan.expected_revision}. Request {preview.plan.request_id}.</p>
+    <dialog ref={dialogRef} className="model-confirmation-dialog" aria-labelledby="model-preview-heading"
+      onCancel={e=>{e.preventDefault();if(!busy)setPreview(null);}}>
+      {preview&&<>
+      <h2 id="model-preview-heading" ref={headingRef} tabIndex={-1}>Exact edit preview</h2>
+      {message&&<p className="notice" role="status">{message}</p>}<p>Expected revision {preview.plan.expected_revision}. Request {preview.plan.request_id}.</p>
       <pre className="model-preview">{JSON.stringify(preview.plan.edit,null,2)}</pre>
       {preview.plan.new_credential_id&&<p>New opaque credential reference: {preview.plan.new_credential_id}. No key has been stored.</p>}
       <div className="actions">
@@ -79,14 +106,15 @@ export function ModelConfiguration({instanceId,onDenied,unified=false}: {instanc
         <button disabled={busy} className="secondary" onClick={()=>apply(true)}>Read exact receipt</button>
         <button disabled={busy} className="secondary" onClick={()=>setPreview(null)}>Discard preview</button>
       </div>
-    </div>}
+      </>}
+    </dialog>
     {inventory&&scopes&&<>
       <p className="muted">User {inventory.user_id} · audit instance {inventory.audit_instance_id} · revision {inventory.revision}</p>
       {scopes.truncated&&<p className="notice">Persona scope list is bounded to 128; the configured audit instance remains selectable.</p>}
       <div className="actions">{(["overview","providers","profiles","routing","restrictions","probes"] as const).map(t=>
         <button key={t} className={tab===t?"":"secondary"} disabled={locked} onClick={()=>setTab(t)}>{t==="probes"?"Route & probes":t}</button>)}</div>
-      <div key={editorEpoch+":"+tab}>
-        {tab==="overview"&&<ModelOverview inventory={inventory} busy={locked} submit={prepare} unified={unified}/>}
+      <div key={tab==="overview"?tab:editorEpoch+":"+tab}>
+        {tab==="overview"&&<ModelOverview inventory={inventory} busy={locked} submit={prepare} unified={unified} editorEpoch={editorEpoch}/>}
         {tab==="providers"&&<ProviderEditor spec={inventory.spec} busy={locked} submit={prepare}/>}
         {tab==="profiles"&&<ProfileEditor spec={inventory.spec} busy={locked} submit={prepare}/>}
         {tab==="routing"&&<PolicyEditor spec={inventory.spec} busy={locked} submit={prepare}/>}

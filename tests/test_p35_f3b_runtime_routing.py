@@ -323,6 +323,22 @@ def test_registered_summary_and_cognition_use_distinct_owner_workloads(dsn,monke
     token=credential(dsn,uid,iid)
     report=call(dsn,trace_operation,token.token,iid,cognitive_lease.operation_id)
     assert report["model_dispatches"]["records"][0]["profile_id"]==profiles["fake-cognitive-model"].profile_id
+    from persona_agent.admin_execution import read_operation
+    for lease,workload,model in (
+        (short_lease,"SHORT_SUMMARY","fake-summary-v1"),
+        (long_lease,"LONG_SUMMARY","long-summary"),
+        (cognitive_lease,"COGNITIVE_REFLECTION","fake-cognitive-model"),
+    ):
+        redacted=call(dsn,read_operation,token.token,iid,lease.operation_id)
+        assert redacted.model_dispatches[0].attribution.model is None
+        detail=call(dsn,read_operation,token.token,iid,lease.operation_id,configuration_user_id=uid)
+        dispatch,=detail.model_dispatches
+        assert dispatch.status=="SUCCEEDED"
+        assert dispatch.claim_generation is not None
+        assert dispatch.attribution.workload==workload
+        assert dispatch.attribution.model==model
+        assert dispatch.attribution.profile_id==profiles[model].profile_id
+        assert dispatch.attribution.registry_revision=="1"
 
 
 def test_live_registered_conversation(dsn):

@@ -519,3 +519,30 @@ def test_competing_inference_replay_remains_idempotent_without_new_input(dsn):
     assert replay.response_id == original.response_id
     assert replay.text == "Answer"
     assert replay.delivery_status == "GENERATED"
+
+
+def test_conversational_presentation_defaults_reach_the_existing_model_call(dsn):
+    """Prompt-contract regression, not evidence that a real model follows it."""
+    user,instance=seed(dsn)
+    conv=uuid4()
+    for message,text in (
+        ("Hello","Hey!"),
+        ("How are you?","Doing well."),
+        ("What can you help with?","Everyday questions and technical topics."),
+        ("Give me a dinner idea?","How about lemon chicken and vegetables?"),
+        ("I want something lighter and quicker","Try a cucumber and avocado wrap."),
+        ("Give me the full recipe","Here are the ingredients and steps."),
+    ):
+        entered=call(dsn,ingest_text,actor(user),command(instance,conv,message))
+        gateway=FakeGateway(text)
+        reply=call(dsn,respond_to_text,actor(user),entered.turn_id,gateway)
+        assert len(gateway.calls)==1
+        prompt=gateway.calls[0][0].content
+        assert "speech-friendly plain prose" in prompt
+        assert "one recommendation, not a full recipe" in prompt
+        assert "complete instructions when explicitly requested" in prompt
+        assert gateway.calls[0][-1].content==message
+        if message=="I want something lighter and quicker":
+            assert any(m.content=="How about lemon chicken and vegetables?" for m in gateway.calls[0])
+        assert reply.text==text
+        call(dsn,acknowledge_text_delivery,actor(user),reply.response_id)

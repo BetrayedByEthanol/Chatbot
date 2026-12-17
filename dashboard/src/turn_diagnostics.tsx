@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { denied, request } from "./api";
 import { ContextDiagnostics } from "./context_view";
+import { DispatchMetadata } from "./dispatch_metadata";
 import type { InspectionSession } from "./api";
 import { duration, metadata, stageLabel, dependencyLabel, isPreflight, isGatewayChoice, isToolAwait, UUID_PATTERN } from "./turns";
 import type { Cursor, TurnPage, Timeline, Entry } from "./turns";
@@ -17,7 +18,8 @@ function StageRows({entries}:{entries:Entry[]}){
       <td>{stageLabel(e)}<br/><small>{e.source} · {e.association}{e.domain?" · "+e.domain:""}
         {e.attempt!==null?" · attempt "+e.attempt:""}</small>
         {(e.category||e.decision)&&<><br/>{metadata(e.category)} · {metadata(e.decision)}</>}</td>
-      <td>{metadata(e.outcome)} · {metadata(e.reason)}<br/>{duration(e.duration_ms)}</td>
+      <td>{metadata(e.outcome)} · {metadata(e.reason)}<br/>{duration(e.duration_ms)}
+        {e.source==="DISPATCH"&&<DispatchMetadata value={e.model_attribution}/>}</td>
       <td className="identifier">Record {e.ref_id}
         {e.trace_id&&<><br/>Trace {e.trace_id}</>}
         {e.turn_id&&<><br/>Turn {e.turn_id}</>}

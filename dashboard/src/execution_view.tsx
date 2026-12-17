@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { denied, request } from "./api";
 import type { InspectionSession } from "./api";
 import { AutonomyMonitor } from "./autonomy_monitor";
+import { DispatchMetadata } from "./dispatch_metadata";
 import type { Monitor } from "./execution_actions";
 import { duration, UUID_PATTERN } from "./turns";
 import { budgetPercent, budgetRemaining, lifecycleLabel, queueState, reservationLabel } from "./execution";
@@ -46,6 +47,16 @@ function OperationView({value,onInspect}:{value:OperationDetail;onInspect:(id:st
       <tbody>{value.events.map(e=><tr key={e.event_id}><td>{e.stream_sequence} · {e.event_type}<br/><small>{e.event_id}</small></td>
         <td>{e.recorded_at}</td><td>{show(e.claim_generation)} / {show(e.attempt_count)}</td><td>{show(e.dispatched_at)}</td></tr>)}</tbody></table></div>}
     {bound(value.events_truncated)}
+    <h3>Recorded model dispatches</h3>
+    {!value.model_dispatches?.length?<p>NOT_RECORDED</p>:<div className="table-wrap"><table>
+      <thead><tr><th>Dispatch / claim</th><th>Historical model attribution</th><th>Outcome / duration</th></tr></thead>
+      <tbody>{value.model_dispatches.map(d=><tr key={d.dispatch_id}>
+        <td className="identifier">{d.dispatch_id}<br/>Claim {show(d.claim_generation)}<br/>{d.created_at}<br/>{show(d.finished_at)}</td>
+        <td><DispatchMetadata value={d.attribution}/></td>
+        <td>{d.status} · {d.reason}<br/>{duration(d.invocation_duration_ms)}</td>
+      </tr>)}</tbody></table></div>}
+    {bound(value.model_dispatches_truncated)}
+    <p className="muted">Recorded selection is not proof of provider receipt. Unrecorded or legacy dispatch attribution remains unknown.</p>
     <h3>Retained execution observations</h3>
     {!value.diagnostics.length?<p>NOT_RECORDED</p>:<div className="table-wrap"><table><thead><tr><th>Observation</th><th>Outcome / reason</th><th>Attempt / measured duration</th><th>Trace</th></tr></thead>
       <tbody>{value.diagnostics.map(d=><tr key={d.record_id}><td>{d.domain} · {d.code}<br/>{d.recorded_at}</td><td>{d.outcome} · {d.reason}</td>

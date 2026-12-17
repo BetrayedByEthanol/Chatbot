@@ -3,7 +3,14 @@ export type Cursor = {at:string;id:string};
 export type TurnRow = {turn_id:string;conversation_id:string;sequence:string;status:string;
   selection_generation:string;created_at:string;updated_at:string};
 export type TurnPage = {instance_id:string;records:TurnRow[];next_before:Cursor|null;truncated:boolean};
+export type DispatchAttribution = {
+  registry_revision:string|null;profile_id:string|null;provider_id:string|null;
+  workload:string|null;routing_mode:string|null;model:string|null;provider_kind:string|null;
+  configured_timeout_seconds:number|null;configured_thinking:string|null;context_chars:number;
+  requested_output_tokens:number|null;input_tokens_reported:string|null;output_tokens_reported:string|null;
+};
 export type Entry = {
+  model_attribution?:DispatchAttribution|null;
   source:"OWNER_TIMESTAMP"|"EVENT"|"DIAGNOSTIC"|"DISPATCH"|"OPERATION"|"INTERPRETATION";
   stage:string;at:string;ref_id:string;association:"TURN"|"LINKED_OPERATION"|"OWNER_EVENT";
   trace_id:string|null;turn_id:string|null;response_id:string|null;operation_id:string|null;

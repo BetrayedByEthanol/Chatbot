@@ -510,15 +510,22 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
 
     turn_reads = BoundedSemaphore(4)
 
-    def turn_read(request, callback, *args):
+    def turn_read(request, callback, *args, model_configuration=False):
         session = session_for(request, "inspection")
+        kwargs={}
+        if model_configuration and unified_issuer is not None:
+            # Model identifiers are configuration metadata, not available to
+            # standalone inspection credentials. Require the existing second
+            # delegate, then bind it to the inspected user inside the read.
+            session_for(request,"configuration")
+            kwargs["configuration_user_id"]=credential_admin.authority.user_id
         if not turn_reads.acquire(blocking=False):
             raise HTTPException(429, "INSPECTION_CAPACITY")
         try:
             with _connect(dsn) as conn:
                 # The actual scoped inspection read rechecks the bearer and
                 # any bound consent, and writes its existing access audit.
-                value = callback(conn, session.credential, instance_id, *args)
+                value = callback(conn, session.credential, instance_id, *args, **kwargs)
             # Do not publish a result to a superseded browser handle.
             if sessions.get(request.cookies.get(COOKIE),session.kind) is not session:
                 raise HTTPException(401, "SESSION_REQUIRED")
@@ -542,7 +549,7 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
 
     @app.get(PREFIX + "/turns/{turn_id}/timeline", response_model=TurnTimeline)
     def turn_timeline(turn_id: UUID, request: Request):
-        return turn_read(request, read_turn_timeline, turn_id)
+        return turn_read(request, read_turn_timeline, turn_id, model_configuration=True)
 
     from .admin_context import ContextView, CandidateContent, read_context_view, read_candidate_content
 
@@ -568,7 +575,7 @@ def create_admin_api(*, dsn: str, directory, instance_id: UUID | None, port: int
 
     @app.get(PREFIX + "/execution/operations/{operation_id}", response_model=OperationDetail)
     def execution_operation(operation_id: UUID, request: Request):
-        return turn_read(request, read_operation, operation_id)
+        return turn_read(request, read_operation, operation_id, model_configuration=True)
 
     @app.post(PREFIX + "/execution/alignment", response_model=Alignment)
     def execution_alignment(body: AlignmentRequest, request: Request):
