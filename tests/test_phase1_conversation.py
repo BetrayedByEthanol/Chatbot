@@ -23,16 +23,16 @@ from persona_agent.lifecycle import SwitchPersonaCommand,switch_persona
 from persona_agent.runtime import IdempotencyConflict,PermissionDenied,StaleSelection
 
 
-def seed(dsn,two=False):
+def seed(dsn,two=False,*,label="Helpful",key_prefix="phase1"):
     user,persona,instance=uuid4(),uuid4(),uuid4()
     with psycopg.connect(dsn,autocommit=True) as conn:
         with conn.transaction():
             conn.execute("INSERT INTO users(id) VALUES (%s)",(user,))
             conn.execute("INSERT INTO persona_definitions(id,stable_key) VALUES (%s,%s)",
-                         (persona,f"phase1-{persona}"))
+                         (persona,f"{key_prefix}-{persona}"))
             conn.execute(
                 "INSERT INTO persona_instances(id,user_id,persona_id,label) "
-                "VALUES (%s,%s,%s,'Helpful')",(instance,user,persona))
+                "VALUES (%s,%s,%s,%s)",(instance,user,persona,label))
             if two:
                 persona2,other=uuid4(),uuid4()
                 conn.execute("INSERT INTO persona_definitions(id,stable_key) VALUES (%s,%s)",
@@ -523,7 +523,14 @@ def test_competing_inference_replay_remains_idempotent_without_new_input(dsn):
 
 def test_conversational_presentation_defaults_reach_the_existing_model_call(dsn):
     """Prompt-contract regression, not evidence that a real model follows it."""
-    user,instance=seed(dsn)
+    user,instance=seed(dsn,label="Development persona",key_prefix="development")
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        stable_key,revision=conn.execute(
+            "SELECT p.stable_key,p.role_revision FROM persona_definitions p "
+            "JOIN persona_instances i ON i.persona_id=p.id WHERE i.id=%s",
+            (instance,),
+        ).fetchone()
+    assert revision==0
     conv=uuid4()
     for message,text in (
         ("Hello","Hey!"),
@@ -538,6 +545,13 @@ def test_conversational_presentation_defaults_reach_the_existing_model_call(dsn)
         reply=call(dsn,respond_to_text,actor(user),entered.turn_id,gateway)
         assert len(gateway.calls)==1
         prompt=gateway.calls[0][0].content
+        assert "Default role: Assistant." in prompt
+        assert 'Persona display label (metadata only): "Development persona"' in prompt
+        assert stable_key not in prompt
+        assert "ordinary everyday questions" in prompt
+        assert "unless the approved role explicitly restricts it" in prompt
+        assert "Do not infer role limits from a display label or an earlier assistant reply" in prompt
+        assert "Describe conversational help separately from authorized tool execution" in prompt
         assert "speech-friendly plain prose" in prompt
         assert "one recommendation, not a full recipe" in prompt
         assert "complete instructions when explicitly requested" in prompt
@@ -546,3 +560,17 @@ def test_conversational_presentation_defaults_reach_the_existing_model_call(dsn)
             assert any(m.content=="How about lemon chicken and vegetables?" for m in gateway.calls[0])
         assert reply.text==text
         call(dsn,acknowledge_text_delivery,actor(user),reply.response_id)
+
+
+def test_c4_r7_default_role_survives_compact_context_without_metadata(dsn):
+    user,instance=seed(dsn,label="Development persona",key_prefix="development")
+    entered=call(dsn,ingest_text,actor(user),command(instance,text="Give me a dinner idea?"))
+    context=call(dsn,prepare_text_context,actor(user),entered.turn_id,max_context_chars=512)
+    prompt=context.messages[0].content
+    assert context.role_revision==0
+    assert "Default role: Assistant." in prompt
+    assert "Follow the user's topic" in prompt
+    assert "Development persona" not in prompt
+    assert "development-" not in prompt
+    assert context.messages[-1].content=="Give me a dinner idea?"
+    assert sum(len(m.content) for m in context.messages)<=512
