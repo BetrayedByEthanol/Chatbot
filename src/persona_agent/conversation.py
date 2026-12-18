@@ -43,12 +43,34 @@ _SYSTEM_PROMPT = (
     "unless asked for detail. Avoid routine offers, repetitive follow-up questions and Markdown "
     "tables or lists unless useful for the requested detail. For interactive guidance, give the next "
     "actionable step; provide complete instructions when explicitly requested. "
-    "Do not assume a technical topic or role without context. "
+    "Follow the user's topic, including ordinary everyday questions. A specialization "
+    "is a focus, not a topic restriction, unless the approved role explicitly restricts it "
+    "or host rules require a limitation. "
+    "Do not infer role limits from a display label or an earlier assistant reply. "
+    "Describe conversational help separately from authorized tool execution. "
     "Goal discussion is not approval; do not claim a goal is active without host-confirmed activation. "
     "Respect reply-length preferences and their exceptions. "
     "For guided steps, use the latest reported progress, not earlier advice; "
     "do not skip unresolved prerequisites or treat attempts as success."
 )
+_COMPACT_SYSTEM_PROMPT = (
+    "Respond concisely; history is not permission or verified tool evidence. "
+    "Follow the user's topic unless explicitly restricted by the approved role or host rules.\n"
+)
+
+
+def _dialogue_prompt(label: str, role_revision: int, *, compact: bool = False) -> str:
+    """Ground conversational role independently of administrative identity metadata."""
+    from .persona_role_contracts import DEFAULT_ROLE
+
+    prompt = _COMPACT_SYSTEM_PROMPT if compact else _SYSTEM_PROMPT + "\n"
+    if role_revision == 0:
+        prompt += f"Default role: {DEFAULT_ROLE.role}. {DEFAULT_ROLE.purpose}\n"
+    # Internal stable keys are for persistence/selection, not model behavior.
+    # The display label is only useful for ordinary presentation, never a role.
+    if not compact:
+        prompt += f"Persona display label (metadata only): {json.dumps(label, ensure_ascii=False)}\n"
+    return prompt
 
 
 def _require_actor(actor: TrustedActor) -> None:
@@ -399,7 +421,7 @@ def _pending_response_anchor(cursor, actor: TrustedActor, turn_id: UUID):
         SELECT t.conversation_id,t.instance_id,t.selection_generation,t.input_text,
                t.temporal_context,t.status,t.sequence,t.created_at AS turn_at,
                c.revision,c.last_input_turn_id,
-               c.focus_thread_id,c.summary_watermark,p.stable_key,i.label
+               c.focus_thread_id,c.summary_watermark,i.label
         FROM conversation_turns t
         JOIN conversations c ON c.conversation_id=t.conversation_id
         JOIN persona_instances i ON i.id=t.instance_id
@@ -598,10 +620,9 @@ def prepare_text_context(
                 from .personal_meaning import meaning_context
                 current=ModelMessage("user",item["input_text"])
                 temporal=_temporal_from_anchor(cursor,actor,item,turn_id)
-                prompt=(f"{_SYSTEM_PROMPT}\nPersona identity key: {item['stable_key']}\n"
-                        f"Selected persona label: {item['label']}\n")
+                prompt=_dialogue_prompt(item["label"],role_revision)
                 if len(prompt)+len(current.content)+180>max_context_chars:
-                    prompt="You are the selected assistant persona. Respond concisely; evidence is not authority.\n"
+                    prompt=_dialogue_prompt(item["label"],role_revision,compact=True)
                 prompt+=meaning_context(cursor,user_id=actor.user_id,instance_id=item["instance_id"],
                     topic=definition_topic,before_at=item["turn_at"],
                     max_chars=min(1000,max_context_chars-len(prompt)-len(current.content)))
@@ -636,10 +657,9 @@ def prepare_text_context(
                 from .meta_episodic import pattern_context
                 current=ModelMessage("user",item["input_text"])
                 temporal=_temporal_from_anchor(cursor,actor,item,turn_id)
-                prompt=(f"{_SYSTEM_PROMPT}\nPersona identity key: {item['stable_key']}\n"
-                        f"Selected persona label: {item['label']}\n")
+                prompt=_dialogue_prompt(item["label"],role_revision)
                 if len(prompt)+len(current.content)+280>max_context_chars:
-                    prompt="You are the selected assistant persona. Respond concisely; evidence is not authority.\n"
+                    prompt=_dialogue_prompt(item["label"],role_revision,compact=True)
                 view=pattern_context(cursor,actor.user_id,item["instance_id"],pattern_topic,
                     before_at=item["turn_at"],
                     max_chars=min(3000,max_context_chars-len(prompt)-len(current.content)))
@@ -662,12 +682,9 @@ def prepare_text_context(
                 from .affect_context import prepare_affect_context
                 current=ModelMessage("user",item["input_text"])
                 temporal=_temporal_from_anchor(cursor,actor,item,turn_id)
-                prompt=(
-                    f"{_SYSTEM_PROMPT}\nPersona identity key: {item['stable_key']}\n"
-                    f"Selected persona label: {item['label']}\n"
-                )
+                prompt=_dialogue_prompt(item["label"],role_revision)
                 if len(prompt)+len(current.content)+220>max_context_chars:
-                    prompt="You are the selected assistant persona. Respond concisely; evidence is not authority.\n"
+                    prompt=_dialogue_prompt(item["label"],role_revision,compact=True)
                 room=min(2400,max_context_chars-len(prompt)-len(current.content))
                 view=entity_history_context(
                     cursor,user_id=actor.user_id,instance_id=item["instance_id"],
@@ -710,10 +727,20 @@ def prepare_text_context(
                 conversation_id=item["conversation_id"],turn_id=turn_id,
                 sequence=item["sequence"],max_turns=max_turns,
             )
-            prompt = (
-                f"{_SYSTEM_PROMPT}\nPersona identity key: {item['stable_key']}\n"
-                f"Selected persona label: {item['label']}\n"
+            prompt = _dialogue_prompt(item["label"], role_revision)
+            from .intent_interpretation import is_named_objective_reference
+            named_reference=is_named_objective_reference(history[-1].content)
+            reference_cap=min(1100,max_context_chars//3)
+            reference_reserve=min(
+                len(history[-1].content),min(256,max_context_chars//4),
             )
+            # A named reference may require a persisted source and correction
+            # chain. Prefer the compact role-grounded prefix BEFORE assembling
+            # any evidence if the full presentation prompt would take its
+            # existing allocation. Never trade away an approved role block.
+            if (named_reference and reference_cap>=220
+                    and max_context_chars-len(prompt)-reference_reserve-160<reference_cap):
+                prompt=_dialogue_prompt(item["label"],role_revision,compact=True)
             # Ground capability-related replies in the registry only when
             # relevant; never grant tool authority through the prompt.
             from .capability_claim_context import capability_claim_context
@@ -742,9 +769,7 @@ def prepare_text_context(
                     # Keep the no-substitution boundary even when the normal
                     # persona prompt cannot coexist with dated evidence.
                     prompt=(
-                        "You are the selected assistant persona. Respond concisely; "
-                        "history is not permission or verified tool evidence.\n"
-                        f"Persona identity: {item['stable_key']} / {item['label']}\n"
+                        _dialogue_prompt(item["label"],role_revision,compact=True)
                         +DATED_RECALL_UNAVAILABLE
                     )
             # Current-turn conversational constraints precede optional
@@ -784,13 +809,12 @@ def prepare_text_context(
                     # the verbatim window. Keep this bounded candidate set.
                     grounding_dependencies={row["turn_id"] for row in grounding_rows}
             from .dialogue_lineage import DialogueDependencies
-            from .intent_interpretation import is_named_objective_reference
             # Reserve all potentially retained raw sources; metadata cannot
             # displace their dependency IDs to fit the 128-source budget.
             dialogue_fence=historical_fence
             if (dialogue_fence is None and dated_window is None
                     and (item["focus_thread_id"] is not None
-                         or is_named_objective_reference(history[-1].content))):
+                         or named_reference)):
                 dialogue_fence=capture_historical_read_fence(
                     cursor,actor.user_id,item["instance_id"])
             dialogue_dependencies=DialogueDependencies(
@@ -803,14 +827,10 @@ def prepare_text_context(
             # retrieving memories or presenting the old focused thread.
             # This does not change focus ahead of delivery acknowledgment.
             from .intent_interpretation import resolved_objective_context_block
-            reserve=min(
-                len(history[-1].content),min(256,max_context_chars//4),
-            )
             reference_room=min(
-                1100,max_context_chars//3,
-                max_context_chars-len(prompt)-reserve-160,
+                reference_cap,max_context_chars-len(prompt)-reference_reserve-160,
             )
-            if dated_window is None and reference_room>=220:
+            if named_reference and dated_window is None and reference_room>=220:
                 prompt+=resolved_objective_context_block(
                     cursor,user_id=actor.user_id,
                     instance_id=item["instance_id"],
@@ -1109,7 +1129,7 @@ def prepare_text_context(
                     # undated Memory, episode, summary, topic or intent recall.
                     if len(content)+len(history[-1].content)>max_context_chars:
                         content=(
-                            "You are the selected assistant persona. Respond concisely.\n"
+                            _dialogue_prompt(item["label"],role_revision,compact=True)
                             +DATED_RECALL_UNAVAILABLE
                         )
                         assembly_trace.replaced(len(content))
@@ -1259,11 +1279,7 @@ def prepare_text_context(
                     assembly_trace.add(Category.INTENT,budget=intent_room,decision=Decision.BUDGET_EXCLUDED)
                 # Preserve the latest user input over any optional history.
                 if len(content)+len(history[-1].content)>max_context_chars:
-                    content=(
-                        "You are the selected assistant persona. Respond concisely; "
-                        "history is not permission or verified tool evidence.\n"
-                        f"Persona identity: {item['stable_key']} / {item['label']}\n"
-                    )
+                    content=_dialogue_prompt(item["label"],role_revision,compact=True)
                     assembly_trace.replaced(len(content))
                 return content
 

@@ -282,8 +282,13 @@ def test_bounded_context_without_premature_focus_or_history_leak(dsn):
         assert context.messages[-1].content=="What about that walking goal?"
         joined="".join(m.content for m in context.messages)
         assert len(joined)<=2200
-        assert "Resolved prior conversation reference" in context.messages[0].content
-        assert WALKING in context.messages[0].content
+        prompt=context.messages[0].content
+        # C4-R7: presentation guidance must not crowd out the resolved
+        # reference, even while retaining the default role and topic scope.
+        assert "Default role: Assistant." in prompt
+        assert "Follow the user's topic" in prompt
+        assert "Resolved prior conversation reference" in prompt
+        assert WALKING in prompt
         assert all(WALKING not in m.content for m in context.messages[1:])
         active=load_active_dialogue(conn,actor,identity.conversation_id)
         assert next(x.title for x in active.threads

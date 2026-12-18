@@ -40,3 +40,34 @@ The new [scenario](../scenarios/c4_speech_friendly_dialogue.json) reproduces the
 - No migration or database reset is required by this increment. Existing migration 0159 remains required if not yet applied.
 
 The changes do not close C4, enable new capabilities, approve any pending proposal, or advance Phase 4. Tests are added but require CI and development-machine execution.
+
+
+## C4-R7 — conversational scope grounding
+
+Baseline: merged PR #329, commit `5a87dc64d67cb39e250887ac64eb4ea97f84f509`. Development-host observation: after greeting and social exchange, the persona described itself as a coding-only specialist and declined “Give me a dinner idea?”, redirecting to coding. This fails the C4 everyday assistance criterion even though the replies were short. The actual configured role revision and model settings on that host still need confirmation.
+
+The prior prompt included the technical identity key (`development-<UUID>` in the synthetic bootstrap) and display label (`Development persona`), while revision zero omitted the stable role block. These inputs are a plausible source of role over-inference, not proof of the model's internal cause.
+
+- Keep technical identity in the host, not in Conversation model prompts. Treat the display label as quoted presentation metadata only; omit it in compact prompts. Explicitly render the existing `DEFAULT_ROLE` role and purpose at revision zero in ordinary dialogue and bounded recall paths.
+- Specialization does not itself impose a topic ban. Follow the user's topic unless an approved role explicitly restricts it or host rules require a limitation. An earlier assistant self-description is not role authority.
+- Preserve the exact approved role block, revision pins, stale-output checks, context budgets, current-input priority and host execution/authorization boundaries. The Conversation prompt does not install or grant a capability. No role revision, persona label, identity key, permission, data or schema is mutated. No second inference or topic classifier.
+- Expand the existing synthetic dialogue scenario to fail unjustified off-topic refusals and require a subsequent correct technical topic switch. The comparison runner's isolated scenario and the managed development-host test are separate evidence; the managed host must use its real existing label, role revision and model configuration.
+
+Regression tests exercise the actual existing model dispatch with development identity metadata at role revision zero, compact context, and an explicitly restricted approved role at ordinary and compact budgets. Fake replies establish the prompt contract and single dispatch only, not the quality of an LLM's response.
+
+Run on a disposable migrated PostgreSQL database:
+
+```bash
+pytest -q tests/test_phase1_conversation.py tests/test_p35_f7c2b_persona_role.py tests/test_p35_f7c2b_role_contracts.py
+```
+
+After review and merge, restart the development runtime with the same model configuration and start a fresh conversation (do not reset the existing database). Verify revision zero or record any intentional approved role restrictions; repeat the full C4 scenario, compare latency under equivalent load and inspect actual replies. Retest the original dashboard/summary/cognition/lifecycle gates. **C4 remains open** until live qualitative and operational acceptance; this refinement is not a phase exit.
+
+
+### C4-R7 bounded-context regression correction
+
+Initial PR #330 CI (head `1deebd98425f5a8bd506d9c07231f49c8c93dbde`, Phase 0 run `50284956558`) passed shard 0 (2,526 passed; all three C4-R7 prompt/role regressions passed), acceptance-evidence, Phase 1 and ADM dashboard. Shard 1 failed exactly `test_mvp01f2_conversation_intelligence.py::test_bounded_context_without_premature_focus_or_history_leak` (2,154 passed). The expanded role/presentation prompt crowded out the persisted named-objective reference at the existing 2,200-character budget; the aggregate gate correctly failed.
+
+For a recognized named reference, select the existing compact, role-grounded prompt before optional context assembly if the full prompt cannot leave the existing reference allocation available. Reuse the same deterministic recognizer and reference cap; the approved role block remains reserved and revision-fenced. Do not enlarge the budget, change source eligibility, bypass the lineage fence, mutate premature focus or weaken the failing assertion. Strengthen that same integration regression to require the default role and conversational scope as well as the resolved objective, current input, budget and previous focus. Ordinary roomy dialogue retains full C4-R7 guidance. Ambiguous/unresolved named references may use the compact presentation prompt under the same budget condition; they still cannot synthesize a source.
+
+Re-run full CI on the corrected head; the single prior failure is not waived. Live behavior remains unverified.
