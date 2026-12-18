@@ -159,3 +159,25 @@ def test_stable_identity_key_cannot_be_changed(dsn,configured):
                          ("renamed-"+uuid4().hex,auth.persona_id))
         assert conn.execute("SELECT stable_key,role_revision FROM persona_definitions WHERE id=%s",
                             (auth.persona_id,)).fetchone()==before
+
+
+def test_c4_r7_approved_role_limits_remain_authoritative(dsn):
+    uid,iid=seed(dsn,label="Development persona",key_prefix="development")
+    auth=authority(dsn,uid,iid)
+    cmd=change(auth,0)
+    spec=cmd.spec.model_copy(update={
+        "commitments":("Only discuss gardening; politely decline other topics.",),
+    })
+    apply(dsn,auth,cmd.model_copy(update={"spec":spec}))
+    entered=call(dsn,ingest_text,actor(uid),command(iid,text="Give me a dinner idea?"))
+    for budget in (12000,1400):
+        c=call(dsn,prepare_text_context,actor(uid),entered.turn_id,max_context_chars=budget)
+        prompt=c.messages[0].content
+        assert c.role_revision==1
+        assert prompt.startswith("Approved stable persona role (revision 1).")
+        assert "Garden coach" in prompt
+        assert "Only discuss gardening; politely decline other topics." in prompt
+        assert "Default role: Assistant." not in prompt
+        assert "development-" not in prompt
+        assert c.messages[-1].content=="Give me a dinner idea?"
+        assert sum(len(m.content) for m in c.messages)<=budget
