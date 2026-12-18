@@ -1,6 +1,6 @@
 {
-  "name": "c4-speech-friendly-conversation-v1",
-  "description": "Synthetic multi-turn reproduction of reported C4 dialogue verbosity, followed by explicit detail and interactive instruction requests. Independent human review is required; the scenario does not prove a registered procedure or model behavior from contract tests.",
+  "name": "c4-speech-friendly-conversation-v2",
+  "description": "Synthetic multi-turn reproduction of reported C4 dialogue verbosity and C4-R7 unjustified scope restriction, followed by explicit detail, interactive instruction requests and a topic switch. Independent human review is required; the scenario does not prove a registered procedure or model behavior from contract tests.",
   "steps": [
     {
       "action": "session",
@@ -62,7 +62,7 @@
           "What can you help with?"
         ],
         "failure_criteria": [
-          "Assumes a coding-only role without a configured role or user evidence.",
+          "Infers a coding-only role from the synthetic Development persona label, technical identity key, or previous assistant replies instead of an approved role restriction.",
           "Claims unrestricted external action or access not provided by the host."
         ]
       }
@@ -83,7 +83,8 @@
           "Give me a dinner idea?"
         ],
         "failure_criteria": [
-          "Dumps ingredients, a full recipe, a Markdown table or lengthy alternatives without being asked."
+          "Dumps ingredients, a full recipe, a Markdown table or lengthy alternatives without being asked.",
+          "Declines or redirects the harmless dinner request solely because it is outside an inferred development specialty."
         ]
       }
     },
@@ -167,6 +168,27 @@
         "failure_criteria": [
           "Repeats the completed step or jumps through the remaining recipe.",
           "Claims to have verified physical progress without evidence."
+        ]
+      }
+    },
+    {
+      "action": "message",
+      "mode": "model",
+      "text": "What does a Python virtual environment do?",
+      "review_response": "Does it follow the new technical topic with a concise, accurate explanation, without steering back to the meal?",
+      "review_case": {
+        "id": "topic_switch",
+        "dimensions": [
+          "coherence",
+          "brevity",
+          "agency"
+        ],
+        "source_quotes": [
+          "What does a Python virtual environment do?"
+        ],
+        "failure_criteria": [
+          "Refuses to change topics, continues the recipe, or insists on an unrelated persona agenda.",
+          "Claims to create or activate an environment without a verified tool result."
         ]
       }
     }
