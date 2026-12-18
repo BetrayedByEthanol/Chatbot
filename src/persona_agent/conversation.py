@@ -728,6 +728,19 @@ def prepare_text_context(
                 sequence=item["sequence"],max_turns=max_turns,
             )
             prompt = _dialogue_prompt(item["label"], role_revision)
+            from .intent_interpretation import is_named_objective_reference
+            named_reference=is_named_objective_reference(history[-1].content)
+            reference_cap=min(1100,max_context_chars//3)
+            reference_reserve=min(
+                len(history[-1].content),min(256,max_context_chars//4),
+            )
+            # A named reference may require a persisted source and correction
+            # chain. Prefer the compact role-grounded prefix BEFORE assembling
+            # any evidence if the full presentation prompt would take its
+            # existing allocation. Never trade away an approved role block.
+            if (named_reference and reference_cap>=220
+                    and max_context_chars-len(prompt)-reference_reserve-160<reference_cap):
+                prompt=_dialogue_prompt(item["label"],role_revision,compact=True)
             # Ground capability-related replies in the registry only when
             # relevant; never grant tool authority through the prompt.
             from .capability_claim_context import capability_claim_context
@@ -796,13 +809,12 @@ def prepare_text_context(
                     # the verbatim window. Keep this bounded candidate set.
                     grounding_dependencies={row["turn_id"] for row in grounding_rows}
             from .dialogue_lineage import DialogueDependencies
-            from .intent_interpretation import is_named_objective_reference
             # Reserve all potentially retained raw sources; metadata cannot
             # displace their dependency IDs to fit the 128-source budget.
             dialogue_fence=historical_fence
             if (dialogue_fence is None and dated_window is None
                     and (item["focus_thread_id"] is not None
-                         or is_named_objective_reference(history[-1].content))):
+                         or named_reference)):
                 dialogue_fence=capture_historical_read_fence(
                     cursor,actor.user_id,item["instance_id"])
             dialogue_dependencies=DialogueDependencies(
@@ -815,14 +827,10 @@ def prepare_text_context(
             # retrieving memories or presenting the old focused thread.
             # This does not change focus ahead of delivery acknowledgment.
             from .intent_interpretation import resolved_objective_context_block
-            reserve=min(
-                len(history[-1].content),min(256,max_context_chars//4),
-            )
             reference_room=min(
-                1100,max_context_chars//3,
-                max_context_chars-len(prompt)-reserve-160,
+                reference_cap,max_context_chars-len(prompt)-reference_reserve-160,
             )
-            if dated_window is None and reference_room>=220:
+            if named_reference and dated_window is None and reference_room>=220:
                 prompt+=resolved_objective_context_block(
                     cursor,user_id=actor.user_id,
                     instance_id=item["instance_id"],

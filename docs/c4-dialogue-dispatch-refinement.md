@@ -62,3 +62,12 @@ pytest -q tests/test_phase1_conversation.py tests/test_p35_f7c2b_persona_role.py
 ```
 
 After review and merge, restart the development runtime with the same model configuration and start a fresh conversation (do not reset the existing database). Verify revision zero or record any intentional approved role restrictions; repeat the full C4 scenario, compare latency under equivalent load and inspect actual replies. Retest the original dashboard/summary/cognition/lifecycle gates. **C4 remains open** until live qualitative and operational acceptance; this refinement is not a phase exit.
+
+
+### C4-R7 bounded-context regression correction
+
+Initial PR #330 CI (head `1deebd98425f5a8bd506d9c07231f49c8c93dbde`, Phase 0 run `50284956558`) passed shard 0 (2,526 passed; all three C4-R7 prompt/role regressions passed), acceptance-evidence, Phase 1 and ADM dashboard. Shard 1 failed exactly `test_mvp01f2_conversation_intelligence.py::test_bounded_context_without_premature_focus_or_history_leak` (2,154 passed). The expanded role/presentation prompt crowded out the persisted named-objective reference at the existing 2,200-character budget; the aggregate gate correctly failed.
+
+For a recognized named reference, select the existing compact, role-grounded prompt before optional context assembly if the full prompt cannot leave the existing reference allocation available. Reuse the same deterministic recognizer and reference cap; the approved role block remains reserved and revision-fenced. Do not enlarge the budget, change source eligibility, bypass the lineage fence, mutate premature focus or weaken the failing assertion. Strengthen that same integration regression to require the default role and conversational scope as well as the resolved objective, current input, budget and previous focus. Ordinary roomy dialogue retains full C4-R7 guidance. Ambiguous/unresolved named references may use the compact presentation prompt under the same budget condition; they still cannot synthesize a source.
+
+Re-run full CI on the corrected head; the single prior failure is not waived. Live behavior remains unverified.
