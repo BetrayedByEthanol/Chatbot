@@ -40,3 +40,25 @@ The new [scenario](../scenarios/c4_speech_friendly_dialogue.json) reproduces the
 - No migration or database reset is required by this increment. Existing migration 0159 remains required if not yet applied.
 
 The changes do not close C4, enable new capabilities, approve any pending proposal, or advance Phase 4. Tests are added but require CI and development-machine execution.
+
+
+## C4-R7 — conversational scope grounding
+
+Baseline: merged PR #329, commit `5a87dc64d67cb39e250887ac64eb4ea97f84f509`. Development-host observation: after greeting and social exchange, the persona described itself as a coding-only specialist and declined “Give me a dinner idea?”, redirecting to coding. This fails the C4 everyday assistance criterion even though the replies were short. The actual configured role revision and model settings on that host still need confirmation.
+
+The prior prompt included the technical identity key (`development-<UUID>` in the synthetic bootstrap) and display label (`Development persona`), while revision zero omitted the stable role block. These inputs are a plausible source of role over-inference, not proof of the model's internal cause.
+
+- Keep technical identity in the host, not in Conversation model prompts. Treat the display label as quoted presentation metadata only; omit it in compact prompts. Explicitly render the existing `DEFAULT_ROLE` role and purpose at revision zero in ordinary dialogue and bounded recall paths.
+- Specialization does not itself impose a topic ban. Follow the user's topic unless an approved role explicitly restricts it or host rules require a limitation. An earlier assistant self-description is not role authority.
+- Preserve the exact approved role block, revision pins, stale-output checks, context budgets, current-input priority and host execution/authorization boundaries. The Conversation prompt does not install or grant a capability. No role revision, persona label, identity key, permission, data or schema is mutated. No second inference or topic classifier.
+- Expand the existing synthetic dialogue scenario to fail unjustified off-topic refusals and require a subsequent correct technical topic switch. The comparison runner's isolated scenario and the managed development-host test are separate evidence; the managed host must use its real existing label, role revision and model configuration.
+
+Regression tests exercise the actual existing model dispatch with development identity metadata at role revision zero, compact context, and an explicitly restricted approved role at ordinary and compact budgets. Fake replies establish the prompt contract and single dispatch only, not the quality of an LLM's response.
+
+Run on a disposable migrated PostgreSQL database:
+
+```bash
+pytest -q tests/test_phase1_conversation.py tests/test_p35_f7c2b_persona_role.py tests/test_p35_f7c2b_role_contracts.py
+```
+
+After review and merge, restart the development runtime with the same model configuration and start a fresh conversation (do not reset the existing database). Verify revision zero or record any intentional approved role restrictions; repeat the full C4 scenario, compare latency under equivalent load and inspect actual replies. Retest the original dashboard/summary/cognition/lifecycle gates. **C4 remains open** until live qualitative and operational acceptance; this refinement is not a phase exit.
