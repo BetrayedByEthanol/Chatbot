@@ -43,7 +43,8 @@ from .memory_read_policy import eligible_summary_turn_sql
 from .cognitive_lineage import reflection_lineage_current_sql
 from .expectation_contracts import ExpectationVersionConflict
 from .cognitive_inference import structured_request, resolve_draft, COGNITIVE_MAX_TOKENS
-from .model_gateway import StructuredModelFailure
+from .background_inference import (FailedInferenceRetry, require_failed_retry,
+                                   INFERENCE_LEASE_SECONDS, failure_reason)
 from .worker_diagnostics import invoke_observed,observe_attempt
 from .diagnostics import DiagnosticDomain
 
@@ -118,6 +119,7 @@ def schedule_cognition(
     conversation_id:UUID,instance_id:UUID,expected_generation:int,
     *,retain_recent:int=1,max_turns:int=8,min_closed_turns:int=3,
     retry_failed:bool=False,
+    failed_retry:FailedInferenceRetry | None=None,
 ) -> CognitiveScheduled | None:
     """Serialize a safe, meaningful range; enqueue via the existing P0 runtime.
 
@@ -127,6 +129,8 @@ def schedule_cognition(
     require_idle(connection)
     if type(actor) is not TrustedPlatformActor:
         raise PermissionDenied("cognitive scheduling requires trusted platform authority")
+    if failed_retry is not None and not retry_failed:
+        raise PermissionDenied("exact cognitive retry requires explicit retry authority")
     if retry_failed and actor.source_id!="cognition.operator":
         raise PermissionDenied("terminal cognitive retry requires explicit operator authority")
     if not 1<=max_turns<=16 or not 1<=min_closed_turns<=max_turns:
@@ -170,6 +174,12 @@ def schedule_cognition(
             )
             existing=cur.fetchone()
             status=existing["operation_status"] if existing is not None else None
+            if failed_retry is not None:
+                require_failed_retry(cur, failed_retry, existing, COGNITIVE_OPERATION,
+                    actor.user_id, instance_id, expected_generation, selected["mode"],
+                    uncommitted=existing is not None and existing["committed_at"] is None)
+            if status=="FAILED" and retry_failed and existing["committed_at"] is not None:
+                raise StaleCognition("failed cognition already committed; operator review required")
             withdrawal_retry=False
             if status=="CANCELLED" and retry_failed and existing["committed_at"] is None:
                 from .operation_control import withdrawal_cancelled_admission
@@ -660,9 +670,7 @@ def run_cognition(
         except (InvalidCognitiveProposal,ModelUnavailable,ExpectationVersionConflict) as exc:
             # P0 owns retry/backoff and max attempts, not this model worker.
             # Failed inference does not change the cognitive watermark.
-            reason=(f"{exc.code.value}: {exc}" if isinstance(
-                exc,(InvalidCognitiveProposal,StructuredModelFailure)) else str(exc))
-            fail_operation(connection,lease,reason=reason,delay_seconds=5)
+            fail_operation(connection,lease,reason=failure_reason(exc),delay_seconds=5)
             raise
     if observation is not None:
         observation.committed(result.replayed)
@@ -762,7 +770,7 @@ def run_one_cognitive_operation(
     lease=claim_operation(
         connection,worker_id=worker_id,
         capabilities=(COGNITIVE_CAPABILITY,),
-        operation_types=(COGNITIVE_OPERATION,),lease_seconds=120,
+        operation_types=(COGNITIVE_OPERATION,),lease_seconds=INFERENCE_LEASE_SECONDS,
     )
     if lease is None:
         return None

@@ -117,6 +117,13 @@ def test_transport_diagnostic_is_bounded_and_keeps_original_cause(monkeypatch,fa
         OllamaChatGateway(model="lexi").generate([ModelMessage("user","Private text")])
     assert str(exc.value)==f"model gateway request failed ({detail})"
     assert exc.value.__cause__ is failure
+    from persona_agent.background_inference import failure_reason, stored_failure_category
+    from persona_agent.summary_contracts import SUMMARY_OPERATION
+    reason=failure_reason(exc.value)
+    assert stored_failure_category(SUMMARY_OPERATION,reason)==("TRANSPORT_TIMEOUT" if detail=="timeout" else "TRANSPORT_FAILURE")
+    assert stored_failure_category("arbitrary.tool",reason) is None
+    assert stored_failure_category(SUMMARY_OPERATION,reason+":private") is None
+    assert stored_failure_category(SUMMARY_OPERATION,"summary model unavailable") is None
     assert len(calls)==1
 
 

@@ -51,6 +51,26 @@ class ModelGatewayFailureCode(StrEnum):
     GENERATION_LIMIT = "GENERATION_LIMIT"
 
 
+class GatewayFailureCategory(StrEnum):
+    TRANSPORT_TIMEOUT = "TRANSPORT_TIMEOUT"
+    TRANSPORT_FAILURE = "TRANSPORT_FAILURE"
+    INVALID_PROVIDER_RESPONSE = "INVALID_PROVIDER_RESPONSE"
+    GENERATION_LIMIT = "GENERATION_LIMIT"
+
+
+def gateway_failure(code, message, *, structured=False, transport_error=None):
+    """Keep the existing exception contract; attach only typed, source-free metadata."""
+    failure = (StructuredModelFailure(code, message) if structured
+               else ModelUnavailable(message))
+    reason = transport_error.reason if isinstance(transport_error, URLError) else transport_error
+    failure.gateway_failure_category = (
+        GatewayFailureCategory.TRANSPORT_TIMEOUT
+        if code == ModelGatewayFailureCode.TRANSPORT_FAILURE and isinstance(reason, TimeoutError)
+        else GatewayFailureCategory(code.value)
+    )
+    return failure
+
+
 class StructuredModelFailure(ModelUnavailable):
     """Source-free failure metadata; existing ModelUnavailable handling applies."""
 
@@ -187,9 +207,9 @@ class OllamaChatGateway:
     ) -> str:
         structured = schema is not None
 
-        def failure(code, message):
-            return (StructuredModelFailure(code, message) if structured
-                    else ModelUnavailable(message))
+        def failure(code, message, *, transport_error=None):
+            return gateway_failure(code, message, structured=structured,
+                                   transport_error=transport_error)
 
         if structured:
             if json_mode or type(max_tokens) is not int or not 1 <= max_tokens <= 8192:
@@ -246,9 +266,9 @@ class OllamaChatGateway:
         except (URLError, OSError, HTTPException) as exc:
             if self.request_opener is not None:
                 raise failure(ModelGatewayFailureCode.TRANSPORT_FAILURE,
-                              _request_failure_message(exc)) from None
+                              _request_failure_message(exc), transport_error=exc) from None
             raise failure(ModelGatewayFailureCode.TRANSPORT_FAILURE,
-                          _request_failure_message(exc)) from exc
+                          _request_failure_message(exc), transport_error=exc) from exc
         if len(payload) > 256_000:
             raise failure(ModelGatewayFailureCode.INVALID_PROVIDER_RESPONSE,
                           "model gateway response exceeds size limit")

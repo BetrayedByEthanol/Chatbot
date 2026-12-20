@@ -426,7 +426,7 @@ def test_concurrent_admission_has_exactly_one_staged_operation(dsn):
 
 
 
-def test_terminal_failure_requires_explicit_operator_retry(dsn):
+def test_terminal_failure_requires_explicit_operator_retry(dsn,monkeypatch):
     """P0 final failure is terminal until a separately authorized fresh attempt."""
     user,instance,_=seed(dsn)
     conversation=uuid4()
@@ -434,22 +434,36 @@ def test_terminal_failure_requires_explicit_operator_retry(dsn):
     first=call(dsn,schedule_cognition,platform(user),conversation,instance,1)
     assert first.admission_attempt==1
 
+    from persona_agent.background_inference import FailedInferenceRetry, retry_failed_inference, stored_failure_category
+    from persona_agent.model_gateway import OllamaChatGateway
+    from persona_agent.conversation_contracts import ModelUnavailable
+    from persona_agent.runtime import VersionConflict
+    def timeout(*args, **kwargs):
+        raise TimeoutError("private provider timeout detail")
+    monkeypatch.setattr(engine_module,"fail_operation",
+        lambda conn,lease,*,reason,delay_seconds:fail_operation(conn,lease,reason=reason,delay_seconds=0))
+    gateway=OllamaChatGateway("fixture",request_opener=timeout)
     for attempt in range(3):
-        lease=claim(dsn)
-        status=call(
-            dsn,fail_operation,lease,reason="operator test outage",
-            delay_seconds=0,
-        )
-        assert status.value==("FAILED" if attempt==2 else "RETRY_WAIT")
+        with pytest.raises(ModelUnavailable):
+            call(dsn,engine_module.run_one_cognitive_operation,gateway,worker_id="c4-r8-cognition")
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            status,version,reason=conn.execute("SELECT status,version,last_error FROM operations WHERE operation_id=%s",(first.operation_id,)).fetchone()
+            assert status==("FAILED" if attempt==2 else "RETRY_WAIT")
+            assert stored_failure_category(COGNITIVE_OPERATION,reason)=="TRANSPORT_TIMEOUT"
+            assert "private" not in reason
+            assert conn.execute("SELECT cognitive_watermark FROM conversations WHERE conversation_id=%s",(conversation,)).fetchone()[0]==0
     assert call(dsn,schedule_cognition,platform(user),conversation,instance,1) is None
     with pytest.raises(PermissionDenied,match="operator authority"):
         call(dsn,schedule_cognition,platform(user),conversation,instance,1,
              retry_failed=True)
     operator=TrustedPlatformActor(user_id=user,source_id="cognition.operator")
-    retried=call(
-        dsn,schedule_cognition,operator,conversation,instance,1,
-        retry_failed=True,
-    )
+    local_operator=TrustedPlatformActor(user_id=user,source_id="background-inference.operator")
+    target=FailedInferenceRetry(first.operation_id,version)
+    with pytest.raises(VersionConflict):
+        call(dsn,retry_failed_inference,local_operator,instance,FailedInferenceRetry(first.operation_id,version-1))
+    retried=call(dsn,retry_failed_inference,local_operator,instance,target)
+    with pytest.raises(VersionConflict):
+        call(dsn,retry_failed_inference,local_operator,instance,target)
     assert retried.admission_attempt==2
     assert retried.operation_id!=first.operation_id
     assert (retried.start_sequence,retried.end_sequence)==(
@@ -468,6 +482,10 @@ def test_terminal_failure_requires_explicit_operator_retry(dsn):
                ORDER BY j.admission_attempt""",(conversation,),
         ).fetchall()
         assert rows==[(1,"FAILED"),(2,"COMPLETED")]
+        assert conn.execute("SELECT status,version,last_error FROM operations WHERE operation_id=%s",(first.operation_id,)).fetchone()==("FAILED",version,reason)
+        assert conn.execute("SELECT cognitive_watermark FROM conversations WHERE conversation_id=%s",(conversation,)).fetchone()[0]==first.end_sequence
+    with pytest.raises(VersionConflict):
+        call(dsn,retry_failed_inference,local_operator,instance,target)
 
 
 def test_repeated_interpretation_links_independent_user_evidence(dsn):

@@ -243,6 +243,8 @@ def environment(profile: dict[str, str], ambient: dict[str, str], action: str, *
     # indistinguishable from explicit operator-supplied ambient overrides.
     if derive_model_defaults and p["DEV_ROUTING"] == "legacy":
         env.setdefault("PERSONA_CONVERSATION_TIMEOUT_SECONDS", "90")
+        env.setdefault("PERSONA_SUMMARY_TIMEOUT_SECONDS", "120")
+        env.setdefault("PERSONA_COGNITION_TIMEOUT_SECONDS", "120")
         if p["DEV_MODEL"].startswith("qwen3.5:"):
             env.setdefault("PERSONA_CONVERSATION_THINKING", "off")
     # Preserve OS/session, existing bearer prompts/explicit client secrets,

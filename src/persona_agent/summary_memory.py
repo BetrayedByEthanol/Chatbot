@@ -30,6 +30,7 @@ from .operation_contracts import (
 from .operation_control import complete_operation, fail_operation
 from .operation_scheduler import enqueue_operation
 from .runtime import PermissionDenied, StaleSelection
+from .background_inference import FailedInferenceRetry, require_failed_retry, failure_reason
 from .summary_contracts import (
     EpisodeHit, InvalidSummary, StaleSummary, SummaryCommitted,
     SummaryDraft, SummaryNotReady, SummaryScheduled, SummaryWork,
@@ -222,6 +223,7 @@ def schedule_summary(
     conversation_id: UUID, instance_id: UUID, expected_generation: int,
     *, retain_recent: int = 2, max_turns: int = 8,
     retry_failed: bool = False,
+    failed_retry: FailedInferenceRetry | None = None,
 ) -> SummaryScheduled | None:
     """Stage source range then idempotently enqueue via the existing P0 scheduler.
 
@@ -236,6 +238,9 @@ def schedule_summary(
     platform = type(actor) is TrustedPlatformActor
     if not platform:
         _require_actor(actor)
+    if failed_retry is not None and (not retry_failed or not platform
+            or actor.source_id != "summary.operator"):
+        raise PermissionDenied("exact summary retry requires trusted operator authority")
     if not 0 <= retain_recent <= 32 or not 1 <= max_turns <= 16:
         raise ValueError("invalid summary range policy")
     if retain_recent == 0 and (
@@ -276,7 +281,7 @@ def schedule_summary(
             start=conversation["summary_watermark"]+1
             end=min(start+max_turns-1,
                     conversation["next_sequence"]-1-retain_recent)
-            if end<start:
+            if end<start and failed_retry is None:
                 return None
             cur.execute(
                 """SELECT j.*,o.status AS operation_status,
@@ -310,6 +315,11 @@ def schedule_summary(
             # or for eligible ordinary Foreground summarization. The worker's
             # epoch fence remains responsible for rejecting the old attempt.
             revoked=staged is not None and staged["revoked_handover"]
+            if failed_retry is not None:
+                require_failed_retry(cur, failed_retry, staged, SUMMARY_OPERATION,
+                    actor.user_id, instance_id, expected_generation, selected["mode"],
+                    uncommitted=staged is not None and staged["summary_id"] is None
+                    and staged["background_handover_epoch"] is None)
             # A failed operation is terminal in P0. Never reuse its receipt:
             # only a deliberate retry can stage a *different* operation ID.
             withdrawal_retry=False
@@ -338,6 +348,11 @@ def schedule_summary(
             # lock, protecting concurrent scheduling and worker recovery.
             create_new=(revoked or staged is None or withdrawal_retry or staged["operation_status"]=="FAILED")
             if create_new:
+                if not revoked and staged is not None and staged["operation_status"] == "FAILED":
+                    # Retry exactly the failed source range, not a larger tail.
+                    if staged["summary_id"] is not None:
+                        raise StaleSummary("failed summary already committed; operator review required")
+                    end=staged["end_sequence"]
                 admission_origin=Origin.COGNITIVE if platform else Origin.USER
                 admission_attempt=(
                     staged["admission_attempt"]+1 if staged is not None else 1
@@ -694,7 +709,7 @@ def run_summary(
             result=commit_summary(connection,lease,work,draft,generated.model_id,
                 **({"dispatch_id":generated.dispatch_id} if generated.dispatch_id is not None else {}))
         except InvalidSummary as exc:
-            fail_operation(connection,lease,reason=str(exc),delay_seconds=5)
+            fail_operation(connection,lease,reason=failure_reason(exc),delay_seconds=5)
             raise
     if observation is not None:
         observation.committed(result.replayed)

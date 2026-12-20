@@ -22,6 +22,7 @@ from .summary_contracts import (
 from .summary_memory import run_summary
 from .worker_diagnostics import observe_attempt,configured_worker_diagnostics
 from .diagnostics import DiagnosticDomain
+from .background_inference import INFERENCE_LEASE_SECONDS, failure_reason
 
 
 def run_one_summary_operation(connection, gateway, *, worker_id: str,diagnostics=None):
@@ -29,18 +30,18 @@ def run_one_summary_operation(connection, gateway, *, worker_id: str,diagnostics
     lease=claim_operation(
         connection,worker_id=worker_id,
         operation_types=(SUMMARY_OPERATION,),
-        capabilities=(SUMMARY_CAPABILITY,),lease_seconds=120,
+        capabilities=(SUMMARY_CAPABILITY,),lease_seconds=INFERENCE_LEASE_SECONDS,
     )
     if lease is None:
         return None
     try:
         with observe_attempt(diagnostics,lease,DiagnosticDomain.MEMORY) as observation:
             return run_summary(connection,lease,gateway,**({"observation":observation} if observation else {}))
-    except ModelUnavailable:
+    except ModelUnavailable as exc:
         # The P2 summary primitive handles InvalidSummary itself. A transport
         # failure happens before its commit and must still release the P0 claim.
         try:
-            fail_operation(connection,lease,reason="summary model unavailable",
+            fail_operation(connection,lease,reason=failure_reason(exc),
                            delay_seconds=5)
         except StaleOperation:
             pass

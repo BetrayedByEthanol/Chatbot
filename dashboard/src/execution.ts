@@ -15,7 +15,7 @@ export type Dependency={depends_on_id:string;status:OperationStatus;version:stri
 export type Reservation={resource_key:string;requested_units:number|null;reserved_units:number|null;claim_generation:string|null;
   capacity_units:number;p0_reserved_units:number};
 export type OperationEvent={event_id:string;event_type:string;stream_sequence:string;recorded_at:string;
-  claim_generation:string|null;attempt_count:string|null;outbox_id:string|null;dispatched_at:string|null};
+  claim_generation:string|null;attempt_count:string|null;outbox_id:string|null;dispatched_at:string|null;failure_category?:string|null};
 export type Diagnostic={record_id:string;trace_id:string;recorded_at:string;code:string;domain:string;outcome:string;reason:string;
   duration_ms:string|null;attempt:number|null};
 export type Checkpoint={claim_generation:string;task_id:string;run_id:string;task_version:string;run_version:string;
@@ -25,7 +25,7 @@ export type Authorization={run_id:string;task_id:string;state:string;selection_g
 import type { DispatchAttribution } from "./turns";
 export type DispatchObservation={dispatch_id:string;status:string;reason:string;created_at:string;finished_at:string|null;
   invocation_duration_ms:string|null;claim_generation:string|null;attribution:DispatchAttribution};
-export type OperationDetail={instance_id:string;observed_at:string;operation:Operation;dependencies:Dependency[];
+export type OperationDetail={instance_id:string;observed_at:string;operation:Operation;failure_category?:string|null;dependencies:Dependency[];
   dependencies_truncated:boolean;resources:Reservation[];resources_truncated:boolean;events:OperationEvent[];
   events_truncated:boolean;diagnostics:Diagnostic[];diagnostics_truncated:boolean;checkpoints:Checkpoint[];
   checkpoints_truncated:boolean;authorization:Authorization|null;model_dispatches:DispatchObservation[];model_dispatches_truncated:boolean};

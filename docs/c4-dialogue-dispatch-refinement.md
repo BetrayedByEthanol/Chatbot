@@ -71,3 +71,7 @@ Initial PR #330 CI (head `1deebd98425f5a8bd506d9c07231f49c8c93dbde`, Phase 0 run
 For a recognized named reference, select the existing compact, role-grounded prompt before optional context assembly if the full prompt cannot leave the existing reference allocation available. Reuse the same deterministic recognizer and reference cap; the approved role block remains reserved and revision-fenced. Do not enlarge the budget, change source eligibility, bypass the lineage fence, mutate premature focus or weaken the failing assertion. Strengthen that same integration regression to require the default role and conversational scope as well as the resolved objective, current input, budget and previous focus. Ordinary roomy dialogue retains full C4-R7 guidance. Ambiguous/unresolved named references may use the compact presentation prompt under the same budget condition; they still cannot synthesize a source.
 
 Re-run full CI on the corrected head; the single prior failure is not waived. Live behavior remains unverified.
+
+## C4-R8 — Background inference reliability and recovery
+
+See [the focused C4-R8 contract and live acceptance](c4-background-inference-reliability.md). C4 remains open.

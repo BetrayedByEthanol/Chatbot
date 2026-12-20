@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, Field, StrictBool, field_validator
 
 from .admin_execution import _read
+from .background_inference import stored_failure_category
 from .admin_stream import DiagnosticFrame, _cursor, _public, PAGE_SIZE
 from .admin_turns import Cursor
 from .inspection_views import PageCursor
@@ -96,6 +97,7 @@ class OperationFailure(Contract):
     claim_generation: str
     error_reference_present: StrictBool
     last_failure_observation: FailureObservation | None
+    failure_category: str | None = None
 
 
 class ModelFailure(Contract):
@@ -133,7 +135,8 @@ def read_failures(connection,token,instance_id,request:FailureQuery):
         scope=(identity.user_id,identity.instance_id)
         cur.execute("""WITH candidates AS MATERIALIZED (
             SELECT operation_id,task_id,status,effect_class,effect_status,attempt_count,max_attempts,
-                created_at,updated_at,claim_generation,last_error IS NOT NULL AS error_reference_present
+                created_at,updated_at,claim_generation,operation_type,last_error,
+                last_error IS NOT NULL AS error_reference_present
             FROM operations WHERE user_id=%s AND instance_id=%s AND status IN ('FAILED','OUTCOME_UNKNOWN')
                 AND (%s::timestamptz IS NULL OR (updated_at,operation_id)<(%s,%s))
             ORDER BY updated_at DESC,operation_id DESC LIMIT 33)
@@ -156,10 +159,11 @@ def read_failures(connection,token,instance_id,request:FailureQuery):
         result=[]
         for r in operations[:32]:
             d=FailureObservation(**{k:r[k] for k in FailureObservation.model_fields}) if r["record_id"] else None
-            fields={k:r[k] for k in OperationFailure.model_fields if k!="last_failure_observation"}
+            fields={k:r[k] for k in OperationFailure.model_fields if k not in ("last_failure_observation", "failure_category")}
             fields["claim_generation"]=str(r["claim_generation"])
             fields["effect_status"]=r["effect_status"] if r["effect_status"] in EFFECT_STATUSES else "UNKNOWN"
-            result.append(OperationFailure(**fields,last_failure_observation=d))
+            result.append(OperationFailure(**fields,last_failure_observation=d,
+                failure_category=stored_failure_category(r["operation_type"], r["last_error"])))
         return FailurePage(instance_id=scope[1],observed_at=now,operations=result,
             operation_next_before=Cursor(at=operations[31]["updated_at"],id=operations[31]["operation_id"])
                 if len(operations)>32 else None,
