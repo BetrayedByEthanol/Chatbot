@@ -14,7 +14,7 @@ from uuid import UUID
 
 from .conversation_contracts import ModelMessage,ModelReply,ModelUnavailable
 from .inference_usage import UsageObserver,normalize_openai_usage
-from .model_gateway import OllamaChatGateway,ModelGatewayFailureCode,StructuredModelFailure,_request_failure_message
+from .model_gateway import OllamaChatGateway,ModelGatewayFailureCode,gateway_failure,_request_failure_message
 from .model_registry_contracts import (
     CredentialRef,ProviderKind,ProviderConfig,ModelProfile,OPENAI_ENDPOINT,
 )
@@ -77,8 +77,8 @@ class OpenAIChatGateway:
 
     def _chat(self,messages:Sequence[ModelMessage],*,schema=None,max_tokens=None)->str:
         structured=schema is not None
-        def failure(code,message):
-            return StructuredModelFailure(code,message) if structured else ModelUnavailable(message)
+        def failure(code,message,*,transport_error=None):
+            return gateway_failure(code,message,structured=structured,transport_error=transport_error)
         if (not messages or len(messages)>256 or any(m.role not in ("system","user","assistant")
                 or type(m.content) is not str for m in messages)):
             raise ValueError("invalid model messages")
@@ -107,7 +107,7 @@ class OpenAIChatGateway:
             with restricted_open(request,timeout=self.timeout_seconds) as response:
                 raw=response.read(256001)
         except (URLError,OSError,HTTPException) as exc:
-            raise failure(ModelGatewayFailureCode.TRANSPORT_FAILURE,_request_failure_message(exc)) from None
+            raise failure(ModelGatewayFailureCode.TRANSPORT_FAILURE,_request_failure_message(exc),transport_error=exc) from None
         if len(raw)>256000:
             raise failure(ModelGatewayFailureCode.INVALID_PROVIDER_RESPONSE,"model gateway response exceeds size limit")
         try:

@@ -233,9 +233,9 @@ export function DiagnosticTools({session,onDenied,onTurn}:Props){
         <h3>{failureLabel(o.status)}</h3><p>{o.operation_id} · task {show(o.task_id)}</p>
         <p>{o.effect_class} / {o.effect_status} · attempts {o.attempt_count}/{o.max_attempts} · claim {o.claim_generation}</p>
         <p>Created {o.created_at} · updated {o.updated_at}. Stored error present: {String(o.error_reference_present)}.</p>
+        <p>Sanitized owner failure category: {show(o.failure_category)}</p>
         {o.last_failure_observation?<p>Latest retained failed observation: {o.last_failure_observation.code} / {o.last_failure_observation.reason}
-          <br/>{o.last_failure_observation.recorded_at} · trace {o.last_failure_observation.trace_id} · record {o.last_failure_observation.record_id}</p>:
-          <p>Sanitized failure category: NOT_RECORDED</p>}
+          <br/>{o.last_failure_observation.recorded_at} · trace {o.last_failure_observation.trace_id} · record {o.last_failure_observation.record_id}</p>:null}
         <button className="secondary" onClick={()=>inspectOperation(o.operation_id)}>Filter operation logs</button>
       </article>)}
       <p className="muted">A retained failed observation may relate to an earlier attempt, not the terminal cause. No raw error text or automatic retry.</p>

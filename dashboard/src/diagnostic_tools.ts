@@ -17,7 +17,7 @@ export type Cursor={at:string;id:string};
 export type FailureObservation={record_id:string;trace_id:string;recorded_at:string;code:string;outcome:string;reason:string};
 export type OperationFailure={operation_id:string;task_id:string|null;status:"FAILED"|"OUTCOME_UNKNOWN";
   effect_class:string;effect_status:string;attempt_count:number;max_attempts:number;created_at:string;updated_at:string;
-  claim_generation:string;error_reference_present:boolean;last_failure_observation:FailureObservation|null};
+  claim_generation:string;error_reference_present:boolean;failure_category?:string|null;last_failure_observation:FailureObservation|null};
 export type ModelFailure={dispatch_id:string;source_kind:string;source_id:string;profile_id:string|null;
   status:"FAILED"|"REJECTED"|"STOPPED";reason:string;created_at:string;finished_at:string|null;invocation_duration_ms:string|null};
 export type FailureQuery={operation_before:Cursor|null;model_before:Cursor|null};

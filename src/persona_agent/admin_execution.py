@@ -19,6 +19,7 @@ from .model_admission import dispatch_metadata
 from .model_registry_contracts import Contract
 from .operation_contracts import Status, Priority, Policy, Origin, EffectClass
 from .runtime import PermissionDenied
+from .background_inference import stored_failure_category
 
 ACTIVE = ("QUEUED","RUNNING","RETRY_WAIT","CANCEL_REQUESTED","SUSPEND_REQUESTED","SUSPENDED","BLOCKED","OUTCOME_UNKNOWN")
 PAGE = 32
@@ -153,6 +154,7 @@ class OperationEvent(Contract):
     attempt_count: str | None
     outbox_id: UUID | None
     dispatched_at: datetime | None
+    failure_category: str | None = None
 
 
 class Diagnostic(Contract):
@@ -195,6 +197,7 @@ class OperationDetail(Contract):
     instance_id: UUID
     observed_at: datetime
     operation: Operation
+    failure_category: str | None = None
     dependencies: list[Dependency] = Field(max_length=200)
     dependencies_truncated: bool
     resources: list[Reservation] = Field(max_length=64)
@@ -221,11 +224,13 @@ def read_operation(connection,token,instance_id,operation_id,*,configuration_use
         raise ValueError("invalid operation ID")
     def query(cur,identity,now):
         scope=(identity.user_id,identity.instance_id)
-        cur.execute(f"""SELECT {_VIEWS["operations"].columns} FROM operations
+        cur.execute(f"""SELECT {_VIEWS["operations"].columns},operation_type,last_error FROM operations
             WHERE user_id=%s AND instance_id=%s AND operation_id=%s""",(*scope,operation_id))
         row=cur.fetchone()
         if row is None:
             raise PermissionDenied("operation unavailable")
+        operation_type=row.pop("operation_type")
+        failure_category=stored_failure_category(operation_type,row.pop("last_error"))
         op=Operation(**stringify(row,OP_NUMBERS))
         cur.execute("""SELECT d.depends_on_id,o.status,o.version FROM operation_dependencies d
             JOIN operations o ON o.operation_id=d.depends_on_id
@@ -246,6 +251,8 @@ def read_operation(connection,token,instance_id,operation_id,*,configuration_use
         cur.execute("""SELECT e.event_id,e.event_type,e.stream_sequence,e.recorded_at,
             CASE WHEN e.event_type='operation.claimed.v1' THEN e.payload->'claim_generation' END AS claim_generation,
             CASE WHEN e.event_type='operation.claimed.v1' THEN e.payload->'attempt_count' END AS attempt_count,
+            CASE WHEN e.event_type IN ('operation.retry_wait.v1','operation.failed.v1','operation.blocked.v1')
+                THEN e.payload->>'reason' END AS private_reason,
             o.outbox_id,o.dispatched_at
             FROM events e LEFT JOIN outbox o ON o.event_id=e.event_id
             WHERE e.user_id=%s AND e.instance_id=%s AND e.stream_id=%s
@@ -263,10 +270,13 @@ def read_operation(connection,token,instance_id,operation_id,*,configuration_use
         auth=cur.fetchone()
         dispatches=read_dispatch_rows(cur,*scope,operation_id=operation_id)
         return OperationDetail(instance_id=scope[1],observed_at=now,operation=op,
+            failure_category=failure_category,
             dependencies=[Dependency(**stringify(r,{"version"})) for r in deps[:200]],dependencies_truncated=len(deps)>200,
             resources=[Reservation(**stringify(r,{"claim_generation"})) for r in resources[:64]],resources_truncated=len(resources)>64,
-            events=[OperationEvent(**{**stringify(r,{"stream_sequence"}),"claim_generation":_integer_field(r["claim_generation"]),
-                "attempt_count":_integer_field(r["attempt_count"])}) for r in reversed(events[:100])],events_truncated=len(events)>100,
+            events=[OperationEvent(**{**stringify({k:v for k,v in r.items() if k!="private_reason"},{"stream_sequence"}),
+                "claim_generation":_integer_field(r["claim_generation"]),
+                "attempt_count":_integer_field(r["attempt_count"]),
+                "failure_category":stored_failure_category(operation_type,r["private_reason"])}) for r in reversed(events[:100])],events_truncated=len(events)>100,
             diagnostics=[Diagnostic(**{k:number(r[k]) if k=="duration_ms" else r[k]
                 for k in Diagnostic.model_fields}) for r in diag["records"]],diagnostics_truncated=diag["truncated"],
             checkpoints=[Checkpoint(**stringify(r,{"claim_generation","task_version","run_version","step_version",

@@ -524,7 +524,7 @@ def test_long_valid_summaries_are_abridged_without_hiding_older_ranges(dsn):
     assert sum(len(x.content) for x in ctx.messages)<=12000
 
 
-def test_failed_summary_requires_explicit_fresh_admission(dsn):
+def test_failed_summary_requires_explicit_fresh_admission(dsn,monkeypatch):
     """A terminal FAILED P0 operation may not permanently strand the watermark."""
     user,instance,_=seed(dsn)
     conversation=uuid4()
@@ -532,20 +532,58 @@ def test_failed_summary_requires_explicit_fresh_admission(dsn):
     first=schedule(dsn,user,instance,conversation,max_turns=4)
     assert first.admission_attempt==1
     assert schedule(dsn,user,instance,conversation,max_turns=4).replayed
+    from persona_agent.background_inference import FailedInferenceRetry, retry_failed_inference, stored_failure_category
+    from persona_agent.lifecycle import TrustedPlatformActor
+    from persona_agent.model_gateway import OllamaChatGateway
+    from persona_agent.conversation_contracts import ModelUnavailable
+    from persona_agent.runtime import VersionConflict
+    from persona_agent.summary_inference_worker import run_one_summary_operation
+    from persona_agent import summary_inference_worker
+    def timeout(*args, **kwargs):
+        raise TimeoutError("private provider timeout detail")
+    monkeypatch.setattr(summary_inference_worker,"fail_operation",
+        lambda conn,lease,*,reason,delay_seconds:fail_operation(conn,lease,reason=reason,delay_seconds=0))
+    gateway=OllamaChatGateway("fixture",request_opener=timeout)
     for n in range(3):
-        lease=claim(dsn,f"failed-attempt-{n}")
-        status=call(dsn,fail_operation,lease,reason="temporarily broken model",
-                    delay_seconds=0)
-        assert status.value==("FAILED" if n==2 else "RETRY_WAIT")
+        with pytest.raises(ModelUnavailable):
+            call(dsn,run_one_summary_operation,gateway,worker_id=f"failed-attempt-{n}")
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            status,version,reason=conn.execute("SELECT status,version,last_error FROM operations WHERE operation_id=%s",(first.operation_id,)).fetchone()
+            assert status==("FAILED" if n==2 else "RETRY_WAIT")
+            assert stored_failure_category(SUMMARY_OPERATION,reason)=="TRANSPORT_TIMEOUT"
+            assert "private" not in reason
+            assert conn.execute("SELECT summary_watermark FROM conversations WHERE conversation_id=%s",(conversation,)).fetchone()[0]==0
         if n<2:
             assert schedule(dsn,user,instance,conversation,max_turns=4).replayed
 
+    from persona_agent.admin_execution import read_operation
+    from persona_agent.admin_diagnostic_logs import read_failures, FailureQuery
+    from test_p35_f2a_developer_cli import credential
+    token=credential(dsn,user,instance)
+    detail=call(dsn,read_operation,token.token,instance,first.operation_id)
+    assert detail.failure_category=="TRANSPORT_TIMEOUT"
+    assert [e.failure_category for e in detail.events if e.failure_category]==["TRANSPORT_TIMEOUT"]*3
+    assert "private provider timeout detail" not in detail.model_dump_json()
+    failures=call(dsn,read_failures,token.token,instance,FailureQuery())
+    failure=next(o for o in failures.operations if o.operation_id==first.operation_id)
+    assert failure.failure_category=="TRANSPORT_TIMEOUT"
+    assert "private provider timeout detail" not in failures.model_dump_json()
     with pytest.raises(SummaryNotReady,match="retry_failed=True"):
         schedule(dsn,user,instance,conversation,max_turns=4)
     # Explicit new admission creates a new correlation and receipt without
     # mutating terminal operation history or advancing the source watermark.
-    replacement=schedule(dsn,user,instance,conversation,
-                         max_turns=4,retry_failed=True)
+    # The latest tail/default max_turns must not enlarge the failed range.
+    operator=TrustedPlatformActor(user_id=user,source_id="background-inference.operator")
+    target=FailedInferenceRetry(first.operation_id,version)
+    with pytest.raises(VersionConflict):
+        call(dsn,retry_failed_inference,operator,instance,FailedInferenceRetry(first.operation_id,version-1))
+    with pytest.raises(PermissionDenied):
+        call(dsn,retry_failed_inference,actor(user),instance,target)
+    with pytest.raises(PermissionDenied):
+        call(dsn,retry_failed_inference,TrustedPlatformActor(user_id=uuid4(),source_id=operator.source_id),instance,target)
+    replacement=call(dsn,retry_failed_inference,operator,instance,target)
+    with pytest.raises(VersionConflict):
+        call(dsn,retry_failed_inference,operator,instance,target)
     assert replacement.admission_attempt==2
     assert replacement.operation_id!=first.operation_id
     assert not replacement.replayed
@@ -554,6 +592,11 @@ def test_failed_summary_requires_explicit_fresh_admission(dsn):
     assert schedule(dsn,user,instance,conversation,
                     max_turns=4,retry_failed=True).replayed
     call(dsn,run_summary,claim(dsn,"recovered-summarizer"),FixedSummary())
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT status,version,last_error FROM operations WHERE operation_id=%s",(first.operation_id,)).fetchone()==("FAILED",version,reason)
+        assert conn.execute("SELECT summary_watermark FROM conversations WHERE conversation_id=%s",(conversation,)).fetchone()[0]==4
+    with pytest.raises(VersionConflict):
+        call(dsn,retry_failed_inference,operator,instance,target)
     next_range=schedule(dsn,user,instance,conversation,max_turns=4)
     assert next_range.start_sequence==5
     # This suite shares a PostgreSQL scheduler: do not leave a runnable

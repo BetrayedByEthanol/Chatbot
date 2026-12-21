@@ -490,8 +490,10 @@ export PERSONA_APPLICATION_MODEL=qwen2.5:0.5b
 ### Legacy inference timeout and thinking
 
 Development `just` launchers default the conversation timeout to **90
-seconds** (previously 25) and set thinking off for qwen3.5 tags. These
-are provisional development defaults, not production latency targets.
+seconds** (previously 25) and set thinking off for qwen3.5 tags. The legacy
+summary and cognition workers default to **120 seconds** (previously 25),
+without changing their thinking settings. These are provisional development
+defaults, not production latency targets.
 Direct service launches preserve the original 25-second/provider-default
 settings. Set explicit environment overrides before the supervisor starts:
 
@@ -504,17 +506,38 @@ The supported prefixes are `PERSONA_CONVERSATION_`, `PERSONA_SUMMARY_`,
 `TIMEOUT_SECONDS` (integer 1–300) or `THINKING` (`default`, `on`, `off`).
 The two legacy summary workloads share the summary worker settings.
 Explicit thinking settings are sent to Ollama; only enable/disable
-thinking on models that support it. Background defaults remain 25
-seconds and provider defaults, including existing structured-call family
-behavior. The overrides are process environment, not persisted in the
+thinking on models that support it. Goal-evaluation and direct launches
+retain the 25-second default. Background thinking retains provider defaults,
+including existing structured-call family behavior. The overrides are process environment, not persisted in the
 profile; stop/restart with the intended environment. A dashboard-initiated
 restart uses the dashboard launch environment. A longer transport timeout
 is not an extension of a worker's claim lease or a promise of latency.
+Summary and cognition workers request a 300-second lease, bounded by the
+existing 300-second P0 operation timeout; the 120-second default leaves
+headroom for preparation and commit. A transport timeout near 300 seconds
+may still hit the operation fence, and crash recovery may wait longer.
 Registry mode ignores these legacy overrides. Its model profiles can
 persist their own timeout (1–300 seconds) and optional Ollama thinking
 override; otherwise they inherit the provider timeout and existing gateway
 default. Different workload policies may select different profiles of the
 same installed model.
+
+For managed development only, after fixing a failed summary/cognition
+workload, read the failed operation UUID and version in **Execution**. Keep
+its persona selected Foreground. Run one explicit same-UID local recovery:
+
+~~~sh
+.venv/bin/python -m scripts.retry_failed_inference OPERATION_UUID VERSION --confirm
+~~~
+
+Use the exact observed version. The command can stage a fresh admission only
+for the current uncommitted failed range. It never resets an attempt counter,
+advances a watermark, changes selection, or retries an external effect.
+A successful command prints the new operation ID and range, not a completion
+receipt. If the command is interrupted or not confirmed, inspect current
+range and operation history before issuing another command. The existing
+producer reconciles staged-but-not-enqueued work. See
+[C4-R8](c4-background-inference-reliability.md) for the diagnostic and recovery contract.
 
 Reuse the privately configured `PERSONA_APPLICATION_DSN`. For an
 existing registry-mode deployment, use its owner-approved

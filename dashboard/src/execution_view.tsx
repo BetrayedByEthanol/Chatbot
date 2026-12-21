@@ -20,7 +20,8 @@ function OperationView({value,onInspect}:{value:OperationDetail;onInspect:(id:st
       <dt>Eligible at / deadline</dt><dd>{o.eligible_at}<br/>{show(o.deadline)}</dd>
       <dt>Current recorded claim / lease until</dt><dd>{show(o.claimed_at)}<br/>{show(o.lease_until)}</dd>
       <dt>Effect class / outcome</dt><dd>{o.effect_class} · {o.effect_status}</dd>
-      <dt>Checkpoint / result / error reference present</dt><dd>{show(o.has_checkpoint)} / {show(o.has_result)} / {show(o.has_error)}</dd></dl>
+      <dt>Checkpoint / result / error reference present</dt><dd>{show(o.has_checkpoint)} / {show(o.has_result)} / {show(o.has_error)}</dd>
+      <dt>Sanitized owner failure category</dt><dd>{show(value.failure_category)}</dd></dl>
     <h3>Recorded operation dependencies</h3>
     <p className="muted">An edge is an actual prerequisite. Status is observed now, not at the earlier claim. Completed dependencies do not prove admission.</p>
     {value.dependencies.length===0?<p>No retained scoped dependency rows.</p>:<div className="table-wrap"><table><thead><tr><th>Prerequisite</th><th>Status / version</th><th></th></tr></thead>
@@ -44,7 +45,8 @@ function OperationView({value,onInspect}:{value:OperationDetail;onInspect:(id:st
     <p className="muted">Historical authorization and checkpoint evidence do not renew execution authority.</p>
     <h3>Durable operation event history</h3>
     {!value.events.length?<p>NOT_RECORDED</p>:<div className="table-wrap"><table><thead><tr><th>Stream sequence / event</th><th>Recorded time</th><th>Claim / attempt</th><th>Outbox dispatch</th></tr></thead>
-      <tbody>{value.events.map(e=><tr key={e.event_id}><td>{e.stream_sequence} · {e.event_type}<br/><small>{e.event_id}</small></td>
+      <tbody>{value.events.map(e=><tr key={e.event_id}><td>{e.stream_sequence} · {e.event_type}<br/><small>{e.event_id}</small>
+        {e.failure_category&&<><br/>{e.failure_category}</>}</td>
         <td>{e.recorded_at}</td><td>{show(e.claim_generation)} / {show(e.attempt_count)}</td><td>{show(e.dispatched_at)}</td></tr>)}</tbody></table></div>}
     {bound(value.events_truncated)}
     <h3>Recorded model dispatches</h3>

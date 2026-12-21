@@ -185,11 +185,17 @@ def test_development_inference_defaults_and_keyring_independent_model_admin(prof
     profile["DEV_MODEL"]="qwen3.5:9b"
     env=tasks.environment(profile,{},"run-app")
     assert env["PERSONA_CONVERSATION_TIMEOUT_SECONDS"]=="90"
+    assert env["PERSONA_SUMMARY_TIMEOUT_SECONDS"]=="120"
+    assert env["PERSONA_COGNITION_TIMEOUT_SECONDS"]=="120"
+    assert "PERSONA_SUMMARY_THINKING" not in env and "PERSONA_COGNITION_THINKING" not in env
     assert env["PERSONA_CONVERSATION_THINKING"]=="off"
     override=tasks.environment(profile,{"PERSONA_CONVERSATION_TIMEOUT_SECONDS":"120",
-        "PERSONA_CONVERSATION_THINKING":"on"},"restart-app")
+        "PERSONA_CONVERSATION_THINKING":"on","PERSONA_SUMMARY_TIMEOUT_SECONDS":"45",
+        "PERSONA_COGNITION_TIMEOUT_SECONDS":"60"},"restart-app")
     assert override["PERSONA_CONVERSATION_TIMEOUT_SECONDS"]=="120"
     assert override["PERSONA_CONVERSATION_THINKING"]=="on"
+    assert override["PERSONA_SUMMARY_TIMEOUT_SECONDS"]=="45"
+    assert override["PERSONA_COGNITION_TIMEOUT_SECONDS"]=="60"
     profile["DEV_MODEL"]="qwen2.5:7b"
     assert "PERSONA_CONVERSATION_THINKING" not in tasks.environment(profile,{},"run-app")
     config=tasks.environment(profile,{},"start-model-admin")
@@ -199,4 +205,5 @@ def test_development_inference_defaults_and_keyring_independent_model_admin(prof
     assert "PERSONA_SESSION_ISSUER_DSN" not in config
     assert tasks.COMMANDS["start-model-admin"]==("persona-admin-web","--enable-local-models","--enable-evaluation")
     profile["DEV_ROUTING"]="registry"
-    assert "PERSONA_CONVERSATION_TIMEOUT_SECONDS" not in tasks.environment(profile,{},"run-app")
+    registry=tasks.environment(profile,{},"run-app")
+    assert all(f"PERSONA_{workload}_TIMEOUT_SECONDS" not in registry for workload in ("CONVERSATION","SUMMARY","COGNITION"))
